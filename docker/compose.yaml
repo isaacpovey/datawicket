@@ -33,8 +33,8 @@ x-mongo: &mongo
     - ./seed/activity.js:/docker-entrypoint-initdb.d/2-activity.js:ro
   mem_limit: 768m
   healthcheck:
-    # The server that runs the seed only listens on 127.0.0.1
-    test: [CMD-SHELL, 'mongosh --quiet --host "$$HOSTNAME" --eval "if (!db.hello().isWritablePrimary) quit(1)"']
+    # While the seed runs, process 1 is the entrypoint script, not mongod
+    test: [CMD-SHELL, 'grep -qx mongod /proc/1/comm && mongosh --quiet --eval "if (!db.hello().isWritablePrimary) quit(1)"']
     interval: 30s
     start_period: 180s
     start_interval: 3s
