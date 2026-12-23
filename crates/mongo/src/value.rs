@@ -1,0 +1,53 @@
+mod decode;
+mod encode;
+mod shell;
+mod tag;
+#[cfg(test)]
+mod tests;
+
+pub use shell::to_shell_text;
+
+use datawicket_core::value::Value;
+use mongodb::bson::{Bson, RawBsonRef};
+
+/// The server refuses anything nested deeper than this.
+const MAX_DEPTH: usize = 200;
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ValueError {
+    #[error("the server sent a malformed document")]
+    Malformed,
+    #[error("documents are nested more than {MAX_DEPTH} levels deep")]
+    TooDeep,
+    #[error("a document holds the same field name twice")]
+    RepeatedField,
+    #[error("MongoDB has no {0} type")]
+    NoBsonType(&'static str),
+    #[error("not a valid {0}")]
+    InvalidText(String),
+    #[error("MongoDB keeps dates to the millisecond")]
+    TooPrecise,
+}
+
+/// Reads the bytes the server sent. `Bson` has already lost repeated field names, and building
+/// one follows nesting as deep as a hostile server cares to go.
+pub fn to_value(bson: RawBsonRef<'_>) -> Result<Value, ValueError> {
+    Depth(0).decode(bson)
+}
+
+pub fn to_bson(value: &Value) -> Result<Bson, ValueError> {
+    Depth(0).encode(value)
+}
+
+/// How many documents and arrays surround a value.
+#[derive(Clone, Copy)]
+struct Depth(usize);
+
+impl Depth {
+    fn deeper(self) -> Result<Self, ValueError> {
+        match self.0 {
+            MAX_DEPTH.. => Err(ValueError::TooDeep),
+            depth => Ok(Self(depth + 1)),
+        }
+    }
+}
