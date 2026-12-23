@@ -1,1 +1,18 @@
+mod code;
+mod error;
+mod identity;
+mod platform {
+    pub mod macos;
+}
+mod script;
+mod server;
+mod socket;
+mod stream;
 
+pub use error::{IdentityError, LinkError};
+pub use identity::TrustedBridge;
+#[cfg(debug_assertions)]
+pub use server::DevelopmentLink;
+pub use server::{AgentConnection, LinkServer, NewConnection};
+pub use socket::connect_to_app;
+pub use stream::AgentStream;

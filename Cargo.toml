@@ -37,6 +37,8 @@ glob = "0.3"
 gpui = "=0.3.0"
 gpui-component = "=1.1.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit"] }
+libc = "0.2.192"
+mach2 = "0.6.0"
 mongodb = { version = "3.11.0", default-features = false, features = ["aws-auth", "bson-3", "compat-3-3-0", "dns-resolver", "rustls-tls"] }
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false }

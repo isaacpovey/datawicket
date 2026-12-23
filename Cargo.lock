@@ -2244,6 +2244,18 @@ version = "0.1.0"
 [[package]]
 name = "datawicket-link"
 version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "core-foundation",
+ "datawicket-core",
+ "libc",
+ "mach2",
+ "security-framework",
+ "security-framework-sys",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+]
 
 [[package]]
 name = "datawicket-mcp"
