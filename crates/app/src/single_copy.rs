@@ -22,12 +22,17 @@ pub enum Claim {
     Another(OtherCopy),
 }
 
-/// Holds the lock for as long as it lives. The system frees it even after a crash.
 #[derive(Debug)]
 pub struct FirstCopy {
-    _lock: File,
-    requests: UnixListener,
+    /// Keep this until the app quits: dropping it lets another copy start. The system
+    /// frees it after a crash.
+    pub lock: File,
+    pub requests: WindowRequests,
 }
+
+/// Other copies asking this one to open its window.
+#[derive(Debug)]
+pub struct WindowRequests(UnixListener);
 
 #[derive(Debug)]
 pub struct OtherCopy {
@@ -40,8 +45,8 @@ pub fn claim(folder: &Path) -> Result<Claim, AppError> {
     let lock = open_lock(folder).map_err(AppError::Folder)?;
     match lock.try_lock() {
         Ok(()) => Ok(Claim::First(FirstCopy {
-            _lock: lock,
-            requests: listen(&socket).map_err(AppError::Folder)?,
+            lock,
+            requests: WindowRequests(listen(&socket).map_err(AppError::Folder)?),
         })),
         Err(TryLockError::WouldBlock) => Ok(Claim::Another(OtherCopy { socket })),
         Err(TryLockError::Error(error)) => Err(AppError::Folder(error)),
@@ -81,9 +86,9 @@ impl OtherCopy {
     }
 }
 
-impl FirstCopy {
-    /// Sends one item each time another copy asks for a window. Ends after an error.
-    pub async fn forward_requests(self, requests: mpsc::Sender<io::Result<()>>) {
+impl WindowRequests {
+    /// Sends one item for each request. Ends after an error.
+    pub async fn forward(self, requests: mpsc::Sender<io::Result<()>>) {
         if let Err(error) = self.forward_until_error(&requests).await {
             // Nobody is left to tell when the app is quitting.
             requests.send(Err(error)).await.ok();
@@ -91,7 +96,7 @@ impl FirstCopy {
     }
 
     async fn forward_until_error(self, requests: &mpsc::Sender<io::Result<()>>) -> io::Result<()> {
-        let listener = tokio::net::UnixListener::from_std(self.requests)?;
+        let listener = tokio::net::UnixListener::from_std(self.0)?;
         loop {
             listener.accept().await?;
             if requests.send(Ok(())).await.is_err() {
@@ -121,7 +126,7 @@ mod tests {
         let runtime = Runtime::new().unwrap();
         let running = first(claim(folder.path()).unwrap());
         let mut requests = Bridge::new(runtime.handle().clone())
-            .stream(|requests| running.forward_requests(requests));
+            .stream(|requests| running.requests.forward(requests));
 
         let Claim::Another(second) = claim(folder.path()).unwrap() else {
             panic!("two copies hold the lock");
@@ -132,6 +137,24 @@ mod tests {
             gpui::block_on(requests.next()).unwrap(),
             Some(Ok(()))
         ));
+    }
+
+    #[test]
+    fn the_app_stays_the_only_copy_after_it_stops_listening() {
+        let folder = tempfile::tempdir().unwrap();
+        let FirstCopy {
+            lock: _lock,
+            requests,
+        } = first(claim(folder.path()).unwrap());
+        let Claim::Another(second) = claim(folder.path()).unwrap() else {
+            panic!("two copies hold the lock");
+        };
+        let (sender, receiver) = mpsc::channel(1);
+        drop(receiver);
+        second.ask_to_open_window().unwrap();
+        Runtime::new().unwrap().block_on(requests.forward(sender));
+
+        assert!(matches!(claim(folder.path()).unwrap(), Claim::Another(_)));
     }
 
     #[test]

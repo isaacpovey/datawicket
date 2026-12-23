@@ -22,7 +22,7 @@ use crate::{
     error::AppError,
     launch::Launch,
     shell::SavedLayout,
-    single_copy::{Claim, FirstCopy},
+    single_copy::{Claim, FirstCopy, WindowRequests},
 };
 
 fn main() {
@@ -48,13 +48,17 @@ fn start() -> Result<(), AppError> {
 }
 
 fn run_first_copy(launch: Launch, copy: FirstCopy) -> Result<(), AppError> {
+    let FirstCopy {
+        lock: _lock,
+        requests,
+    } = copy;
     let runtime = Runtime::new().map_err(AppError::Runtime)?;
     let bridge = Bridge::new(runtime.handle().clone());
     let application = application();
     application.on_reopen(main_window::open);
     application.run(move |cx| {
         let opened = set_up(cx).map(|()| {
-            open_window_on_request(copy, &bridge, cx);
+            open_window_on_request(requests, &bridge, cx);
             if launch == Launch::WithWindow {
                 main_window::open(cx);
             }
@@ -89,8 +93,8 @@ fn set_up(cx: &mut App) -> Result<(), AppError> {
     menu_bar::show(cx)
 }
 
-fn open_window_on_request(copy: FirstCopy, bridge: &Bridge, cx: &App) {
-    let mut requests = bridge.stream(|requests| copy.forward_requests(requests));
+fn open_window_on_request(requests: WindowRequests, bridge: &Bridge, cx: &App) {
+    let mut requests = bridge.stream(|sender| requests.forward(sender));
     cx.spawn(async move |cx| {
         while let Some(request) = requests
             .next()
