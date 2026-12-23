@@ -141,7 +141,7 @@ Compiled together on macOS 27 with cargo 1.100:
 | gpui, gpui_platform | 0.3.0 | From crates.io, no patches. Pin exactly |
 | gpui-component | 1.1.0 | Table, tree, editor, command, dialog, sidebar. Pin exactly |
 | tokio-postgres | 0.7.19 | with tokio-postgres-rustls 0.14.0 |
-| mongodb | 3.11.0 | feature `aws-auth` |
+| mongodb | 3.11.0 | no default features, which bring in bson 2; `aws-auth`, `bson-3`, `compat-3-3-0`, `dns-resolver`, `rustls-tls` |
 | rquickjs | 0.15.0 | |
 | pg_query | 18.1.0 | Postgres's own parser |
 | rmcp | 3.17.0 | features `server`, `transport-async-rw` |

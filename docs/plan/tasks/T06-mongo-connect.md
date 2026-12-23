@@ -15,14 +15,16 @@ Connect to MongoDB, and turn BSON into `Value` and back with nothing lost.
   - `Ssh`: exactly one host, no TLS, and `directConnection=true` is added. The driver cannot check a certificate for a name it did not dial.
   - `AwsSsm`: not supported.
 - For `AwsIam`: set mechanism `MONGODB-AWS` and source `$external` before SRV lookup. Give the driver a credential provider that calls `credentials.aws_keys()` for each sign-in.
-- One client per connection, pool of 5, `appName` set.
+- A URL has no place for an AWS profile, so `MONGODB-AWS` in one gives the profile `default`. That mechanism with any other sign-in is refused, because the driver would use whatever AWS keys it finds on the machine.
+- One client per connection, pool of 5, `appName` set. These beat the options, and so does `retryWrites=false`: a write is approved once, so the driver must not send it twice.
 - `server()` from `buildInfo` and `connectionStatus`.
 
 **Values**
-- `Value` ⇄ `Bson` for every BSON type. Types without their own variant use `Tagged`: `regex`, `timestamp`, `code`, `symbol`, `minKey`, `maxKey`, `dbPointer`, and binary with a subtype.
+- `Value` ⇄ `Bson` for every BSON type. Types without their own variant use `Tagged`: `regex`, `timestamp`, `code`, `symbol`, `minKey`, `maxKey`, `dbPointer`, and binary with a subtype. Also `codeWithScope`, `undefined`, `date` for years that `time` cannot hold, and `decimal128` for bytes that its text would not give back.
 - `Tagged` values that came from BSON convert back exactly.
+- Read from raw BSON, because `Document` drops repeated field names and follows any depth of nesting. Repeated names are shown but not written back. More than 200 levels is an error.
 - `Decimal128` is text both ways. `int` and `long` stay different.
-- `to_shell_text(&Value)` prints mongosh syntax: `ObjectId("…")`, `ISODate("…")`, `NumberLong("…")`.
+- `to_shell_text(&Value)` prints mongosh syntax: `ObjectId("…")`, `ISODate("…")`, `NumberLong("…")`. mongosh has no `undefined` or `DBPointer`, so those come out as the old shell wrote them.
 
 ## Done when
 
