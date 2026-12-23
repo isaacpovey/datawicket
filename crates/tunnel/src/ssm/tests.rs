@@ -133,6 +133,7 @@ async fn is_ready_once_the_port_accepts() {
 async fn refuses_a_port_held_by_another_program() {
     let fakes = Fakes::new("ready.sh");
     let take_the_port = async {
+        fakes.plugin().await;
         TcpListener::bind((Ipv4Addr::LOCALHOST, fakes.port().await))
             .await
             .unwrap()
