@@ -15,7 +15,7 @@ A program connects to the app's socket and the app knows for certain which agent
 - For an interpreter, find the script from its arguments (`KERN_PROCARGS2`). No script found is refused.
 - Close the connection when the agent process exits (`kqueue`, `EVFILT_PROC`).
 - `datawicket-mcp`: connect, copy bytes both ways, exit when either side closes. If nothing is listening, run `open -g -b <bundle id> --args --background` and retry for 10 s. Under 200 lines, no Tokio needed.
-- All `unsafe` sits in one `platform/macos.rs` with safe wrappers.
+- All `unsafe` sits in the `platform/macos` module with safe wrappers: processes in `macos.rs`, signatures in `macos/signature.rs`.
 
 ## Done when
 
