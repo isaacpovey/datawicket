@@ -44,28 +44,21 @@ pub(super) enum Cell {
 }
 
 impl Shape {
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "nothing can be shown for any other statement"
+    )]
     pub(super) fn of(statement: &NodeEnum) -> Self {
-        let shown = if let NodeEnum::UpdateStmt(update) = statement {
-            updated(update).map(Self::ChangedRows)
-        } else if let NodeEnum::DeleteStmt(delete) = statement {
-            deleted(delete).map(Self::ChangedRows)
-        } else if let NodeEnum::InsertStmt(insert) = statement {
-            inserted(insert).map(Self::NewRows)
-        } else {
-            None
-        };
-        let can_be_planned = matches!(
-            statement,
-            NodeEnum::SelectStmt(_)
-                | NodeEnum::InsertStmt(_)
-                | NodeEnum::UpdateStmt(_)
-                | NodeEnum::DeleteStmt(_)
-                | NodeEnum::MergeStmt(_)
-        );
-        match shown {
-            Some(shape) => shape,
-            None if can_be_planned => Self::Planned,
-            None => Self::Unknown,
+        match statement {
+            NodeEnum::UpdateStmt(update) => {
+                updated(update).map_or(Self::Planned, Self::ChangedRows)
+            }
+            NodeEnum::DeleteStmt(delete) => {
+                deleted(delete).map_or(Self::Planned, Self::ChangedRows)
+            }
+            NodeEnum::InsertStmt(insert) => inserted(insert).map_or(Self::Planned, Self::NewRows),
+            NodeEnum::SelectStmt(_) | NodeEnum::MergeStmt(_) => Self::Planned,
+            _ => Self::Unknown,
         }
     }
 }

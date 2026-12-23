@@ -10,23 +10,25 @@ use std::time::Duration;
 
 use datawicket_core::{
     engine::{EngineError, Gate, Matched, Preview, PreviewRequest},
-    operation::Operation,
+    operation::{Operation, Trait},
 };
 use pg_query::protobuf::RangeVar;
 use read::{Sample, read};
 use shape::Shape;
-use tokio::time::{Instant, timeout_at};
+use tokio::time::Instant;
 use tokio_postgres::Client;
 
 use crate::{
     classify::{self, parse_one},
     error::{PostgresError, during_own_query},
-    table::{Table, TableName},
+    table::{RowSecurity, Table, TableName},
+    time_limit::limit_statements,
 };
 
-const TIME_LIMIT: Duration = Duration::from_secs(3);
-/// The server enforces the limit. This is for one that stops answering.
-const GRACE: Duration = Duration::from_secs(1);
+/// For the whole preview, from the moment it is asked for.
+pub(crate) const TIME_LIMIT: Duration = Duration::from_secs(3);
+/// How much earlier the server gives up, so that its answer is still in time.
+const ANSWER_TIME: Duration = Duration::from_millis(250);
 const SAMPLE_ROWS: u8 = 20;
 
 /// Shows what an operation would change without changing anything.
@@ -34,27 +36,29 @@ const SAMPLE_ROWS: u8 = 20;
 /// Never calls a volatile function, not even in the read-only transaction all of this runs in.
 pub(crate) async fn preview(
     client: &mut Client,
-    request: &PreviewRequest,
+    asked: (&PreviewRequest, Instant),
 ) -> Result<Preview, EngineError> {
-    let deadline = Instant::now() + TIME_LIMIT;
-    let work = async {
-        let transaction = client.build_transaction().read_only(true).start().await?;
-        let previewer = Previewer {
-            client: transaction.client(),
-            gate: &*request.gate,
-            deadline,
-        };
-        let preview = match previewer.preview(&request.operation).await {
-            Err(PostgresError::NotRebuilt) => unknown(),
-            outcome => outcome?,
-        };
-        transaction.rollback().await?;
-        Ok(preview)
-    };
-    let preview = timeout_at(deadline + GRACE, work).await;
-    preview
-        .unwrap_or(Err(PostgresError::TimedOut))
+    read_only(client, asked)
+        .await
         .map_err(|error| during_own_query(&error, TIME_LIMIT))
+}
+
+async fn read_only(
+    client: &mut Client,
+    (request, deadline): (&PreviewRequest, Instant),
+) -> Result<Preview, PostgresError> {
+    let transaction = client.build_transaction().read_only(true).start().await?;
+    let previewer = Previewer {
+        client: transaction.client(),
+        gate: &*request.gate,
+        deadline,
+    };
+    let preview = match previewer.preview(&request.operation).await {
+        Err(PostgresError::NotRebuilt) => unknown(),
+        outcome => outcome?,
+    };
+    transaction.rollback().await?;
+    Ok(preview)
 }
 
 pub(crate) fn unknown() -> Preview {
@@ -69,6 +73,19 @@ fn matched(matched: Matched) -> Preview {
     }
 }
 
+impl Table {
+    /// A policy may show rows that another one does not let the statement change. The policies
+    /// may count in the tab even when they do not here, because it can have another role.
+    fn at_best(&self, matched: Matched) -> Matched {
+        match matched {
+            Matched::Exact(rows) if self.row_security == RowSecurity::Enabled => {
+                Matched::Estimate(rows)
+            }
+            Matched::Exact(_) | Matched::Estimate(_) | Matched::Unknown => matched,
+        }
+    }
+}
+
 struct Previewer<'a> {
     client: &'a Client,
     gate: &'a dyn Gate,
@@ -77,6 +94,9 @@ struct Previewer<'a> {
 
 impl Previewer<'_> {
     async fn preview(&self, operation: &Operation) -> Result<Preview, PostgresError> {
+        if operation.traits.contains(&Trait::NotUnderstood) {
+            return Ok(unknown());
+        }
         self.limit_time().await?;
         if !self.means_the_same_here(operation).await? {
             return Ok(unknown());
@@ -99,10 +119,7 @@ impl Previewer<'_> {
 
     async fn limit_time(&self) -> Result<(), PostgresError> {
         let left = self.deadline.saturating_duration_since(Instant::now());
-        // Zero would mean no limit.
-        let milliseconds = left.as_millis().max(1);
-        let limit = format!("set local statement_timeout to {milliseconds}");
-        Ok(self.client.batch_execute(&limit).await?)
+        Ok(limit_statements(self.client, left.saturating_sub(ANSWER_TIME)).await?)
     }
 
     /// The operation may come from a tab that has another search path, role or temporary

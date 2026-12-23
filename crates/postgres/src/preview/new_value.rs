@@ -26,31 +26,48 @@ pub(super) struct Change<'a> {
     pub source: Option<Source<'a>>,
 }
 
+impl Change<'_> {
+    /// Computes the value by itself, to find out whether that calls anything volatile.
+    fn query(&self) -> NodeEnum {
+        let (Cell::Expression(value) | Cell::PartOf(value)) = self.cell else {
+            return select_value(tree::null());
+        };
+        match self.source {
+            Some(source) => source.new_value(value.clone()),
+            None => select_value(value.clone()),
+        }
+    }
+}
+
 impl NewValue {
     pub(super) fn unchanged(query: Node) -> Self {
         Self { query, text: None }
     }
 
-    pub(super) async fn of(change: Change<'_>, client: &Client) -> Result<Self, PostgresError> {
-        let type_name = &change.column.type_name;
-        let expression = match change.cell {
-            Cell::Expression(expression) => expression,
-            Cell::Default => return Self::text(type_name, "default".to_owned()),
-            Cell::PartOf(row) => return Self::text(type_name, value_text(row.clone())?),
-        };
-        if !is_constant(expression) {
-            let query = match change.source {
-                Some(source) => source.new_value(expression.clone())?,
-                None => select_value(expression.clone())?,
-            };
-            if classify::label_read(&query, client).await?.is_none() {
-                return Self::text(type_name, value_text(expression.clone())?);
-            }
-        }
-        Ok(Self {
-            query: tree::cast(expression.clone(), type_name)?,
-            text: None,
-        })
+    /// One for each change.
+    pub(super) async fn of_each(
+        changes: Vec<Change<'_>>,
+        client: &Client,
+    ) -> Result<Vec<Self>, PostgresError> {
+        let queries: Vec<_> = changes.iter().map(Change::query).collect();
+        let only_read = classify::only_read(&queries, client).await?;
+        changes
+            .iter()
+            .zip(only_read)
+            .map(|(change, only_reads)| {
+                let type_name = &change.column.type_name;
+                match change.cell {
+                    Cell::Expression(expression) if only_reads => Ok(Self {
+                        query: tree::cast(expression.clone(), type_name)?,
+                        text: None,
+                    }),
+                    Cell::Expression(unknown) | Cell::PartOf(unknown) => {
+                        Self::text(type_name, value_text(unknown.clone())?)
+                    }
+                    Cell::Default => Self::text(type_name, "default".to_owned()),
+                }
+            })
+            .collect()
     }
 
     fn text(type_name: &str, text: String) -> Result<Self, PostgresError> {
@@ -69,10 +86,6 @@ impl NewValue {
             None => computed,
         }
     }
-}
-
-fn is_constant(expression: &Node) -> bool {
-    matches!(expression.node, Some(NodeEnum::AConst(_)))
 }
 
 pub(super) fn shown(computed: Vec<Value>, new: &[NewValue]) -> Vec<Value> {

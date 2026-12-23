@@ -41,7 +41,7 @@ impl Previewer<'_> {
         };
         self.limit_time().await?;
         Ok(Some(Preview {
-            matched: self.count(source).await?,
+            matched: table.at_best(self.count(source).await?),
             ..sample
         }))
     }
@@ -87,26 +87,25 @@ impl Previewer<'_> {
     }
 
     /// Reads the old and the new values of a row together, so both are from the same moment.
+    /// The unchanged columns come first.
     async fn updated(
         &self,
         source: Source<'_>,
         columns: &[ShownColumn<'_>],
     ) -> Result<Option<Preview>, PostgresError> {
-        let mut new = vec![];
-        for (column, cell) in columns {
-            new.push(match cell {
-                Some(cell) => {
-                    let source = Some(source);
-                    let change = Change {
-                        column,
-                        cell,
-                        source,
-                    };
-                    NewValue::of(change, self.client).await?
-                }
-                None => NewValue::unchanged(tree::column(source.alias(), &column.name)),
-            });
-        }
+        let changes = columns.iter().filter_map(|(column, cell)| {
+            Some(Change {
+                column,
+                cell: (*cell)?,
+                source: Some(source),
+            })
+        });
+        let changed = NewValue::of_each(changes.collect(), self.client).await?;
+        let unchanged = columns
+            .iter()
+            .filter(|(_, cell)| cell.is_none())
+            .map(|(column, _)| NewValue::unchanged(tree::column(source.alias(), &column.name)));
+        let new: Vec<_> = unchanged.chain(changed).collect();
         let old_values = columns
             .iter()
             .map(|(column, _)| tree::column(source.alias(), &column.name));

@@ -2,7 +2,7 @@
 //! names and strings the way the server's own tools do.
 
 use pg_query::{
-    DeparseOptions, Node, NodeEnum, ParserOptions,
+    DeparseOptions, Node, NodeEnum,
     protobuf::{
         AConst, ColumnRef, Integer, ParseResult, RawStmt, ResTarget, String as PgString, TypeCast,
         TypeName, a_const::Val,
@@ -10,7 +10,10 @@ use pg_query::{
 };
 use serde_json::Value as Json;
 
-use crate::{classify::parse_one, error::PostgresError};
+use crate::{
+    classify::{parse, parse_one},
+    error::PostgresError,
+};
 
 /// Where something was in the text it was parsed from.
 const POSITIONS: &[&str] = &[
@@ -29,9 +32,7 @@ const POSITIONS: &[&str] = &[
 pub(crate) fn to_sql(statement: NodeEnum) -> Result<String, PostgresError> {
     let tree = only(statement);
     let sql = write(&tree)?;
-    let read_back = pg_query::parse(&sql, ParserOptions::default())
-        .or(Err(PostgresError::NotRebuilt))?
-        .protobuf;
+    let read_back = parse(&sql).ok_or(PostgresError::NotRebuilt)?;
     match (meaning(&read_back), meaning(&tree)) {
         (Some(written), Some(meant)) if written == meant => Ok(sql),
         _ => Err(PostgresError::NotRebuilt),
@@ -87,12 +88,10 @@ pub(crate) fn name(name: &str) -> Node {
     }))
 }
 
-/// `relation.column`
 pub(crate) fn column(relation: &str, column: &str) -> Node {
     column_ref(vec![name(relation), name(column)])
 }
 
-/// `column`, in a statement with a single table.
 pub(crate) fn own_column(column: &str) -> Node {
     column_ref(vec![name(column)])
 }
@@ -131,7 +130,6 @@ pub(crate) fn output(value: Node) -> Node {
     assignment("", value)
 }
 
-/// `name = value` in an update.
 pub(crate) fn assignment(name: &str, value: Node) -> Node {
     node(NodeEnum::ResTarget(Box::new(ResTarget {
         name: name.to_owned(),

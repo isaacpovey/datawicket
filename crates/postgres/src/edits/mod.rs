@@ -14,6 +14,7 @@ use crate::{
     classify,
     error::{PostgresError, during_own_query},
     table::{Table, TableName},
+    time_limit::limit_statements,
     tree,
 };
 
@@ -48,8 +49,7 @@ async fn save(client: &mut Client, request: &EditRequest) -> Result<(), Postgres
         .read_only(false)
         .start()
         .await?;
-    let limit = format!("set local statement_timeout to {}", TIME_LIMIT.as_millis());
-    transaction.batch_execute(&limit).await?;
+    limit_statements(transaction.client(), TIME_LIMIT).await?;
     for edit in &request.edits {
         let prepared = Prepared::of(edit, transaction.client()).await?;
         request.gate.admit(&prepared.operation).await?;

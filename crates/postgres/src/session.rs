@@ -16,7 +16,10 @@ use datawicket_core::{
         ServerInfo, Session,
     },
 };
-use tokio::{sync::mpsc, time::timeout};
+use tokio::{
+    sync::mpsc,
+    time::{Instant, timeout, timeout_at},
+};
 use tokio_postgres::Client;
 
 use crate::{
@@ -183,10 +186,12 @@ impl Session for PostgresSession {
     }
 
     async fn preview(&self, request: PreviewRequest) -> Result<Preview, EngineError> {
-        let preview = async |client: &mut Client| preview::preview(client, &request).await;
-        match self.with_spare(preview).await {
-            Err(EngineError::TimedOut(_)) => Ok(preview::unknown()),
-            outcome => outcome,
+        let deadline = Instant::now() + preview::TIME_LIMIT;
+        let preview =
+            async |client: &mut Client| preview::preview(client, (&request, deadline)).await;
+        match timeout_at(deadline, self.with_spare(preview)).await {
+            Err(_) | Ok(Err(EngineError::TimedOut(_))) => Ok(preview::unknown()),
+            Ok(outcome) => outcome,
         }
     }
 

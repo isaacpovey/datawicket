@@ -13,6 +13,7 @@ mod run;
 mod session;
 mod tab;
 mod table;
+mod time_limit;
 mod tls;
 mod tree;
 mod url;

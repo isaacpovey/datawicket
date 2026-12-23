@@ -19,16 +19,25 @@ impl Previewer<'_> {
         let Some(columns) = columns(&new, &table) else {
             return Ok(None);
         };
-        let rows = self.new_values(&new, &columns).await?;
+        let shown_rows = new.rows.iter().take(SAMPLE_ROWS.into());
+        let changes = shown_rows.flat_map(|cells| {
+            columns.iter().zip(cells).map(|(column, cell)| Change {
+                column,
+                cell,
+                source: None,
+            })
+        });
+        let new_values = NewValue::of_each(changes.collect(), self.client).await?;
+        let rows = new_values.chunks(columns.len());
         let queries = rows
-            .iter()
+            .clone()
             .map(|row| row.iter().map(|value| value.query.clone()).collect());
         let Some(sample) = self.sample(&values(queries.collect())?).await? else {
             return Ok(None);
         };
-        let sampled = sample.rows.into_iter().zip(&rows);
+        let sampled = sample.rows.into_iter().zip(rows);
         Ok(Some(Preview {
-            matched: matched(&new),
+            matched: table.at_best(matched(&new)),
             columns: columns
                 .iter()
                 .zip(sample.columns)
@@ -45,31 +54,9 @@ impl Previewer<'_> {
                 .collect(),
         }))
     }
-
-    async fn new_values(
-        &self,
-        new: &NewRows,
-        columns: &[&TableColumn],
-    ) -> Result<Vec<Vec<NewValue>>, PostgresError> {
-        let mut rows = vec![];
-        for cells in new.rows.iter().take(SAMPLE_ROWS.into()) {
-            let mut row = vec![];
-            for (column, cell) in columns.iter().zip(cells) {
-                let source = None;
-                let change = Change {
-                    column,
-                    cell,
-                    source,
-                };
-                row.push(NewValue::of(change, self.client).await?);
-            }
-            rows.push(row);
-        }
-        Ok(rows)
-    }
 }
 
-/// `None` when the rows do not fit the columns. The server can say why.
+/// Never empty. `None` when the rows do not fit the columns. The server can say why.
 fn columns<'a>(new: &NewRows, table: &'a Table) -> Option<Vec<&'a TableColumn>> {
     let width = new.rows.first()?.len();
     let columns: Vec<_> = match new.columns.as_slice() {
@@ -79,7 +66,7 @@ fn columns<'a>(new: &NewRows, table: &'a Table) -> Option<Vec<&'a TableColumn>> 
             .map(|name| table.column(name))
             .collect::<Option<_>>()?,
     };
-    let fits = columns.len() == width && new.rows.iter().all(|row| row.len() == width);
+    let fits = width > 0 && columns.len() == width && new.rows.iter().all(|row| row.len() == width);
     fits.then_some(columns)
 }
 

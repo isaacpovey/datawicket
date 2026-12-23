@@ -15,6 +15,14 @@ pub(crate) struct Table {
     pub is_table: bool,
     /// A rule can turn a change to this table into anything else.
     pub has_rules: bool,
+    pub row_security: RowSecurity,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RowSecurity {
+    /// Policies decide which rows a role can see and change.
+    Enabled,
+    Disabled,
 }
 
 pub(crate) struct TableColumn {
@@ -59,6 +67,10 @@ impl Table {
                 .collect::<Result<_, _>>()?,
             is_table: relation.try_get("is_table")?,
             has_rules: relation.try_get("has_rules")?,
+            row_security: match relation.try_get("has_row_security")? {
+                true => RowSecurity::Enabled,
+                false => RowSecurity::Disabled,
+            },
         }))
     }
 

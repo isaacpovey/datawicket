@@ -36,8 +36,8 @@ impl Source<'_> {
     }
 
     /// One new value, computed for every row.
-    pub(super) fn new_value(self, value: Node) -> Result<String, PostgresError> {
-        tree::to_sql(self.select(vec![value]))
+    pub(super) fn new_value(self, value: Node) -> NodeEnum {
+        self.select(vec![value])
     }
 
     fn select(self, values: Vec<Node>) -> NodeEnum {
@@ -71,13 +71,13 @@ fn select(values: Vec<Node>) -> SelectStmt {
 }
 
 /// `select value`, without a table.
-pub(super) fn select_value(value: Node) -> Result<String, PostgresError> {
-    tree::to_sql(NodeEnum::SelectStmt(Box::new(select(vec![value]))))
+pub(super) fn select_value(value: Node) -> NodeEnum {
+    NodeEnum::SelectStmt(Box::new(select(vec![value])))
 }
 
 /// The value as SQL, for showing.
 pub(super) fn value_text(value: Node) -> Result<String, PostgresError> {
-    let sql = select_value(value)?;
+    let sql = tree::to_shown_sql(select_value(value))?;
     Ok(sql.trim_start_matches("SELECT ").to_owned())
 }
 

@@ -5,12 +5,13 @@ mod parse;
 mod walk;
 
 use datawicket_core::operation::{Operation, Risk};
+use pg_query::NodeEnum;
 use tokio_postgres::Client;
 
 use crate::error::PostgresError;
 use contents::Contents;
 use facts::Facts;
-pub(crate) use parse::{Parsed, parse_one, read};
+pub(crate) use parse::{Parsed, parse, parse_one, read};
 
 /// Enough to make the time per statement small, and few enough for one question to be quick.
 const LOOKED_UP_TOGETHER: usize = 100;
@@ -82,6 +83,21 @@ pub(crate) async fn label_read(
     let Parsed { contents, .. } = only_one(sql).await?;
     let facts = Facts::look_up(client, &contents.names).await?;
     Ok(read_operation((sql, contents), &facts))
+}
+
+/// Whether [`label_read`] would give each of these a label. Asks the server once.
+pub(crate) async fn only_read(
+    queries: &[NodeEnum],
+    client: &Client,
+) -> Result<Vec<bool>, tokio_postgres::Error> {
+    let contents: Vec<_> = queries.iter().map(Contents::of).collect();
+    let names: Vec<_> = contents.iter().map(|each| each.names.as_slice()).collect();
+    let facts = Facts::look_up_each(client, &names).await?;
+    Ok(contents
+        .into_iter()
+        .zip(&facts)
+        .map(|(contents, facts)| read_operation(("", contents), facts).is_some())
+        .collect())
 }
 
 fn read_operation((sql, contents): (&str, Contents), facts: &Facts) -> Option<Operation> {

@@ -9,6 +9,7 @@ mod labels;
 mod memory;
 mod notices;
 mod preview;
+mod preview_bounds;
 mod read_only;
 mod run;
 mod server;
