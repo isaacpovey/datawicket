@@ -12,6 +12,7 @@
 - Long lists are virtual. Typing while the sidebar has focus filters them.
 - Row states: closed, opening, needs AWS sign-in (click to sign in), failed (reason on hover), changed outside DataWicket (can only be deleted).
 - First run shows one action: add a connection.
+- Panel sizes, window position and open tabs are saved in the store and restored at launch. The shell already sends every change to a `watch` channel.
 
 **Form**
 - Pasting a URL fills in the fields and picks the engine. A pasted password goes to its own field and disappears from the URL.
@@ -27,4 +28,5 @@
 - [ ] Both forms and the sidebar match the mock-ups in both themes.
 - [ ] Unit tests: each URL shape fills in the right fields, and which choices are disabled.
 - [ ] Making, testing, saving, moving and deleting a connection works with the keyboard alone.
+- [ ] Quitting and opening the app again brings back its tabs, panel sizes and window position.
 - [ ] No password appears in the database file or the logs (search both in a test).
