@@ -1,13 +1,17 @@
 use datawicket_core::connection::Environment;
 use gpui::{
-    App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, accesskit::Role, div,
+    App, ClickEvent, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, accesskit::Role, div,
     prelude::FluentBuilder, px,
 };
 use gpui_component::tooltip::Tooltip;
 
 use super::{ClickHandler, EnvironmentTag};
-use crate::{focus::FocusRing, icon::Icon, tokens::ActiveTokens};
+use crate::{
+    focus::FocusRing,
+    icon::Icon,
+    tokens::{ActiveTokens, CONTROL_HEIGHT, CONTROL_RADIUS},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Selection {
@@ -33,6 +37,7 @@ pub struct Tab {
     icon: Icon,
     environment: Option<Environment>,
     selection: Selection,
+    focus: Option<FocusHandle>,
     on_click: Option<ClickHandler>,
 }
 
@@ -48,6 +53,7 @@ impl Tab {
             icon: icon.into().size(px(14.)),
             environment: None,
             selection: Selection::Unselected,
+            focus: None,
             on_click: None,
         }
     }
@@ -61,6 +67,14 @@ impl Tab {
 
     pub fn selection(self, selection: Selection) -> Self {
         Self { selection, ..self }
+    }
+
+    /// Lets the tab bar notice when the keyboard reaches this tab.
+    pub fn focus_handle(self, focus: &FocusHandle) -> Self {
+        Self {
+            focus: Some(focus.clone()),
+            ..self
+        }
     }
 
     pub fn on_click(self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
@@ -81,14 +95,15 @@ impl RenderOnce for Tab {
             .role(Role::Tab)
             .aria_label(self.title.clone())
             .aria_selected(is_selected)
-            .h(px(28.))
+            .h(CONTROL_HEIGHT)
+            .flex_none()
             .min_w(px(64.))
             .max_w(px(240.))
             .px(px(10.))
             .flex()
             .items_center()
             .gap(px(7.))
-            .rounded(px(6.))
+            .rounded(CONTROL_RADIUS)
             .map(|tab| match self.selection {
                 Selection::Selected => tab.bg(tokens.selected),
                 Selection::Unselected => tab
@@ -96,6 +111,7 @@ impl RenderOnce for Tab {
                     .hover(|style| style.bg(tokens.hover)),
             })
             .focus_ring(tokens)
+            .when_some(self.focus, |tab, focus| tab.track_focus(&focus))
             .child(self.icon)
             .child(div().min_w_0().truncate().child(self.title))
             .when_some(self.environment, |tab, environment| {

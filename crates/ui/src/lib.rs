@@ -8,12 +8,12 @@ mod theme;
 mod tokens;
 
 pub use components::{
-    Availability, Button, ButtonKind, ConnectionLabel, EffectControl, EmptyState, EnvironmentTag,
-    ErrorState, KeyValueList, PickerChip, Pill, Progress, SegmentedControl, Selection, Severity,
-    StatusRow, Tab, Tone, shortcut_text,
+    Availability, Button, ButtonKind, ConnectionFace, ConnectionLabel, EffectControl, EmptyState,
+    EnvironmentTag, ErrorState, KeyValueList, PickerChip, Pill, Progress, SegmentedControl,
+    Selection, Severity, StatusRow, Tab, Tone, shortcut_text,
 };
 pub use focus::FocusRing;
 pub use gallery::Gallery;
 pub use icon::{Assets, Icon, IconName, Logo, UnknownLogo};
 pub use theme::{UiError, code_text, init, title, window_root, window_surface};
-pub use tokens::{ActiveTokens, Tokens};
+pub use tokens::{ActiveTokens, CONTROL_HEIGHT, CONTROL_RADIUS, Tokens};

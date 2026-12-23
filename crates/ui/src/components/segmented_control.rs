@@ -26,7 +26,6 @@ struct Segment<T> {
 }
 
 impl<T> Segment<T> {
-    /// Text colour and fill when selected.
     fn selected_colors(&self, tokens: &Tokens) -> (Hsla, Hsla) {
         self.tone
             .map_or((tokens.text, tokens.selected), |tone| tone.colors(tokens))

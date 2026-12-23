@@ -1,4 +1,6 @@
-use datawicket_ui::{ActiveTokens, FocusRing, Icon, IconName, Tokens};
+use datawicket_ui::{
+    ActiveTokens, CONTROL_HEIGHT, CONTROL_RADIUS, FocusRing, Icon, IconName, Tokens,
+};
 use gpui::{
     Action, App, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement, RenderOnce,
     StatefulInteractiveElement, Styled, Window, accesskit::Role, div, prelude::FluentBuilder, px,
@@ -96,12 +98,12 @@ impl RenderOnce for SidebarRow {
             .id(self.label)
             .role(Role::Button)
             .aria_label(self.label)
-            .h(px(28.))
+            .h(CONTROL_HEIGHT)
             .px(px(8.))
             .flex()
             .items_center()
             .gap(px(8.))
-            .rounded(px(6.))
+            .rounded(CONTROL_RADIUS)
             .text_color(tokens.muted)
             .child(Icon::from(self.icon))
             .child(div().flex_1().min_w_0().truncate().child(self.label))

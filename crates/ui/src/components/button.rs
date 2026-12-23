@@ -9,7 +9,7 @@ use super::ClickHandler;
 use crate::{
     focus::FocusRing,
     icon::{Icon, IconName},
-    tokens::{ActiveTokens, Tokens},
+    tokens::{ActiveTokens, CONTROL_HEIGHT, CONTROL_RADIUS, Tokens},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,14 +65,6 @@ impl Button {
             face: Face::IconOnly(icon),
             kind: ButtonKind::Quiet,
             ..Self::new(label)
-        }
-    }
-
-    /// Needed when two buttons side by side have the same label.
-    pub fn id(self, id: impl Into<ElementId>) -> Self {
-        Self {
-            id: id.into(),
-            ..self
         }
     }
 
@@ -157,13 +149,13 @@ impl RenderOnce for Button {
             .id(self.id)
             .role(Role::Button)
             .aria_label(self.label.clone())
-            .h(px(28.))
+            .h(CONTROL_HEIGHT)
             .flex()
             .flex_none()
             .items_center()
             .justify_center()
             .gap(px(7.))
-            .rounded(px(6.));
+            .rounded(CONTROL_RADIUS);
         let button = match self.face {
             Face::Label => button.px(px(10.)).child(self.label),
             Face::LabelWithIcon(icon) => {
@@ -172,7 +164,7 @@ impl RenderOnce for Button {
             Face::IconOnly(icon) => {
                 let hint = hover_text(&self.label, self.shortcut.as_ref());
                 button
-                    .w(px(28.))
+                    .w(CONTROL_HEIGHT)
                     .child(Icon::from(icon))
                     .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
             }

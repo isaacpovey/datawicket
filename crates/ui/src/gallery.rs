@@ -7,9 +7,9 @@ use gpui::{
 use gpui_component::{ActiveTheme, Theme, ThemeMode};
 
 use crate::{
-    ActiveTokens, Availability, Button, ButtonKind, ConnectionLabel, EffectControl, EmptyState,
-    ErrorState, Icon, IconName, KeyValueList, Logo, PickerChip, Pill, Progress, SegmentedControl,
-    Selection, Severity, StatusRow, Tab, Tone, code_text, title, window_surface,
+    ActiveTokens, Availability, Button, ButtonKind, ConnectionFace, ConnectionLabel, EffectControl,
+    EmptyState, ErrorState, Icon, IconName, KeyValueList, Logo, PickerChip, Pill, Progress,
+    SegmentedControl, Selection, Severity, StatusRow, Tab, Tone, code_text, title, window_surface,
 };
 
 const LONG_NAME: &str = "shop-orders-read-replica-for-reporting-and-exports";
@@ -82,7 +82,7 @@ fn sections() -> Vec<(&'static str, Vec<AnyElement>)> {
         ("Tab", tabs()),
         ("Status row", status_rows()),
         ("Key and value", vec![key_values()]),
-        ("Empty", vec![empty_state()]),
+        ("Empty", empty_states()),
         ("Error", error_states()),
         ("Icon", icons()),
     ]
@@ -142,20 +142,35 @@ fn effect_controls() -> Vec<AnyElement> {
     .into()
 }
 
-fn shop() -> ConnectionLabel {
-    ConnectionLabel::new(Logo::PostgreSql, "shop", Environment::Production)
+fn shop(id: &'static str) -> ConnectionLabel {
+    ConnectionLabel::new(
+        id,
+        ConnectionFace {
+            logo: Logo::PostgreSql,
+            name: "shop".into(),
+            environment: Environment::Production,
+        },
+    )
 }
 
 fn picker_chips() -> Vec<AnyElement> {
     vec![
-        PickerChip::new("Connection", shop().gap(px(5.))).into_any_element(),
+        PickerChip::new("Connection", shop("in a chip").gap(px(5.))).into_any_element(),
         PickerChip::new("Schema", "public").into_any_element(),
         div()
             .w(px(180.))
             .flex()
             .child(PickerChip::new(
                 "Long connection",
-                ConnectionLabel::new(Logo::PostgreSql, LONG_NAME, Environment::Staging).gap(px(5.)),
+                ConnectionLabel::new(
+                    "long",
+                    ConnectionFace {
+                        logo: Logo::PostgreSql,
+                        name: LONG_NAME.into(),
+                        environment: Environment::Staging,
+                    },
+                )
+                .gap(px(5.)),
             ))
             .into_any_element(),
     ]
@@ -178,20 +193,24 @@ fn pills() -> Vec<AnyElement> {
 }
 
 fn connection_labels() -> Vec<AnyElement> {
-    vec![
-        shop().into_any_element(),
-        ConnectionLabel::new(Logo::MongoDb, "activity", Environment::Staging).into_any_element(),
-        ConnectionLabel::new(Logo::PostgreSql, "shop-local", Environment::Development)
-            .into_any_element(),
-        div()
-            .w(px(200.))
-            .child(ConnectionLabel::new(
-                Logo::MongoDb,
-                LONG_NAME,
-                Environment::Production,
-            ))
-            .into_any_element(),
+    [
+        (Logo::PostgreSql, "shop", Environment::Production),
+        (Logo::MongoDb, "activity", Environment::Staging),
+        (Logo::PostgreSql, "shop-local", Environment::Development),
+        (Logo::MongoDb, LONG_NAME, Environment::Production),
     ]
+    .map(|(logo, name, environment)| {
+        let connection = ConnectionFace {
+            logo,
+            name: name.into(),
+            environment,
+        };
+        div()
+            .max_w(px(200.))
+            .child(ConnectionLabel::new(name, connection))
+            .into_any_element()
+    })
+    .into()
 }
 
 fn tabs() -> Vec<AnyElement> {
@@ -223,23 +242,22 @@ fn key_values() -> AnyElement {
             KeyValueList::default()
                 .row("Rows", "184,201")
                 .row("Primary key", code_text("id"))
-                .row("Connection", shop()),
+                .row("Connection", shop("in a list")),
         )
         .into_any_element()
 }
 
-fn empty_state() -> AnyElement {
-    div()
-        .w_full()
-        .h(px(120.))
-        .child(
-            EmptyState::new(
-                "No connections yet",
-                "Add a database to look at its tables and run queries.",
-            )
-            .action(Button::new("New connection").kind(ButtonKind::Primary)),
+fn empty_states() -> Vec<AnyElement> {
+    [
+        EmptyState::new(
+            "No connections yet",
+            "Add a database to look at its tables and run queries.",
         )
-        .into_any_element()
+        .action(Button::new("New connection").kind(ButtonKind::Primary)),
+        EmptyState::new("Nothing selected", "Select a row to see its details here."),
+    ]
+    .map(|state| div().flex_1().h(px(120.)).child(state).into_any_element())
+    .into()
 }
 
 fn error_states() -> Vec<AnyElement> {
@@ -251,13 +269,20 @@ fn error_states() -> Vec<AnyElement> {
         .icon(IconName::Key)
         .severity(Severity::NeedsAttention)
         .action(Button::new("Sign in to AWS").kind(ButtonKind::Primary)),
+        ErrorState::new("The query stopped", "There is no column called totl."),
         ErrorState::new(
             "The connection to shop was lost",
             "The server closed it. Your query is still here.",
         )
         .action(Button::new("Reconnect")),
     ]
-    .map(|state| div().w_full().child(state).into_any_element())
+    .map(|state| {
+        div()
+            .flex_1()
+            .min_w(px(360.))
+            .child(state)
+            .into_any_element()
+    })
     .into()
 }
 

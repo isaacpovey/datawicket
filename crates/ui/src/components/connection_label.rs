@@ -1,7 +1,7 @@
 use datawicket_core::connection::Environment;
 use gpui::{
-    App, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    App, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use gpui_component::tooltip::Tooltip;
 
@@ -47,18 +47,25 @@ impl RenderOnce for EnvironmentTag {
 /// In a space wider than it needs, the environment sits at the far edge.
 #[derive(Debug, Clone, PartialEq, IntoElement)]
 pub struct ConnectionLabel {
-    logo: Logo,
-    name: SharedString,
-    environment: Environment,
+    id: ElementId,
+    connection: ConnectionFace,
     gap: Pixels,
 }
 
+/// What tells one connection from another at a glance.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConnectionFace {
+    pub logo: Logo,
+    pub name: SharedString,
+    pub environment: Environment,
+}
+
 impl ConnectionLabel {
-    pub fn new(logo: Logo, name: impl Into<SharedString>, environment: Environment) -> Self {
+    /// Labels side by side need different ids, or only one shows its full name on hover.
+    pub fn new(id: impl Into<ElementId>, connection: ConnectionFace) -> Self {
         Self {
-            logo,
-            name: name.into(),
-            environment,
+            id: id.into(),
+            connection,
             gap: px(8.),
         }
     }
@@ -71,22 +78,27 @@ impl ConnectionLabel {
 
 impl RenderOnce for ConnectionLabel {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let full_name = self.name.clone();
+        let ConnectionFace {
+            logo,
+            name,
+            environment,
+        } = self.connection;
+        let full_name = name.clone();
         div()
             .min_w_0()
             .flex()
             .items_center()
             .gap(self.gap)
-            .child(Icon::from(self.logo))
+            .child(Icon::from(logo))
             .child(
                 div()
-                    .id("name")
+                    .id(self.id)
                     .flex_grow(1.)
                     .min_w_0()
                     .truncate()
-                    .child(self.name)
+                    .child(name)
                     .tooltip(move |window, cx| Tooltip::new(full_name.clone()).build(window, cx)),
             )
-            .child(EnvironmentTag(self.environment))
+            .child(EnvironmentTag(environment))
     }
 }

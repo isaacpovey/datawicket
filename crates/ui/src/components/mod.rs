@@ -13,7 +13,7 @@ mod tab;
 use gpui::{App, ClickEvent, Window};
 
 pub use button::{Availability, Button, ButtonKind};
-pub use connection_label::{ConnectionLabel, EnvironmentTag};
+pub use connection_label::{ConnectionFace, ConnectionLabel, EnvironmentTag};
 pub use empty_state::EmptyState;
 pub use error_state::{ErrorState, Severity};
 pub use key_value_list::KeyValueList;

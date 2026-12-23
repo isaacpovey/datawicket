@@ -11,7 +11,7 @@ use gpui_component::{
 use serde_json::json;
 use thiserror::Error;
 
-use crate::tokens::{ActiveTokens, Tokens};
+use crate::tokens::{ActiveTokens, CONTROL_RADIUS, Tokens};
 
 const UI_FONT: &str = "Inter";
 const CODE_FONT: &str = "JetBrains Mono";
@@ -64,7 +64,7 @@ fn widget_theme(mode: ThemeMode, tokens: &Tokens) -> Result<ThemeConfig, UiError
     theme.font_family = Some(UI_FONT.into());
     theme.mono_font_family = Some(CODE_FONT.into());
     theme.mono_font_size = Some(13.);
-    theme.radius = Some(6);
+    theme.radius = Some(CONTROL_RADIUS.into());
     theme.radius_lg = Some(9);
     theme.colors = widget_colors(tokens);
     theme.highlight = Some(editor_colors(tokens)?);
@@ -135,7 +135,6 @@ pub fn window_root(view: impl Into<AnyView>, window: &mut Window, cx: &mut App) 
     cx.new(|cx| Root::new(view, window, cx))
 }
 
-/// The base of every window: background, interface font, 13/20 text.
 pub fn window_surface(cx: &App) -> Div {
     let tokens = cx.tokens();
     div()

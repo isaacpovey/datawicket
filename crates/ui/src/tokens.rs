@@ -1,7 +1,11 @@
 use std::sync::LazyLock;
 
-use gpui::{App, Hsla, rgb};
+use gpui::{App, Hsla, Pixels, px, rgb};
 use gpui_component::ActiveTheme;
+
+/// Buttons, tabs and rows.
+pub const CONTROL_HEIGHT: Pixels = px(28.);
+pub const CONTROL_RADIUS: Pixels = px(6.);
 
 static DARK: LazyLock<Tokens> = LazyLock::new(Tokens::dark);
 static LIGHT: LazyLock<Tokens> = LazyLock::new(Tokens::light);

@@ -1,34 +1,49 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
 use datawicket_access::Effect;
+use datawicket_core::connection::Environment;
 use datawicket_ui::{
-    ActiveTokens, Assets, Availability, Button, EffectControl, IconName, Logo, PickerChip,
-    SegmentedControl, Tab, Tokens, shortcut_text, window_surface,
+    ActiveTokens, Assets, Availability, Button, ConnectionFace, ConnectionLabel, EffectControl,
+    IconName, Logo, PickerChip, SegmentedControl, Tab, Tokens, shortcut_text, window_surface,
 };
 use gpui::{
-    AppContext, AssetSource, Context, IntoElement, KeyUpEvent, Keystroke, ParentElement, Render,
-    TestAppContext, VisualTestContext, Window,
+    AppContext, AssetSource, Context, IntoElement, KeyUpEvent, Keystroke, Modifiers, ParentElement,
+    Render, TestAppContext, VisualTestContext, Window, point, px,
 };
-use gpui_component::{ActiveTheme, Root, Theme, ThemeMode};
+use gpui_component::{ActiveTheme, Root, Theme, ThemeMode, tooltip::Tooltip};
 
-type Used = Rc<RefCell<Vec<&'static str>>>;
+type Uses = Rc<RefCell<Vec<Use>>>;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Use {
+    Button,
+    UnavailableButton,
+    Segment,
+    Choice(Effect),
+    Chip,
+    Tab,
+}
 
 struct EveryControl {
-    used: Used,
+    uses: Uses,
 }
 
 impl Render for EveryControl {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let use_control = |name| {
-            let used = self.used.clone();
-            move || used.borrow_mut().push(name)
+        let record = |used| {
+            let uses = self.uses.clone();
+            move || uses.borrow_mut().push(used)
         };
-        let button = use_control("button");
-        let unavailable = use_control("unavailable");
-        let segment = use_control("segment");
-        let effect = use_control("effect");
-        let chip = use_control("chip");
-        let tab = use_control("tab");
+        let button = record(Use::Button);
+        let unavailable = record(Use::UnavailableButton);
+        let segment = record(Use::Segment);
+        let choices = self.uses.clone();
+        let chip = record(Use::Chip);
+        let tab = record(Use::Tab);
         window_surface(cx)
             .child(Button::new("Run").on_click(move |_, _, _| button()))
             .child(
@@ -41,7 +56,11 @@ impl Render for EveryControl {
                     .segment("table", "Table")
                     .on_select(move |_, _, _| segment()),
             )
-            .child(EffectControl::new("read", Effect::Ask).on_select(move |_, _, _| effect()))
+            .child(
+                EffectControl::new("read", Effect::Ask).on_select(move |effect, _, _| {
+                    choices.borrow_mut().push(Use::Choice(*effect));
+                }),
+            )
             .child(PickerChip::new("Schema", "public").on_click(move |_, _, _| chip()))
             .child(Tab::new("tab", "orders", Logo::PostgreSql).on_click(move |_, _, _| tab()))
     }
@@ -50,9 +69,9 @@ impl Render for EveryControl {
 #[gpui::test]
 fn every_control_works_from_the_keyboard(cx: &mut TestAppContext) {
     cx.update(|cx| datawicket_ui::init(cx).unwrap());
-    let used = Used::default();
+    let uses = Uses::default();
     let window = cx.add_window(|window, cx| {
-        let controls = cx.new(|_| EveryControl { used: used.clone() });
+        let controls = cx.new(|_| EveryControl { uses: uses.clone() });
         Root::new(controls, window, cx)
     });
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
@@ -63,11 +82,53 @@ fn every_control_works_from_the_keyboard(cx: &mut TestAppContext) {
         });
     }
     assert_eq!(
-        *used.borrow(),
+        *uses.borrow(),
         [
-            "button", "segment", "effect", "effect", "effect", "chip", "tab"
+            Use::Button,
+            Use::Segment,
+            Use::Choice(Effect::Allow),
+            Use::Choice(Effect::Ask),
+            Use::Choice(Effect::Deny),
+            Use::Chip,
+            Use::Tab,
         ]
     );
+}
+
+struct TwoConnections;
+
+impl Render for TwoConnections {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let label = |id| {
+            let connection = ConnectionFace {
+                logo: Logo::PostgreSql,
+                name: "shop".into(),
+                environment: Environment::Production,
+            };
+            ConnectionLabel::new(id, connection)
+        };
+        window_surface(cx)
+            .child(label("first"))
+            .child(label("second"))
+    }
+}
+
+#[gpui::test]
+fn each_connection_name_shows_in_full_on_hover(cx: &mut TestAppContext) {
+    let shown = Rc::new(Cell::new(0));
+    cx.update(|cx| {
+        datawicket_ui::init(cx).unwrap();
+        let shown = shown.clone();
+        cx.observe_new::<Tooltip>(move |_, _, _| shown.set(shown.get() + 1))
+            .detach();
+    });
+    let (_, cx) = cx.add_window_view(|_, _| TwoConnections);
+    for (row, expected) in [(10., 1), (30., 2)] {
+        cx.simulate_mouse_move(point(px(40.), px(row)), None, Modifiers::none());
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(shown.get(), expected);
+    }
 }
 
 #[gpui::test]
