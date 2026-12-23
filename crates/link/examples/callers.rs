@@ -1,20 +1,18 @@
-//! Prints who connects through the bridge at the path given as the argument. Start the bridge
-//! from an agent with `DATAWICKET_DEV_LINK_FOLDER` set to the same folder as here.
+//! Prints who connects through the bridge. In a debug build, link the bridge to where the app
+//! would have it (`ln -s ../datawicket-mcp target/debug/examples/`) and set
+//! `DATAWICKET_DEV_LINK_FOLDER` to a private folder, both here and for the agent that starts the
+//! bridge. A release build must be signed, and so must the bridge.
 
 use std::{
-    env,
     io::{self, Write},
-    path::PathBuf,
     time::Instant,
 };
 
 use datawicket_core::agent::{AgentIdentity, Caller};
-use datawicket_link::{DevelopmentLink, LinkServer, TrustedBridge};
+use datawicket_link::LinkServer;
 
 #[derive(Debug, thiserror::Error)]
 enum ExampleError {
-    #[error("usage: callers <path to datawicket-mcp> <folder for the socket>")]
-    Usage,
     #[error(transparent)]
     Link(#[from] datawicket_link::LinkError),
     #[error(transparent)]
@@ -23,14 +21,7 @@ enum ExampleError {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), ExampleError> {
-    let mut arguments = env::args_os().skip(1).map(PathBuf::from);
-    let (Some(bridge), Some(folder)) = (arguments.next(), arguments.next()) else {
-        return Err(ExampleError::Usage);
-    };
-    let server = LinkServer::bind_for_development(DevelopmentLink {
-        folder: &folder,
-        trusted: TrustedBridge::AtPath(bridge),
-    })?;
+    let server = LinkServer::bind()?;
     loop {
         let connection = server.accept().await?;
         let started = Instant::now();
