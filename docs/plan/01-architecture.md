@@ -36,7 +36,7 @@
 | `datawicket-mongo` | MongoDB engine | core, js |
 | `datawicket-link` | Socket protocol, peer identity | core |
 | `datawicket-runtime` | Connection manager, broker, MCP tools | everything above |
-| `datawicket-ui` | Theme, icons and reusable components | gpui |
+| `datawicket-ui` | Theme, icons and reusable components | core, access, gpui, gpui-component |
 | `datawicket` (bin) | Windows, views, menu bar, engine registry | everything |
 | `datawicket-mcp` (bin) | stdio to socket | link |
 
@@ -145,4 +145,5 @@ Compiled together on macOS 27 with cargo 1.100:
 | aws-config, aws-sdk-rds | 1.15.0, 1.171.0 | Without `credentials-process`: the SDK runs the command through a shell, with no limits, and puts its output in errors |
 | security-framework | 3.7.0 | |
 | tray-icon | 0.28.0 | |
+| objc2-app-kit | 0.3.2 | Already used by gpui. Shows an error when no window can |
 | testcontainers | 0.29.2 | tests only |

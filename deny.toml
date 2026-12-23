@@ -5,6 +5,7 @@ targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
 unmaintained = "all"
 ignore = [
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained with no known vulnerability. GPUI 0.3.0 needs it" },
+    { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained with no known vulnerability. It only runs at build time, for gpui-component 1.1.0" },
 ]
 
 [bans]

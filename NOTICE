@@ -11,3 +11,18 @@ Copyright (c) 2025 Ignacio Perez, used under the MIT licence in
 licenses/dbflux-MIT.txt. Each adapted file names its source file and commit.
 
 DataWicket is not affiliated with or endorsed by dbflux.
+
+The interface uses two bundled fonts under the SIL Open Font License 1.1:
+Inter, Copyright (c) 2016 The Inter Project Authors
+(https://github.com/rsms/inter), see licenses/Inter-OFL.txt, and JetBrains Mono,
+Copyright 2020 The JetBrains Mono Project Authors
+(https://github.com/JetBrains/JetBrainsMono), see
+licenses/JetBrainsMono-OFL.txt.
+
+The PostgreSQL and MongoDB logos come from Simple Icons
+(https://simpleicons.org), released under CC0 1.0. CC0 does not cover
+trademarks. Postgres, PostgreSQL and the Slonik Logo are trademarks or
+registered trademarks of the PostgreSQL Community Association of Canada.
+MongoDB and its leaf logo are trademarks of MongoDB, Inc. They are used only to
+show which kind of database a connection reaches. DataWicket is not affiliated
+with or endorsed by either.

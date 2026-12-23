@@ -35,6 +35,9 @@ gpui = "=0.3.0"
 gpui-component = "=1.1.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit"] }
 mongodb = { version = "3.11.0", features = ["aws-auth"] }
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false }
+objc2-foundation = { version = "0.3.2", default-features = false }
 pg_query = "18.1.0"
 rmcp = { version = "3.17.0", features = ["server", "transport-async-rw"] }
 rquickjs = "0.15.0"
