@@ -7,7 +7,7 @@
 | An agent does something you did not intend | Access levels, approvals, previews |
 | A program pretends to be an agent you approved | Identity comes from its code signature, not from what it says |
 | A copied token or config file | There is no token. The MCP config holds only a path |
-| Something edits our database to give itself access | Grants and levels are sealed with a Keychain key |
+| Something edits our database to give itself access | Connections, grants and levels are sealed with a Keychain key |
 | Malicious text in your data steers the agent | Same as the first row. Results are marked as data |
 
 Not covered: malware already running as you. It could drive a signed agent, or read an agent's own files. macOS gives an unsandboxed app no real defence against that, so we do not claim one.
