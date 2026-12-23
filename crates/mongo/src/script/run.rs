@@ -152,9 +152,7 @@ impl Run {
             let what = "cannot have a comment, because DataWicket finds the script's work by it";
             return Err(wrong("a command", what));
         }
-        if let Ok(concern) = command.get_document("writeConcern")
-            && concern.get("w").is_some_and(is_zero)
-        {
+        if command.get("writeConcern").is_some_and(is_unanswered) {
             return Err(wrong("a command", "has to wait for the server's answer"));
         }
         let left = self.deadline.saturating_duration_since(Instant::now()) + SERVER_GRACE;
@@ -241,8 +239,10 @@ fn whole_number(number: &Bson) -> Option<i64> {
     number.as_i64().or(number.as_i32().map(i64::from))
 }
 
-fn is_zero(number: &Bson) -> bool {
-    whole_number(number) == Some(0) || number.as_f64() == Some(0.0)
+/// Whether a write concern asks the server not to say how a write went.
+pub(crate) fn is_unanswered(concern: &Bson) -> bool {
+    let servers = concern.as_document().and_then(|concern| concern.get("w"));
+    servers.is_some_and(|servers| whole_number(servers) == Some(0) || servers.as_f64() == Some(0.0))
 }
 
 /// Inserting a file's worth of documents would make a source nobody can read.

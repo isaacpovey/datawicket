@@ -34,6 +34,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     aws::AwsKeySource,
     catalog::{Browsing, Call, Catalog, CatalogError, ReadsOnly, TIME_LIMIT},
+    edits::{Saving, plan},
     error::{Failures, malformed_answer},
     script::{Connected, Scripts, prepare},
     settings::settings,
@@ -221,10 +222,6 @@ fn server_info(answers: &Answers) -> Option<ServerInfo> {
     })
 }
 
-fn unsupported<T>(what: &str) -> Result<T, EngineError> {
-    Err(EngineError::Unsupported(what.to_owned()))
-}
-
 #[async_trait]
 impl Session for MongoSession {
     async fn server(&self) -> Result<ServerInfo, EngineError> {
@@ -297,12 +294,16 @@ impl Session for MongoSession {
         self.scripts.preview(self.connected()?, request).await
     }
 
-    fn plan_edits(&self, _edits: &[RowEdit]) -> Result<Vec<PlannedEdit>, EngineError> {
-        unsupported("editing documents")
+    fn plan_edits(&self, edits: &[RowEdit]) -> Result<Vec<PlannedEdit>, EngineError> {
+        plan(edits, self.scripts.default_database())
     }
 
-    async fn apply_edits(&self, _request: EditRequest) -> Result<(), EngineError> {
-        unsupported("editing documents")
+    async fn apply_edits(&self, request: EditRequest) -> Result<(), EngineError> {
+        let saving = Saving {
+            connected: self.connected()?,
+            default_database: self.scripts.default_database().to_owned(),
+        };
+        saving.save(request).await
     }
 
     /// Tabs share the one client, so there is nothing to end.

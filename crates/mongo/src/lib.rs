@@ -1,5 +1,6 @@
 mod aws;
 mod catalog;
+mod edits;
 mod engine;
 mod error;
 mod preview;

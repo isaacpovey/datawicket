@@ -140,7 +140,7 @@ impl Run {
 }
 
 /// What the server says about the first write that failed, or about one that it cannot be sure of.
-pub(super) fn write_error(reply: &RawDocument) -> Option<String> {
+pub(crate) fn write_error(reply: &RawDocument) -> Option<String> {
     let first = reply
         .get_array("writeErrors")
         .ok()
@@ -152,7 +152,7 @@ pub(super) fn write_error(reply: &RawDocument) -> Option<String> {
     Some(message.to_owned())
 }
 
-pub(super) fn count(reply: &RawDocument, field: &str) -> u64 {
+pub(crate) fn count(reply: &RawDocument, field: &str) -> u64 {
     let number = reply.get(field).ok().flatten();
     let whole = number.and_then(|number| {
         let long = number.as_i64().or(number.as_i32().map(i64::from));

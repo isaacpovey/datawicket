@@ -28,8 +28,7 @@ use mongodb::{
 };
 use tokio_util::sync::CancellationToken;
 
-use super::server::{Access, Server, ready};
-use crate::support::{direct, target};
+use super::server::{Access, Server, only, ready};
 
 /// Lets through what is not riskier than this, and remembers all it is asked.
 pub struct UpTo {
@@ -131,11 +130,14 @@ pub struct Playground {
 
 impl Playground {
     pub async fn start(version: &str) -> Self {
-        let server = Server::start(version, Access::Open).await;
-        let mut target = target(vec![server.address().await]);
-        target.database = Some("activity".to_owned());
+        Self::on(Server::start(version, Access::Open).await).await
+    }
+
+    pub async fn on(server: Server) -> Self {
+        let mut connection = only(server.address().await);
+        connection.target.database = Some("activity".to_owned());
         Self {
-            session: ready(direct(target), None).await,
+            session: ready(connection, None).await,
             driver: server.driver().await,
             server,
         }
