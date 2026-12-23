@@ -1,10 +1,12 @@
+use std::ops::Range;
+
 use datawicket_core::catalog::ObjectKind;
 use tokio_postgres::{
     Client, Row,
     types::{ToSql, Type},
 };
 
-use super::contents::Name;
+use super::contents::{Action, Execution, Name};
 
 const REACHED: &str = include_str!("reached.sql");
 /// `set` can change how the server reads text. The parser always reads it the default way.
@@ -25,11 +27,13 @@ const RESTORE_COMPILING: &str = "
     select pg_catalog.set_config('jit', pg_catalog.current_setting('datawicket.jit'), false)";
 
 /// What the server says about the names in a statement, at the moment of asking.
+#[derive(Clone)]
 pub(crate) struct Facts {
     pub settings: Settings,
     pub reached: Vec<Reached>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Settings {
     pub database: String,
     pub schema: Option<String>,
@@ -37,13 +41,16 @@ pub(crate) struct Settings {
     pub is_utf8: bool,
 }
 
-/// Something the server would run or read because of a name.
+/// Something the server may run or read because of a name. A relation is the one that the
+/// name stands for. Functions, operators and types are everything of that name.
+#[derive(Clone)]
 pub(crate) struct Reached {
     /// The index of that name. `None` for a cast that can apply to any statement.
     pub place: Option<usize>,
     pub thing: Thing,
 }
 
+#[derive(Clone)]
 pub(crate) enum Thing {
     Function(Function),
     Relation(Relation),
@@ -57,6 +64,8 @@ pub(crate) struct Function {
     pub name: String,
     pub origin: Origin,
     pub is_volatile: bool,
+    /// Called for the check of a type, which the server may do while it only plans.
+    pub in_check: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,14 +77,16 @@ pub(crate) enum Origin {
     UntrustedLanguage,
 }
 
+#[derive(Clone)]
 pub(crate) struct Relation {
     pub schema: String,
     pub name: String,
     pub kind: RelationKind,
-    /// The name itself, and not something behind it.
-    pub is_named: bool,
-    /// Has a trigger or a rule.
-    pub reacts_to_changes: bool,
+    /// What the name stands for, and not something behind that.
+    pub is_resolved: bool,
+    /// Actions that may do more than they say, because of a trigger, a rule, a foreign key that
+    /// cascades, or because the relation stands for other tables.
+    pub passes_on: Vec<Action>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,13 +116,40 @@ impl Facts {
         client: &Client,
         names: &[Name],
     ) -> Result<Self, tokio_postgres::Error> {
-        let kinds: Vec<_> = names.iter().map(|name| name.kind.as_str()).collect();
-        let schemas: Vec<_> = names.iter().map(|name| name.schema.as_deref()).collect();
-        let texts: Vec<_> = names.iter().map(|name| name.name.as_str()).collect();
-        let asked: [(&(dyn ToSql + Sync), Type); 3] = [
+        Self::ask(client, &[names]).await
+    }
+
+    /// Asks once for many statements. Returns what belongs to each.
+    pub(crate) async fn look_up_each(
+        client: &Client,
+        statements: &[&[Name]],
+    ) -> Result<Vec<Self>, tokio_postgres::Error> {
+        let all = Self::ask(client, statements).await?;
+        let mut start = 0;
+        Ok(statements
+            .iter()
+            .map(|names| {
+                let places = start..start + names.len();
+                start = places.end;
+                all.of(&places)
+            })
+            .collect())
+    }
+
+    async fn ask(client: &Client, statements: &[&[Name]]) -> Result<Self, tokio_postgres::Error> {
+        let names = || statements.iter().copied().flatten();
+        let kinds: Vec<_> = names().map(|name| name.kind.as_str()).collect();
+        let schemas: Vec<_> = names().map(|name| name.schema.as_deref()).collect();
+        let texts: Vec<_> = names().map(|name| name.name.as_str()).collect();
+        let owners: Vec<_> = (0_i32..)
+            .zip(statements)
+            .flat_map(|(statement, names)| names.iter().map(move |_| statement))
+            .collect();
+        let asked: [(&(dyn ToSql + Sync), Type); 4] = [
             (&kinds, Type::TEXT_ARRAY),
             (&schemas, Type::TEXT_ARRAY),
             (&texts, Type::TEXT_ARRAY),
+            (&owners, Type::INT4_ARRAY),
         ];
         // They are sent in this order and without waiting for each other.
         let (settings, reached, _) = tokio::try_join!(
@@ -128,11 +166,42 @@ impl Facts {
         })
     }
 
-    pub(crate) fn calls_volatile(&self) -> bool {
+    /// What belongs to the names at `places`, and to no name at all.
+    fn of(&self, places: &Range<usize>) -> Self {
+        let reached = self.reached.iter().filter_map(|reached| {
+            let place = match reached.place {
+                Some(place) if places.contains(&place) => Some(place - places.start),
+                Some(_) => return None,
+                None => None,
+            };
+            Some(Reached {
+                place,
+                thing: reached.thing.clone(),
+            })
+        });
+        Self {
+            settings: self.settings.clone(),
+            reached: reached.collect(),
+        }
+    }
+
+    /// Whether a statement with these names may call a volatile function.
+    pub(crate) fn may_call_volatile(&self, execution: Execution) -> bool {
         self.reached.iter().any(|reached| match &reached.thing {
-            Thing::Function(function) => function.is_volatile,
+            Thing::Function(function) => function.may_run(execution) && function.is_volatile,
             Thing::Relation(_) | Thing::RowLock | Thing::Type => false,
         })
+    }
+}
+
+impl Function {
+    /// The planner calls functions to learn their result, but no volatile ones. The checks of
+    /// a type it runs when it turns text into a value.
+    pub(crate) fn may_run(&self, execution: Execution) -> bool {
+        match execution {
+            Execution::Runs => true,
+            Execution::OnlyPlanned => !self.is_volatile || self.in_check,
+        }
     }
 }
 
@@ -157,13 +226,14 @@ impl Reached {
                 name,
                 origin: origin(row.try_get("origin")?),
                 is_volatile: row.try_get("is_volatile")?,
+                in_check: row.try_get("in_check")?,
             }),
             (None, Some(name)) => Thing::Relation(Relation {
                 schema: row.try_get("schema")?,
                 name,
                 kind: relation_kind(row.try_get("relation_kind")?),
-                is_named: row.try_get("is_named")?,
-                reacts_to_changes: row.try_get("reacts_to_changes")?,
+                is_resolved: row.try_get("is_resolved")?,
+                passes_on: passes_on(row)?,
             }),
             (None, None) if row.try_get("locks_rows")? => Thing::RowLock,
             (None, None) => Thing::Type,
@@ -174,6 +244,22 @@ impl Reached {
             thing,
         })
     }
+}
+
+fn passes_on(row: &Row) -> Result<Vec<Action>, tokio_postgres::Error> {
+    let every_change: bool = row.try_get("passes_changes_on")?;
+    let actions = [
+        (Action::Insert, false),
+        (Action::Update, row.try_get("cascades_updates")?),
+        (Action::Delete, row.try_get("cascades_deletes")?),
+        // The statement itself says whether it cascades.
+        (Action::Truncate, false),
+    ];
+    Ok(actions
+        .into_iter()
+        .filter(|(_, cascades)| every_change || *cascades)
+        .map(|(action, _)| action)
+        .collect())
 }
 
 fn origin(origin: &str) -> Origin {

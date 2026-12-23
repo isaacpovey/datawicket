@@ -1,15 +1,31 @@
--- Everything the server would run or read for each name: `$1` kinds, `$2` schemas, `$3` names.
+-- Everything the server may run or read for each name: `$1` kinds, `$2` schemas, `$3` names and
+-- `$4` the statement each belongs to. A relation is the one the server would pick. Functions,
+-- operators and types are all those of that name, because only the server knows which one fits.
 -- It runs with the search path of whoever wrote the statement, so every function and operator
 -- names its schema. Without that, a table owner could add an `=` that hides what they call.
 -- Stored expressions are read as text, because the server has already resolved the names in them.
--- 16384 is the first oid that is not made by `initdb`.
+-- 16384 is the first oid that is not made by `initdb`. Compare the oid of the thing itself, and
+-- not of what it calls: anyone can make an operator out of a built-in function.
+--
+-- What is reached is one of these:
+--   relation, function
+--   row_lock      a view that says `for update`
+--   type          written in the statement, where any cast to it may be meant
+--   coerced_type  a value becomes this type, by a function that is already known if there is one
 with recursive asked as (
-    select place, kind, asked.schema, asked.name::pg_catalog.name as name
+    select place, statement, kind, asked.schema, asked.name::pg_catalog.name as name
     from rows from (
         pg_catalog.unnest($1::pg_catalog.text[]),
         pg_catalog.unnest($2::pg_catalog.text[]),
-        pg_catalog.unnest($3::pg_catalog.text[])
-    ) with ordinality as asked (kind, schema, name, place)
+        pg_catalog.unnest($3::pg_catalog.text[]),
+        pg_catalog.unnest($4::pg_catalog.int4[])
+    ) with ordinality as asked (kind, schema, name, statement, place)
+),
+-- The statements that call `json_populate_record` or one like it.
+populating as materialized (
+    select distinct statement
+    from asked
+    where name operator(pg_catalog.~) '^jsonb?_populate_record'
 ),
 candidate as (
     select
@@ -27,7 +43,7 @@ candidate as (
         else pg_namespace.nspname::pg_catalog.text operator(pg_catalog.=) asked.schema
     end
 ),
-named_relation as (
+resolved_relation as (
     select distinct on (candidate.place)
         candidate.place,
         coalesce(pg_index.indrelid, pg_class.oid) as oid
@@ -39,65 +55,78 @@ named_relation as (
     where candidate.kind operator(pg_catalog.=) any (array['relation', 'shadowed', 'target', 'object'])
     order by candidate.place, candidate.rank
 ),
-reached (place, kind, oid) as (
+reached (place, kind, oid, in_check) as (
     (
-        select place, 'relation', oid from named_relation
+        select place, 'relation', oid, false from resolved_relation
         union all
-        select candidate.place, 'function', pg_proc.oid
+        select candidate.place, 'function', pg_proc.oid, false
         from candidate
         join pg_catalog.pg_proc
             on pg_proc.proname operator(pg_catalog.=) candidate.name
             and pg_proc.pronamespace operator(pg_catalog.=) candidate.namespace
-        left join pg_catalog.pg_type on pg_type.oid operator(pg_catalog.=) pg_proc.proargtypes[0]
         where candidate.kind operator(pg_catalog.=) any (array['function', 'keyword_function'])
-            -- `o.purge` calls `purge(o)` when `o` has no such column.
+            -- `o.purge` calls `purge(o)` when `o` has no such column, whatever type `o` has.
             or candidate.kind operator(pg_catalog.=) 'field'
-            and pg_type.typtype operator(pg_catalog.=) any (array['c', 'd', 'p']::pg_catalog."char"[])
+            and pg_proc.pronargs operator(pg_catalog.>=) 1
             and pg_proc.pronargs operator(pg_catalog.-) pg_proc.pronargdefaults operator(pg_catalog.<=) 1
         union all
-        select candidate.place, 'function', pg_operator.oprcode::pg_catalog.oid
+        select candidate.place, 'function', pg_operator.oprcode::pg_catalog.oid, false
         from candidate
         join pg_catalog.pg_operator
             on pg_operator.oprname operator(pg_catalog.=) candidate.name
             and pg_operator.oprnamespace operator(pg_catalog.=) candidate.namespace
         where candidate.kind operator(pg_catalog.=) 'operator'
             -- No operator made by `initdb` is volatile.
-            and pg_operator.oprcode::pg_catalog.oid operator(pg_catalog.>=) 16384::pg_catalog.oid
+            and pg_operator.oid operator(pg_catalog.>=) 16384::pg_catalog.oid
         union all
-        -- A cast that applies by itself may be anywhere, so it belongs to no name.
-        select null, 'function', pg_cast.castfunc
+        -- A cast that applies by itself may be anywhere, so it belongs to no name. Functions
+        -- such as `row_to_json` look for a cast to `json` themselves.
+        select null, target.kind, target.oid, false
         from pg_catalog.pg_cast
-        where pg_cast.castcontext operator(pg_catalog.<>) 'e'
-            and pg_cast.castfunc operator(pg_catalog.>=) 16384::pg_catalog.oid
+        cross join lateral (values
+            ('function', 'f', pg_cast.castfunc),
+            ('coerced_type', 'i', pg_cast.casttarget)
+        ) as target (kind, method, oid)
+        where pg_cast.oid operator(pg_catalog.>=) 16384::pg_catalog.oid
+            and pg_cast.castmethod operator(pg_catalog.=) target.method::pg_catalog."char"
+            and (
+                pg_cast.castcontext operator(pg_catalog.<>) 'e'
+                or pg_cast.casttarget operator(pg_catalog.=) any (array[114, 3802]::pg_catalog.oid[])
+            )
         union all
-        -- `price(3)` is a cast when there is a type `price` and no such function.
-        select candidate.place, 'type', pg_type.oid
+        -- `price(3)` is a cast when there is a type `price` and no such function. So is
+        -- `o.price`, but that never calls the function of a cast.
+        select
+            candidate.place,
+            case when candidate.kind operator(pg_catalog.=) 'field' then 'coerced_type' else 'type' end,
+            pg_type.oid,
+            false
         from candidate
         join pg_catalog.pg_type
             on pg_type.typname operator(pg_catalog.=) candidate.name
             and pg_type.typnamespace operator(pg_catalog.=) candidate.namespace
-        where candidate.kind operator(pg_catalog.=) any (array['type', 'function'])
+        where candidate.kind operator(pg_catalog.=) any (array['type', 'function', 'field'])
     )
     union
-    select reached.place, next.kind, next.oid
+    select reached.place, next.kind, next.oid, reached.in_check or next.in_check
     from reached
     cross join lateral (
         select
+            node.kind,
             case
-                when stored.match[3] is not null then 'row_lock'
-                when stored.match[1] operator(pg_catalog.=) 'relid' then 'relation'
-                else 'function'
-            end as kind,
-            coalesce(stored.match[2]::pg_catalog.oid, reached.oid) as oid
+                when node.kind operator(pg_catalog.=) 'row_lock' then reached.oid
+                else id::pg_catalog.oid
+            end as oid,
+            expression.in_check
         from (
-            select pg_rewrite.ev_action::pg_catalog.text
+            select pg_rewrite.ev_action::pg_catalog.text, false
             from pg_catalog.pg_rewrite
             where reached.kind operator(pg_catalog.=) 'relation'
                 and pg_rewrite.ev_class operator(pg_catalog.=) reached.oid
                 and pg_rewrite.ev_type operator(pg_catalog.=) '1'
                 and pg_rewrite.ev_class operator(pg_catalog.>=) 16384::pg_catalog.oid
             union all
-            select expression::pg_catalog.text
+            select expression::pg_catalog.text, false
             from pg_catalog.pg_policy
             cross join lateral (values (polqual), (polwithcheck)) as policy (expression)
             join pg_catalog.pg_class
@@ -106,27 +135,43 @@ reached (place, kind, oid) as (
             where reached.kind operator(pg_catalog.=) 'relation'
                 and pg_policy.polrelid operator(pg_catalog.=) reached.oid
             union all
-            select pg_proc.proargdefaults::pg_catalog.text
+            -- The body is only there for `begin atomic` and `return`, and not for a string.
+            select expression::pg_catalog.text, false
             from pg_catalog.pg_proc
+            cross join lateral (values (proargdefaults), (prosqlbody)) as function (expression)
             where reached.kind operator(pg_catalog.=) 'function'
                 and pg_proc.oid operator(pg_catalog.=) reached.oid
+                and pg_proc.oid operator(pg_catalog.>=) 16384::pg_catalog.oid
             union all
-            select pg_constraint.conbin::pg_catalog.text
+            select pg_constraint.conbin::pg_catalog.text, true
             from pg_catalog.pg_constraint
-            where reached.kind operator(pg_catalog.=) 'type'
+            where reached.kind operator(pg_catalog.=) any (array['type', 'coerced_type'])
                 and pg_constraint.contypid operator(pg_catalog.=) reached.oid
-        ) as expression (tree)
-        cross join lateral pg_catalog.regexp_matches(
-            expression.tree, ':(relid|funcid|opfuncid|aggfnoid|winfnoid) ([0-9]+)|:(hasForUpdate) true', 'g'
-        ) as stored (match)
+        ) as expression (tree, in_check)
+        -- No backslashes, because a session can change what they mean.
+        cross join (values
+            ('relation', ':relid ([0-9]+)'),
+            ('function', ':(?:funcid|opfuncid|aggfnoid|winfnoid) ([0-9]+)'),
+            ('row_lock', ':hasForUpdate (true)'),
+            -- What a function returns, and what `json_value` and `json_table` do.
+            ('coerced_type', ':(?:funcresulttype|typid) ([0-9]+)'),
+            -- The end tells a cast from reading a field, which has a `:resulttype` too.
+            ('coerced_type', ':resulttype ([0-9]+)(?: :resulttypmod -?[0-9]+)?(?: :resultcollid [0-9]+)? :(?:coerce|coercion)format'),
+            -- `json_to_record(…) as (a price)`
+            ('coerced_type', ':funccoltypes [(]o ([0-9 ]+)[)]'),
+            -- `xmltable`. The end tells it from the columns of a `with` query.
+            ('coerced_type', ':coltypes [(]o ([0-9 ]+)[)] :coltypmods [(][^)]*[)] :colcollations [(][^)]*[)] :colexprs')
+        ) as node (kind, pattern)
+        cross join lateral pg_catalog.regexp_matches(expression.tree, node.pattern, 'g') as found (match)
+        cross join lateral pg_catalog.unnest(pg_catalog.string_to_array(found.match[1], ' ')) as id
         union all
-        select 'relation', pg_inherits.inhrelid
+        select 'relation', pg_inherits.inhrelid, false
         from pg_catalog.pg_inherits
         where reached.kind operator(pg_catalog.=) 'relation'
             and pg_inherits.inhparent operator(pg_catalog.=) reached.oid
         union all
         -- An aggregate is always marked immutable. What it calls says more.
-        select 'function', called::pg_catalog.oid
+        select 'function', called::pg_catalog.oid, false
         from pg_catalog.pg_aggregate
         cross join lateral pg_catalog.unnest(array[
             aggtransfn, aggfinalfn, aggcombinefn, aggserialfn,
@@ -135,7 +180,24 @@ reached (place, kind, oid) as (
         where reached.kind operator(pg_catalog.=) 'function'
             and pg_aggregate.aggfnoid::pg_catalog.oid operator(pg_catalog.=) reached.oid
         union all
-        select 'type', part
+        -- It starts as text.
+        select 'coerced_type', state, false
+        from pg_catalog.pg_aggregate
+        cross join lateral (values (aggtranstype), (aggmtranstype)) as states (state)
+        where reached.kind operator(pg_catalog.=) 'function'
+            and pg_aggregate.aggfnoid::pg_catalog.oid operator(pg_catalog.=) reached.oid
+        union all
+        -- An argument becomes the type that the function takes, without a cast in sight.
+        select 'coerced_type', part, false
+        from pg_catalog.pg_proc
+        cross join lateral pg_catalog.unnest(
+            coalesce(proallargtypes, proargtypes::pg_catalog.oid[]) operator(pg_catalog.||) prorettype
+        ) as part
+        where reached.kind operator(pg_catalog.=) 'function'
+            and pg_proc.oid operator(pg_catalog.=) reached.oid
+            and pg_proc.oid operator(pg_catalog.>=) 16384::pg_catalog.oid
+        union all
+        select reached.kind, part, false
         from pg_catalog.pg_type
         cross join lateral (
             values (typbasetype), (typelem)
@@ -146,23 +208,32 @@ reached (place, kind, oid) as (
             select rngsubtype from pg_catalog.pg_range
             where pg_type.oid operator(pg_catalog.=) any (array[rngtypid, rngmultitypid])
         ) as parts (part)
-        where reached.kind operator(pg_catalog.=) 'type'
+        where reached.kind operator(pg_catalog.=) any (array['type', 'coerced_type'])
             and pg_type.oid operator(pg_catalog.=) reached.oid
         union all
-        -- These turn text into rows of the type of their argument, which can be a table's.
-        select 'type', pg_class.reltype
-        from pg_catalog.pg_class
+        -- Text next to a column of a type with parts becomes that type, and so does what
+        -- `jsonb_populate_record` returns for a whole row.
+        select 'coerced_type', pg_type.oid, false
+        from pg_catalog.pg_attribute
+        join pg_catalog.pg_type on pg_type.oid operator(pg_catalog.=) pg_attribute.atttypid
         where reached.kind operator(pg_catalog.=) 'relation'
-            and pg_class.oid operator(pg_catalog.=) reached.oid
-            and exists (
-                select from asked
-                where asked.name operator(pg_catalog.~) '^jsonb?_populate_record'
+            and reached.oid operator(pg_catalog.>=) 16384::pg_catalog.oid
+            and pg_attribute.attrelid operator(pg_catalog.=) reached.oid
+            and pg_attribute.attnum operator(pg_catalog.>) 0
+            and (
+                pg_type.typelem operator(pg_catalog.<>) 0::pg_catalog.oid
+                or pg_type.typtype operator(pg_catalog.=) any (array['c', 'r', 'm']::pg_catalog."char"[])
+                or exists (
+                    select from populating
+                    join asked on asked.statement operator(pg_catalog.=) populating.statement
+                    where asked.place operator(pg_catalog.=) reached.place
+                )
             )
         union all
-        select 'function', pg_cast.castfunc
+        select 'function', pg_cast.castfunc, false
         from pg_catalog.pg_cast
         where reached.kind operator(pg_catalog.=) 'type'
-            and pg_cast.castfunc operator(pg_catalog.>=) 16384::pg_catalog.oid
+            and pg_cast.oid operator(pg_catalog.>=) 16384::pg_catalog.oid
             and pg_cast.casttarget operator(pg_catalog.=) reached.oid
     ) as next
     where next.oid operator(pg_catalog.<>) 0::pg_catalog.oid
@@ -179,9 +250,15 @@ select
     pg_namespace.nspname::pg_catalog.text as schema,
     pg_class.relname::pg_catalog.text as relation,
     pg_class.relkind::pg_catalog.text as relation_kind,
-    named_relation.oid is not null as is_named,
+    resolved_relation.oid is not null as is_resolved,
+    reached.in_check,
     reached.kind operator(pg_catalog.=) 'row_lock' as locks_rows,
-    exists (
+    -- A view, and a table that others inherit from, pass the change on to other tables.
+    pg_class.relkind operator(pg_catalog.=) 'v' or exists (
+        select from pg_catalog.pg_inherits
+        join pg_catalog.pg_class as child on child.oid operator(pg_catalog.=) pg_inherits.inhrelid
+        where pg_inherits.inhparent operator(pg_catalog.=) pg_class.oid and not child.relispartition
+    ) or exists (
         select from pg_catalog.pg_trigger
         where pg_trigger.tgrelid operator(pg_catalog.=) pg_class.oid
             and not pg_trigger.tgisinternal
@@ -190,7 +267,17 @@ select
         select from pg_catalog.pg_rewrite
         where pg_rewrite.ev_class operator(pg_catalog.=) pg_class.oid
             and pg_rewrite.ev_type operator(pg_catalog.<>) '1'
-    ) as reacts_to_changes
+    ) as passes_changes_on,
+    exists (
+        select from pg_catalog.pg_constraint
+        where pg_constraint.confrelid operator(pg_catalog.=) pg_class.oid
+            and pg_constraint.confupdtype operator(pg_catalog.=) any (array['c', 'n', 'd']::pg_catalog."char"[])
+    ) as cascades_updates,
+    exists (
+        select from pg_catalog.pg_constraint
+        where pg_constraint.confrelid operator(pg_catalog.=) pg_class.oid
+            and pg_constraint.confdeltype operator(pg_catalog.=) any (array['c', 'n', 'd']::pg_catalog."char"[])
+    ) as cascades_deletes
 from reached
 left join pg_catalog.pg_proc
     on reached.kind operator(pg_catalog.=) 'function'
@@ -200,6 +287,6 @@ left join pg_catalog.pg_class
     on reached.kind operator(pg_catalog.=) 'relation'
     and pg_class.oid operator(pg_catalog.=) reached.oid
 left join pg_catalog.pg_namespace on pg_namespace.oid operator(pg_catalog.=) pg_class.relnamespace
-left join named_relation
-    on named_relation.place operator(pg_catalog.=) reached.place
-    and named_relation.oid operator(pg_catalog.=) pg_class.oid
+left join resolved_relation
+    on resolved_relation.place operator(pg_catalog.=) reached.place
+    and resolved_relation.oid operator(pg_catalog.=) pg_class.oid

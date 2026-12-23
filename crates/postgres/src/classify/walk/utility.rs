@@ -18,17 +18,18 @@ use pg_query::{
         CreateRangeStmt, CreateRoleStmt, CreateSchemaStmt, CreateSeqStmt, CreateStatsStmt,
         CreateStmt, CreateSubscriptionStmt, CreateTableAsStmt, CreateTableSpaceStmt,
         CreateTransformStmt, CreateTrigStmt, CreateUserMappingStmt, CreatedbStmt, DeallocateStmt,
-        DeclareCursorStmt, DefineStmt, DiscardStmt, DoStmt, DropOwnedStmt, DropRoleStmt, DropStmt,
-        DropSubscriptionStmt, DropTableSpaceStmt, DropUserMappingStmt, DropdbStmt, ExecuteStmt,
-        FetchStmt, GrantRoleStmt, GrantStmt, ImportForeignSchemaStmt, IndexStmt, ListenStmt,
-        LoadStmt, LockStmt, NotifyStmt, ObjectType, PrepareStmt, RangeVar, ReassignOwnedStmt,
-        RefreshMatViewStmt, ReindexStmt, RenameStmt, RuleStmt, SecLabelStmt, TransactionStmt,
-        TruncateStmt, UnlistenStmt, VacuumStmt, VariableSetKind, VariableSetStmt, ViewStmt,
+        DeclareCursorStmt, DefineStmt, DiscardStmt, DoStmt, DropBehavior, DropOwnedStmt,
+        DropRoleStmt, DropStmt, DropSubscriptionStmt, DropTableSpaceStmt, DropUserMappingStmt,
+        DropdbStmt, ExecuteStmt, FetchStmt, GrantRoleStmt, GrantStmt, ImportForeignSchemaStmt,
+        IndexStmt, ListenStmt, LoadStmt, LockStmt, NotifyStmt, ObjectType, PrepareStmt, RangeVar,
+        ReassignOwnedStmt, RefreshMatViewStmt, ReindexStmt, RenameStmt, RuleStmt, SecLabelStmt,
+        TransactionStmt, TruncateStmt, UnlistenStmt, VacuumStmt, VariableSetKind, VariableSetStmt,
+        ViewStmt,
     },
 };
 
 use super::Walk;
-use crate::classify::contents::{Contents, Kind, Name, plain, text};
+use crate::classify::contents::{Action, Contents, Kind, Name, plain, text};
 
 /// One statement a client can send that is always high risk.
 struct Utility<'a> {
@@ -103,7 +104,6 @@ macro_rules! utilities {
 
 utilities! {
     Some(Trait::ChangesSchema) =>
-    AlterTableStmt "alter table" relation;
     CreateStmt "create table" relation;
     CreateForeignTableStmt "create foreign table";
     CreateSeqStmt "create sequence" sequence;
@@ -111,7 +111,6 @@ utilities! {
     IndexStmt "create index on" relation;
     CreateStatsStmt "create statistics on" relations;
     AlterStatsStmt "alter statistics";
-    TruncateStmt "truncate" relations;
     CreateTrigStmt "create trigger on" relation;
     RuleStmt "create rule on" relation;
     CreatePolicyStmt "create policy on" table;
@@ -244,25 +243,52 @@ impl Walk for CreateTableAsStmt {
     }
 }
 
-impl Walk for DropStmt {
+impl Walk for TruncateStmt {
     fn walk(&self, contents: &mut Contents) {
-        let is_relation = matches!(
-            self.remove_type(),
-            ObjectType::ObjectTable
-                | ObjectType::ObjectView
-                | ObjectType::ObjectMatview
-                | ObjectType::ObjectIndex
-                | ObjectType::ObjectSequence
-                | ObjectType::ObjectForeignTable
-        );
-        let dropped: Vec<_> = self.objects.iter().map(name_parts).collect();
-        for parts in &dropped {
-            if is_relation {
-                contents.add_qualified(Kind::Object, parts);
-            } else if self.remove_type() == ObjectType::ObjectSchema {
-                contents.add_qualified(Kind::Schema, parts);
+        let relations = self.relations.relations();
+        for relation in &relations {
+            contents.add_relation(Kind::Target(Action::Truncate), relation);
+        }
+        Utility {
+            phrase: "truncate",
+            relations,
+            reason: Some(Trait::ChangesSchema),
+        }
+        .add_to(contents);
+        add_cascade(contents, self.behavior());
+    }
+}
+
+impl Walk for AlterTableStmt {
+    fn walk(&self, contents: &mut Contents) {
+        Utility {
+            phrase: "alter table",
+            relations: self.relation.relations(),
+            reason: Some(Trait::ChangesSchema),
+        }
+        .add_to(contents);
+        for command in &self.cmds {
+            if let Some(NodeEnum::AlterTableCmd(command)) = &command.node {
+                add_cascade(contents, command.behavior());
             }
         }
+    }
+}
+
+/// It reaches things that the statement does not name.
+fn add_cascade(contents: &mut Contents, behavior: DropBehavior) {
+    if behavior == DropBehavior::DropCascade {
+        contents.traits.insert(Trait::HiddenEffects);
+    }
+}
+
+impl Walk for DropStmt {
+    fn walk(&self, contents: &mut Contents) {
+        let dropped: Vec<_> = self.objects.iter().map(name_parts).collect();
+        for parts in &dropped {
+            add_object(contents, (self.remove_type(), parts));
+        }
+        add_cascade(contents, self.behavior());
         let names = dropped
             .iter()
             .filter_map(|parts| parts.last().and_then(text));
@@ -273,6 +299,45 @@ impl Walk for DropStmt {
             names.map(plain).collect::<Vec<_>>().join(", ")
         ));
     }
+}
+
+/// Only what an [`ObjectRef`](datawicket_core::catalog::ObjectRef) can stand for. A part of a
+/// table counts as the table.
+fn add_object(contents: &mut Contents, (object, parts): (ObjectType, &[Node])) {
+    if is_relation(object) {
+        contents.add_qualified(Kind::Object, parts);
+    } else if is_part_of_relation(object)
+        && let [relation @ .., _] = parts
+    {
+        contents.add_qualified(Kind::Object, relation);
+    } else if object == ObjectType::ObjectSchema {
+        contents.add_qualified(Kind::Schema, parts);
+    } else if object == ObjectType::ObjectDatabase {
+        contents.add_qualified(Kind::Database, parts);
+    }
+}
+
+fn is_relation(object: ObjectType) -> bool {
+    matches!(
+        object,
+        ObjectType::ObjectTable
+            | ObjectType::ObjectView
+            | ObjectType::ObjectMatview
+            | ObjectType::ObjectIndex
+            | ObjectType::ObjectSequence
+            | ObjectType::ObjectForeignTable
+    )
+}
+
+fn is_part_of_relation(object: ObjectType) -> bool {
+    matches!(
+        object,
+        ObjectType::ObjectColumn
+            | ObjectType::ObjectTabconstraint
+            | ObjectType::ObjectTrigger
+            | ObjectType::ObjectRule
+            | ObjectType::ObjectPolicy
+    )
 }
 
 fn name_parts(object: &Node) -> &[Node] {
@@ -325,6 +390,9 @@ impl Walk for CreateSchemaStmt {
 impl Walk for CommentStmt {
     fn walk(&self, contents: &mut Contents) {
         contents.add_high(Trait::ChangesSchema);
+        if let Some(object) = &self.object {
+            add_object(contents, (self.objtype(), name_parts(object)));
+        }
         contents.add_effect(format!("comment on {}", words(self.objtype())));
     }
 }

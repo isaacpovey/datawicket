@@ -4,15 +4,15 @@ use pg_query::{
     protobuf::{
         CmdType, CommonTableExpr, CopyStmt, CteCycleClause, CteSearchClause, DeleteStmt,
         ExplainStmt, IndexElem, InferClause, InsertStmt, IntoClause, JoinExpr, LockingClause,
-        MergeMatchKind, MergeStmt, MergeWhenClause, OnConflictClause, RangeFunction,
-        RangeSubselect, RangeTableFunc, RangeTableFuncCol, RangeTableSample, RangeVar, RawStmt,
-        ResTarget, ReturningClause, SelectStmt, SortBy, UpdateStmt, VariableShowStmt, WindowDef,
-        WithClause,
+        MergeMatchKind, MergeStmt, MergeWhenClause, OnConflictAction, OnConflictClause,
+        RangeFunction, RangeSubselect, RangeTableFunc, RangeTableFuncCol, RangeTableSample,
+        RangeVar, RawStmt, ResTarget, ReturningClause, SelectStmt, SortBy, UpdateStmt,
+        VariableShowStmt, WindowDef, WithClause,
     },
 };
 
 use super::{Walk, walk_fields, walk_nodes};
-use crate::classify::contents::{Contents, Kind, LOCKS_ROWS, plain};
+use crate::classify::contents::{Action, Contents, Kind, LOCKS_ROWS, plain};
 
 walk_nodes! {
     RawStmt { stmt } without { stmt_location, stmt_len }
@@ -62,6 +62,7 @@ impl Walk for InsertStmt {
             contents,
             Change {
                 verb: "insert into",
+                actions: inserting(self.on_conflict_clause.as_deref()),
                 target: self.relation.as_ref(),
             },
         );
@@ -79,6 +80,7 @@ impl Walk for UpdateStmt {
             contents,
             Change {
                 verb: "update",
+                actions: vec![Action::Update],
                 target: self.relation.as_ref(),
             },
         );
@@ -97,6 +99,7 @@ impl Walk for DeleteStmt {
             contents,
             Change {
                 verb: "delete from",
+                actions: vec![Action::Delete],
                 target: self.relation.as_ref(),
             },
         );
@@ -115,9 +118,14 @@ impl Walk for MergeStmt {
             contents,
             Change {
                 verb: "merge into",
+                actions: self.merge_when_clauses.iter().filter_map(merging).collect(),
                 target: self.relation.as_ref(),
             },
         );
+        // It may do nothing with the rows it matches.
+        if let Some(target) = &self.relation {
+            contents.add_relation(Kind::Relation, target);
+        }
         self.with_clause.within(contents, |contents| {
             walk_filter(&self.join_condition, contents);
             walk_fields!(self => MergeStmt {
@@ -143,9 +151,38 @@ impl Walk for MergeWhenClause {
     }
 }
 
-#[derive(Clone, Copy)]
+fn inserting(on_conflict: Option<&OnConflictClause>) -> Vec<Action> {
+    match on_conflict.map(OnConflictClause::action) {
+        Some(OnConflictAction::OnconflictUpdate) => vec![Action::Insert, Action::Update],
+        Some(
+            OnConflictAction::OnconflictNothing
+            | OnConflictAction::OnconflictNone
+            | OnConflictAction::Undefined,
+        )
+        | None => vec![Action::Insert],
+    }
+}
+
+fn merging(clause: &Node) -> Option<Action> {
+    let Some(NodeEnum::MergeWhenClause(clause)) = &clause.node else {
+        return None;
+    };
+    match clause.command_type() {
+        CmdType::CmdInsert => Some(Action::Insert),
+        CmdType::CmdUpdate => Some(Action::Update),
+        CmdType::CmdDelete => Some(Action::Delete),
+        CmdType::CmdNothing
+        | CmdType::CmdSelect
+        | CmdType::CmdMerge
+        | CmdType::CmdUtility
+        | CmdType::CmdUnknown
+        | CmdType::Undefined => None,
+    }
+}
+
 struct Change<'a> {
     verb: &'static str,
+    actions: Vec<Action>,
     target: Option<&'a RangeVar>,
 }
 
@@ -155,7 +192,9 @@ fn add_change(contents: &mut Contents, change: Change<'_>) {
     let Some(target) = change.target else {
         return contents.add_unknown();
     };
-    contents.add_relation(Kind::Target, target);
+    for action in change.actions {
+        contents.add_relation(Kind::Target(action), target);
+    }
     contents.add_effect(format!("{} {}", change.verb, plain(&target.relname)));
 }
 
@@ -264,6 +303,7 @@ impl Walk for CopyStmt {
                 contents,
                 Change {
                     verb: "copy into",
+                    actions: vec![Action::Insert],
                     target: self.relation.as_ref(),
                 },
             );
@@ -293,8 +333,8 @@ impl Walk for ExplainStmt {
     }
 }
 
-/// With `analyze` the statement runs, even with `analyze false`: that is for the server to read.
-/// Without it, some other statements still run a part, such as the parameters of an `execute`.
+/// With `analyze` the statement runs. `analyze false` only plans, but is labelled as if it did.
+/// Without `analyze`, some other statements still run a part, such as the parameters of an `execute`.
 fn only_plans(explain: &ExplainStmt) -> bool {
     let analyzes = explain.options.iter().any(|option| {
         matches!(&option.node, Some(NodeEnum::DefElem(option)) if option.defname == "analyze")

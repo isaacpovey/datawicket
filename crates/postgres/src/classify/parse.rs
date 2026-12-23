@@ -1,6 +1,9 @@
-use pg_query::{ParserOptions, protobuf::RawStmt};
+use pg_query::{
+    ParserOptions,
+    protobuf::{ParseResult, RawStmt},
+};
 
-use super::{contents::Contents, walk::Walk};
+use super::contents::Contents;
 
 /// The parser is C code that cannot be stopped, so what it is given is bounded instead.
 const MAX_SOURCE_BYTES: usize = 512 * 1024;
@@ -59,23 +62,26 @@ fn longest_operator_run(source: &str) -> usize {
 
 /// Reads the statement by itself, because that is how the server gets it.
 fn contents(statement: &str) -> Option<Contents> {
-    if statement.len() > MAX_STATEMENT_BYTES {
-        return None;
-    }
-    let statement = parse_one(statement)?;
-    let mut contents = Contents::new();
-    statement.walk(&mut contents);
-    Some(contents)
+    let statement = parse_one(statement)?.stmt?.node?;
+    Some(Contents::of(&statement))
 }
 
 pub(crate) fn parse_one(statement: &str) -> Option<RawStmt> {
-    let tree = pg_query::parse(statement, ParserOptions::default())
-        .ok()?
-        .protobuf;
-    match <[RawStmt; 1]>::try_from(tree.stmts) {
+    match <[RawStmt; 1]>::try_from(parse(statement)?.stmts) {
         Ok([statement]) => Some(statement),
         Err(_) => None,
     }
+}
+
+/// Everything that is parsed into a tree goes through here, because of the limits.
+pub(crate) fn parse(sql: &str) -> Option<ParseResult> {
+    let is_bounded =
+        sql.len() <= MAX_STATEMENT_BYTES && longest_operator_run(sql) <= MAX_OPERATOR_RUN;
+    if !is_bounded {
+        return None;
+    }
+    let parsed = pg_query::parse(sql, ParserOptions::default()).ok()?;
+    Some(parsed.protobuf)
 }
 
 #[cfg(test)]
@@ -169,6 +175,15 @@ mod tests {
             assert!(!read(&source).iter().any(is_understood));
             assert!(started.elapsed().as_secs() < 20);
         }
+    }
+
+    #[test]
+    fn nothing_too_large_reaches_the_parser() {
+        let long = format!("select '{}'", "x".repeat(MAX_STATEMENT_BYTES));
+        let operators = format!("select 1 /{}/", "*".repeat(MAX_OPERATOR_RUN));
+        assert!(parse_one("select 1").is_some());
+        assert!(parse_one(&long).is_none());
+        assert!(parse_one(&operators).is_none());
     }
 
     #[test]

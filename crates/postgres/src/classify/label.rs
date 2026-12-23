@@ -31,12 +31,17 @@ const HARMLESS: &[&str] = &[
 ];
 
 /// Built in and not marked volatile, but they run the views and policies of a table, or the
-/// checks of a type, that is named in an argument, where nothing here can see it.
+/// checks of a type, that an argument names, where nothing here can see it.
 const READS_BY_NAME: &[&str] = &[
+    "array_in",
     "database_to_xml",
     "database_to_xml_and_xmlschema",
+    "domain_in",
+    "multirange_in",
     "pg_input_error_info",
     "pg_input_is_valid",
+    "range_in",
+    "record_in",
     "schema_to_xml",
     "schema_to_xml_and_xmlschema",
     "table_to_xml",
@@ -122,7 +127,7 @@ impl Labelled {
                 Thing::Type => {}
             }
         }
-        if calls_unknown_function(&contents.names, &facts.reached) {
+        if has_function_without_match(&contents.names, &facts.reached) {
             contents.add_unknown();
         }
         let objects = objects(&contents.names, facts);
@@ -131,13 +136,12 @@ impl Labelled {
 }
 
 fn add_function(contents: &mut Contents, (kind, function): (Option<Kind>, &Function)) {
-    // The planner may call the others to learn their result.
-    if contents.execution == Execution::OnlyPlanned && function.is_volatile {
+    if !function.may_run(contents.execution) {
         return;
     }
     let risk = match function.effect() {
         Effect::Nothing => return,
-        Effect::ClaimsNothing if is_guess(kind) => return,
+        Effect::ClaimsNothing if any_of_that_name(kind) => return,
         Effect::ClaimsNothing => Risk::Read,
         Effect::ChangesData => Risk::Change,
         Effect::Anything => Risk::High,
@@ -151,12 +155,12 @@ fn add_function(contents: &mut Contents, (kind, function): (Option<Kind>, &Funct
 
 /// Every `=` finds every operator called `=`, whatever its types. That is worth a higher risk
 /// when one of them is volatile, but not a warning on nearly every statement.
-fn is_guess(kind: Option<Kind>) -> bool {
+fn any_of_that_name(kind: Option<Kind>) -> bool {
     match kind {
         None | Some(Kind::Operator | Kind::Type | Kind::Field) => true,
         Some(
             Kind::Relation
-            | Kind::Target
+            | Kind::Target(_)
             | Kind::Object
             | Kind::Shadowed
             | Kind::Function
@@ -168,10 +172,9 @@ fn is_guess(kind: Option<Kind>) -> bool {
 }
 
 fn add_relation(contents: &mut Contents, (kind, relation): (Option<Kind>, &Relation)) {
-    let runs_triggers = kind == Some(Kind::Target)
-        && relation.reacts_to_changes
+    let changes_more = matches!(kind, Some(Kind::Target(action)) if relation.passes_on.contains(&action))
         && contents.execution == Execution::Runs;
-    if runs_triggers || relation.kind == RelationKind::ForeignTable {
+    if changes_more || relation.kind == RelationKind::ForeignTable {
         contents.traits.insert(Trait::HiddenEffects);
     }
 }
@@ -184,22 +187,22 @@ fn add_row_lock(contents: &mut Contents) {
     }
 }
 
-fn calls_unknown_function(names: &[Name], reached: &[Reached]) -> bool {
-    let found: HashSet<_> = reached.iter().filter_map(|reached| reached.place).collect();
+fn has_function_without_match(names: &[Name], reached: &[Reached]) -> bool {
+    let matched: HashSet<_> = reached.iter().filter_map(|reached| reached.place).collect();
     names
         .iter()
         .enumerate()
-        .any(|(place, name)| name.kind == Kind::Function && !found.contains(&place))
+        .any(|(place, name)| name.kind == Kind::Function && !matched.contains(&place))
 }
 
 fn objects(names: &[Name], facts: &Facts) -> Vec<ObjectRef> {
     let settings = &facts.settings;
-    let named: HashMap<_, _> = facts.reached.iter().filter_map(named_relation).collect();
+    let resolved: HashMap<_, _> = facts.reached.iter().filter_map(resolved_relation).collect();
     let objects: BTreeSet<_> = names
         .iter()
         .enumerate()
         .filter_map(|(place, name)| match name.kind {
-            Kind::Relation | Kind::Target | Kind::Object => match named.get(&place) {
+            Kind::Relation | Kind::Target(_) | Kind::Object => match resolved.get(&place) {
                 Some(relation) => Some(existing(settings, relation)),
                 None => new_table(settings, name),
             },
@@ -222,9 +225,9 @@ fn objects(names: &[Name], facts: &Facts) -> Vec<ObjectRef> {
     objects.into_iter().collect()
 }
 
-fn named_relation(reached: &Reached) -> Option<(usize, &Relation)> {
+fn resolved_relation(reached: &Reached) -> Option<(usize, &Relation)> {
     match &reached.thing {
-        Thing::Relation(relation) if relation.is_named => Some((reached.place?, relation)),
+        Thing::Relation(relation) if relation.is_resolved => Some((reached.place?, relation)),
         Thing::Relation(_) | Thing::Function(_) | Thing::RowLock | Thing::Type => None,
     }
 }

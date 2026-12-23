@@ -12,13 +12,17 @@ use proptest::{
     strategy::ValueTree,
     test_runner::{Config, RngAlgorithm, TestRng, TestRunner},
 };
+use tokio_postgres::error::SqlState;
 
-use super::{console::Console, labels, on_each_version, server::Server};
+use super::{
+    console::{Admits, Console},
+    labels, on_each_version,
+    server::Server,
+};
 
 on_each_version!(reads_never_fail_as_writes);
 
 const CASES: usize = 1_000;
-const READ_ONLY_TRANSACTION: &str = "25006";
 const SETUP: &str = "
     create function honest(int) returns int language sql stable as 'select $1';
     insert into orders (customer_id, status, total)
@@ -37,20 +41,18 @@ async fn reads_never_fail_as_writes(server: Server) {
     console.setup(SETUP).await;
     let mut tally = Tally::default();
     for source in sources() {
-        let prepared = console.session.prepare(&source).await.unwrap();
-        let read = prepared
-            .operations
-            .iter()
-            .all(|each| each.risk == Risk::Read);
+        let gate = Admits::first(usize::MAX);
         let request = RunRequest {
             read_only: true,
+            gate: gate.clone(),
             ..console.request(&source)
         };
         let outcome = console.run_request(request).await;
         let is_refused_write = matches!(
             &outcome.result,
-            Err(EngineError::Query { code: Some(code), .. }) if code == READ_ONLY_TRANSACTION
+            Err(EngineError::Query { code: Some(code), .. }) if code == SqlState::READ_ONLY_SQL_TRANSACTION.code()
         );
+        let read = gate.asked().iter().all(|asked| asked.risk == Risk::Read);
         assert!(!(read && is_refused_write), "{source}");
         tally.reads_that_ran += usize::from(read && outcome.result.is_ok());
         tally.refused_writes += usize::from(is_refused_write);
@@ -121,6 +123,9 @@ const EFFECTS: &[&str] = &[
     "lo_unlink(1)",
     "'1'::checked",
     "(1 <=> 2)",
+    "(1).evil",
+    "takes_checked(1)",
+    "with_a_body()",
     "tally(1)",
     "(jsonb_populate_record(null::priced, '{\"amount\": 1}')).amount::int",
     "(select e from evil_view limit 1)",
@@ -154,6 +159,9 @@ const QUERIES: &[&str] = &[
     "select ? as id from orders t limit (select abs(1) + coalesce(?, 0) from orders t limit 1)",
     "select distinct ? as id from open_orders t",
     "select ? as id from evil_view t",
+    "select ? as id from casting t",
+    "select ? as id from casting_text t (id)",
+    "select ? as id from json_rows t (id)",
     "select ? as id from locking t",
     "select ? as id from generate_series(1, 2) as t (id)",
     "select ? as id from parent t",
@@ -216,6 +224,7 @@ const EXPLAINED: &[&str] = &[
     "explain (costs off, analyze true) ?",
     "explain (analyze off) ?",
     "explain (verbose) ?",
+    "explain select '{1}'::checked[] where exists (?)",
 ];
 const FIXED: &[&str] = &[
     "table orders",

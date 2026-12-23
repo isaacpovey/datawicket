@@ -1,18 +1,17 @@
 use std::{sync::Arc, time::Duration};
 
-use async_trait::async_trait;
 use datawicket_core::{
     catalog::{ObjectKind, ObjectRef},
     edit::{FieldChange, RowChange, RowEdit},
-    engine::{EditRequest, EngineError, Gate, Refusal},
-    operation::{Operation, Risk},
+    engine::{EditRequest, EngineError, Refusal},
+    operation::Risk,
     value::Value,
 };
 
 use tokio::time::timeout;
 
 use super::{
-    console::{AllowEverything, Console},
+    console::{Admits, AllowEverything, Console},
     on_each_version,
     server::{Server, USER},
 };
@@ -357,27 +356,12 @@ async fn a_long_value(server: Server) {
     assert_eq!(console.statuses().await[0], status);
 }
 
-/// Refuses the second operation.
-struct OnlyOne(tokio::sync::Mutex<Vec<Operation>>);
-
-#[async_trait]
-impl Gate for OnlyOne {
-    async fn admit(&self, operation: &Operation) -> Result<(), Refusal> {
-        let mut admitted = self.0.lock().await;
-        admitted.push(operation.clone());
-        match admitted.len() {
-            1 => Ok(()),
-            _ => Err(Refusal::Denied),
-        }
-    }
-}
-
 async fn the_gate_sees_what_the_user_saw(server: Server) {
     let console = Console::open(&server).await;
     console.setup(ORDERS).await;
     let edits = vec![close(1), delete("orders", id(2))];
     let planned = console.session.plan_edits(&edits).unwrap();
-    let gate = Arc::new(OnlyOne(tokio::sync::Mutex::default()));
+    let gate = Admits::first(1);
     let request = EditRequest {
         edits,
         gate: gate.clone(),
@@ -386,7 +370,7 @@ async fn the_gate_sees_what_the_user_saw(server: Server) {
     assert_eq!(result, Err(EngineError::Refused(Refusal::Denied)));
     assert_eq!(console.statuses().await, vec![text("open"); 3]);
 
-    let asked = gate.0.lock().await;
+    let asked = gate.asked();
     assert_eq!(asked.len(), 2);
     for (operation, planned) in asked.iter().zip(&planned) {
         let from_the_editor = console.label(&planned.source).await;

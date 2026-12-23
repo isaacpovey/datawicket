@@ -14,7 +14,8 @@ on_each_version!(
     labels,
     one_label_for_each_statement,
     summaries,
-    types_named_in_text
+    types_named_in_text,
+    a_long_script,
 );
 
 pub const SCHEMA: &str = include_str!("labels.sql");
@@ -104,6 +105,24 @@ async fn types_named_in_text(server: Server) {
     }
 }
 
+/// Asking the server about one statement at a time would take longer than there is.
+async fn a_long_script(server: Server) {
+    let console = Console::open(&server).await;
+    let sources: Vec<_> = (0..10_000)
+        .map(|number| match number % 1_000 {
+            7 => format!("select pg_sleep({number})"),
+            _ => format!("select abs({number})"),
+        })
+        .collect();
+    let prepared = console.session.prepare(&sources.join(";")).await.unwrap();
+    assert_eq!(prepared.operations.len(), sources.len());
+    for (operation, source) in prepared.operations.iter().zip(&sources) {
+        assert_eq!(operation.source, *source);
+        let calls_sleep = source.contains("sleep");
+        assert_eq!(operation.risk == Risk::High, calls_sleep, "{source}");
+    }
+}
+
 fn as_row(operation: &Operation) -> String {
     let label = [json!(operation.risk)]
         .into_iter()
@@ -121,8 +140,8 @@ fn object(object: &ObjectRef) -> String {
         [database, path @ ..] if database == USER && !path.is_empty() => path.join("."),
         path => path.join("/"),
     };
-    match object.kind {
-        ObjectKind::Table => path,
-        kind => format!("{}:{path}", json!(kind).as_str().unwrap()),
+    if object.kind == ObjectKind::Table {
+        return path;
     }
+    format!("{}:{path}", json!(object.kind).as_str().unwrap())
 }

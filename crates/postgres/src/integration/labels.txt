@@ -90,6 +90,25 @@ change hidden_effects | public.parent | delete from parent where id = 1
 change | public.customers public.orders | merge into orders o using customers c on c.id = o.customer_id when matched then update set total = 0 when not matched then insert (id) values (c.id)
 change | public.customers public.orders | merge into orders o using customers c on c.id = o.id when not matched by source and o.id = 1 then delete
 
+# What else changes with it.
+change hidden_effects | public.accounts | delete from accounts where id = 1
+change | public.accounts | update accounts set id = 2 where id = 1
+change hidden_effects | public.teams | update teams set id = 2 where id = 1
+change | public.teams | delete from teams where id = 1
+change hidden_effects | public.plans | delete from plans where id = 1
+change hidden_effects | public.regions | delete from regions where id = 1
+change | public.customers | delete from customers where id = 1
+change | public.accounts | insert into accounts values (1)
+change | public.teams | insert into teams values (1) on conflict (id) do nothing
+change hidden_effects | public.teams | insert into teams values (1) on conflict (id) do update set id = 2
+change hidden_effects | public.accounts public.orders | merge into accounts a using orders o on a.id = o.id when matched then delete
+change | public.accounts public.orders | merge into accounts a using orders o on a.id = o.id when matched then update set id = 2
+change | public.accounts public.orders | merge into accounts a using orders o on a.id = o.id when matched then do nothing
+read | public.accounts | explain delete from accounts
+change hidden_effects | view:public.open_orders | update open_orders set total = 0 where id = 1
+change hidden_effects | public.base | delete from base where id = 1
+change | public.logs | delete from logs where id = 1
+
 # Every place an expression can be.
 change hidden_effects | | select evil()
 change hidden_effects | | select public.evil()
@@ -169,6 +188,10 @@ change hidden_effects | | with recursive t as (select 1 as a union all select a 
 change hidden_effects | public.orders | select o.purge from orders o
 change hidden_effects | public.orders | select (o).purge from orders o
 change hidden_effects | public.orders | select (select o from orders o limit 1).purge
+change hidden_effects | | select (1).evil
+change hidden_effects | | select x.evil from generate_series(1, 2) x
+change hidden_effects | | select (1).checked
+change hidden_effects | public.orders | select o.checked_order from orders o
 change hidden_effects | | select 1 <=> 2
 change hidden_effects | | select 1 operator(public.<=>) 2
 change hidden_effects | | select 1 <=> any (array[2])
@@ -190,7 +213,19 @@ change hidden_effects | public.tickets | select status::point from tickets
 change hidden_effects | public.tickets | select array_agg(status)::point[] from tickets
 change hidden_effects | | select defaulted()
 change hidden_effects | | select tally(1)
+change hidden_effects | | select kept(1)
+change hidden_effects | | select takes_checked(1)
+change hidden_effects | | select gives_checked()
+change hidden_effects | | select with_a_body()
+change hidden_effects | public.listed | select * from listed where list = '{2}'
+change hidden_effects | public.ranged | select * from ranged where span = '[1,2]'
+change hidden_effects | public.spread | select * from spread where spans = '{[1,2]}'
+change hidden_effects | public.paired | select * from paired where pair = '(1)'
 change hidden_effects | public.customers | select tally(id) over () from customers
+
+# The server turns text into a value while it plans.
+change hidden_effects | | explain select '{1}'::checked[]
+change hidden_effects | public.ranged | explain insert into ranged values ('[1,3]')
 
 # Syntax in Postgres 18 and a function call in 14
 change hidden_effects | | select json(1)
@@ -208,6 +243,14 @@ change hidden_effects | | select merge_action()
 change hidden_effects | view:public.evil_view | select * from evil_view
 change hidden_effects | view:public.view_of_evil_view | select * from view_of_evil_view
 change hidden_effects | view:public.evil_view | table evil_view
+change hidden_effects | view:public.casting | select * from casting
+change hidden_effects | view:public.casting_text | select * from casting_text
+change hidden_effects | view:public.casting_list | select * from casting_list
+change hidden_effects | view:public.json_rows | select * from json_rows
+change hidden_effects | view:public.xml_rows | select * from xml_rows
+change hidden_effects | view:public.populated | select * from populated
+read | view:public.passing | select * from passing
+read | view:public.selecting | select * from selecting
 change hidden_effects | public.guarded | select * from guarded
 change hidden_effects | view:public.locking | select * from locking
 change hidden_effects | view:public.locking_within | select * from locking_within
@@ -242,9 +285,15 @@ high changes_schema | public.orders | alter table orders add note text
 high changes_schema | public.orders | alter table orders rename to gone
 high changes_schema | public.customers public.orders | drop table orders, customers
 high changes_schema | public.orders | drop index orders_status_idx
-high changes_schema | schema:public | drop schema public cascade
+high changes_schema | schema:public | drop schema public
+high changes_schema hidden_effects | schema:public | drop schema public cascade
+high changes_schema hidden_effects | public.orders | drop table orders cascade
+high changes_schema | public.orders | alter table orders drop column total
+high changes_schema hidden_effects | public.orders | alter table orders drop column total cascade
 high changes_schema | | drop function evil
 high changes_schema | public.customers public.orders | truncate orders, customers
+high changes_schema hidden_effects | public.customers | truncate customers cascade
+high changes_schema hidden_effects | public.watched | truncate watched
 high changes_schema | public.orders | create index on orders (status)
 high changes_schema | public.orders public.v | create view v as select * from orders
 high changes_schema | | create function f() returns int language sql as 'select 1'
@@ -252,7 +301,17 @@ high changes_schema | public.orders | create trigger t before insert on orders e
 high changes_schema | | create extension citext
 high changes_schema | public.orders | grant select on orders to public
 high changes_schema | public.orders | revoke all on orders from public
-high changes_schema | | comment on table orders is 'x'
+high changes_schema | public.orders | comment on table orders is 'x'
+high changes_schema | public.orders | comment on column orders.id is 'x'
+high changes_schema | public.orders | comment on column public.orders.id is 'x'
+high changes_schema | view:public.open_orders | comment on view open_orders is 'x'
+high changes_schema | public.orders | comment on index orders_status_idx is 'x'
+high changes_schema | public.orders | comment on constraint orders_pkey on orders is 'x'
+high changes_schema | public.watched | comment on trigger watch on watched is 'x'
+high changes_schema | schema:public | comment on schema public is 'x'
+high changes_schema | database:shop | comment on database shop is 'x'
+high changes_schema | | comment on function evil() is 'x'
+high changes_schema | public.watched | drop trigger watch on watched
 high changes_schema | | create role reader
 high changes_schema | | create database other
 high changes_schema drops_database | database:activity | drop database activity
@@ -307,6 +366,14 @@ high hidden_effects | | select set_config('transaction_read_only', 'off', false)
 high hidden_effects | | select pg_advisory_lock(1)
 high hidden_effects | | select pg_notify('orders', 'x')
 high hidden_effects | | select pg_reload_conf()
+high hidden_effects | | select ## 1::oid
+high hidden_effects | | select killing()
+high hidden_effects | | select (0.1::float8).pg_sleep
+high hidden_effects | | select array_in('{1}', 'checked'::regtype, -1)
+high hidden_effects | | select record_in('(1)', 'price'::regtype, -1)
+high hidden_effects | | select domain_in('1', 'checked'::regtype, -1) is null
+high hidden_effects | | select range_in('[1,2]', 'checked_range'::regtype, -1)
+high hidden_effects | | select multirange_in('{[1,2]}', 'checked_multirange'::regtype, -1)
 high hidden_effects | | select pg_sleep(1)
 high hidden_effects | | select query_to_xml('delete from orders', true, true, '')
 high hidden_effects | | select table_to_xml('evil_view', true, true, '')

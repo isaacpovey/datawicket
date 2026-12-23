@@ -16,12 +16,11 @@ use datawicket_core::{
         ServerInfo, Session,
     },
 };
-use futures_util::future::try_join_all;
 use tokio::{sync::mpsc, time::timeout};
 use tokio_postgres::Client;
 
 use crate::{
-    classify::statements,
+    classify::{label_all, statements},
     connection::{CONNECT_TIMEOUT, Connection, Connector},
     edits,
     error::during_own_query,
@@ -157,8 +156,7 @@ impl Session for PostgresSession {
     async fn prepare(&self, source: &str) -> Result<Prepared, EngineError> {
         let shared = self.shared()?;
         let statements = statements(source.to_owned()).await;
-        let labels = try_join_all(statements.into_iter().map(|each| each.label(&shared)));
-        let operations = timeout(LABEL_TIMEOUT, labels)
+        let operations = timeout(LABEL_TIMEOUT, label_all(statements, &shared))
             .await
             .or(Err(EngineError::TimedOut(LABEL_TIMEOUT)))?
             .map_err(|error| during_own_query(&error.into(), LABEL_TIMEOUT))?;

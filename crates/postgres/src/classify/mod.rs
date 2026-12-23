@@ -8,9 +8,12 @@ use datawicket_core::operation::{Operation, Risk};
 use tokio_postgres::Client;
 
 use crate::error::PostgresError;
-use contents::{Contents, Execution};
+use contents::Contents;
 use facts::Facts;
 pub(crate) use parse::{Parsed, parse_one, read};
+
+/// Enough to make the time per statement small, and few enough for one question to be quick.
+const LOOKED_UP_TOGETHER: usize = 100;
 
 /// Splits a source into statements and reads each one, without asking the server.
 /// That blocks, for a good part of a second with the largest source it accepts.
@@ -39,24 +42,53 @@ impl Parsed {
     }
 }
 
-/// Labels a source that holds a single statement.
-pub(crate) async fn label_one(sql: &str, client: &Client) -> Result<Operation, PostgresError> {
-    let statement = only_one(sql).await?;
-    Ok(statement.label(client).await?)
+/// Labels the statements of a source in order, as if each ran right now.
+pub(crate) async fn label_all(
+    statements: Vec<Parsed>,
+    client: &Client,
+) -> Result<Vec<Operation>, tokio_postgres::Error> {
+    let mut operations = Vec::with_capacity(statements.len());
+    let mut left = statements.into_iter();
+    loop {
+        let together: Vec<_> = left.by_ref().take(LOOKED_UP_TOGETHER).collect();
+        if together.is_empty() {
+            return Ok(operations);
+        }
+        let names: Vec<_> = together
+            .iter()
+            .map(|each| each.contents.names.as_slice())
+            .collect();
+        let facts = Facts::look_up_each(client, &names).await?;
+        operations.extend(
+            together
+                .into_iter()
+                .zip(&facts)
+                .map(|(each, facts)| label::label(&each.source, each.contents, Some(facts))),
+        );
+    }
 }
 
-/// Labels a query that was put together here. `None` when it does more than read. Being built
-/// in and harmless is not enough: a volatile function would give another answer the next time.
+/// Labels a source that holds a single statement.
+pub(crate) async fn label_one(sql: &str, client: &Client) -> Result<Operation, PostgresError> {
+    Ok(only_one(sql).await?.label(client).await?)
+}
+
+/// Labels a query that was put together here. `None` when it does more than read, or calls
+/// anything volatile: even if that is harmless, it would give another answer the next time.
 pub(crate) async fn label_read(
     sql: &str,
     client: &Client,
 ) -> Result<Option<Operation>, PostgresError> {
     let Parsed { contents, .. } = only_one(sql).await?;
     let facts = Facts::look_up(client, &contents.names).await?;
-    let calls_volatile = contents.execution == Execution::Runs && facts.calls_volatile();
-    let operation = label::label(sql, contents, Some(&facts));
+    Ok(read_operation((sql, contents), &facts))
+}
+
+fn read_operation((sql, contents): (&str, Contents), facts: &Facts) -> Option<Operation> {
+    let calls_volatile = facts.may_call_volatile(contents.execution);
+    let operation = label::label(sql, contents, Some(facts));
     let only_reads = operation.risk == Risk::Read && !calls_volatile;
-    Ok(only_reads.then_some(operation))
+    only_reads.then_some(operation)
 }
 
 async fn only_one(sql: &str) -> Result<Parsed, PostgresError> {

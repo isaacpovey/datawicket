@@ -10,8 +10,16 @@ use super::contents::Contents;
 /// Adds everything a part of the tree would do to `contents`.
 ///
 /// The parser refuses trees deeper than 100 levels, so this cannot run out of stack.
-pub(super) trait Walk {
+trait Walk {
     fn walk(&self, contents: &mut Contents);
+}
+
+impl Contents {
+    pub(in crate::classify) fn of(statement: &NodeEnum) -> Self {
+        let mut contents = Self::new();
+        statement.walk(&mut contents);
+        contents
+    }
 }
 
 impl<T: Walk> Walk for Vec<T> {
@@ -86,23 +94,19 @@ macro_rules! sort_nodes {
 
 sort_nodes! {
     walked {
-        // Queries
         SelectStmt InsertStmt UpdateStmt DeleteStmt MergeStmt CopyStmt ExplainStmt VariableShowStmt
         RawStmt RangeVar RangeSubselect RangeFunction RangeTableFunc RangeTableFuncCol
         RangeTableSample JoinExpr ResTarget SortBy WindowDef GroupingSet LockingClause WithClause
         CommonTableExpr CtesearchClause CtecycleClause IntoClause InferClause IndexElem
         OnConflictClause MergeWhenClause ReturningClause
-        // Expressions
         AExpr BoolExpr ColumnRef FuncCall AIndices AIndirection AArrayExpr MultiAssignRef TypeCast
         CollateClause SubLink CaseExpr CaseWhen RowExpr CoalesceExpr MinMaxExpr GroupingFunc
         NamedArgExpr NullTest BooleanTest XmlExpr XmlSerialize CurrentOfExpr MergeSupportFunc
         TypeName ColumnDef DefElem List
-        // JSON
         JsonOutput JsonArgument JsonValueExpr JsonBehavior JsonFuncExpr JsonTablePathSpec JsonTable
         JsonTableColumn JsonKeyValue JsonParseExpr JsonScalarExpr JsonSerializeExpr
         JsonObjectConstructor JsonArrayConstructor JsonArrayQueryConstructor JsonAggConstructor
         JsonObjectAgg JsonArrayAgg JsonIsPredicate
-        // Everything else a client can send
         AlterTableStmt AlterTableMoveAllStmt AlterCollationStmt AlterDomainStmt GrantStmt
         GrantRoleStmt AlterDefaultPrivilegesStmt VariableSetStmt CreateStmt CreateSchemaStmt
         CreateTableSpaceStmt DropTableSpaceStmt AlterTableSpaceOptionsStmt CreateExtensionStmt

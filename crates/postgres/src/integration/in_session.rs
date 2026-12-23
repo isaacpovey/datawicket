@@ -22,6 +22,9 @@ on_each_version!(
     temporary_objects,
     operators_that_would_blind_the_lookup,
     casts_that_apply_by_themselves,
+    casts_that_functions_look_for,
+    casts_through_text,
+    casts_with_a_built_in_function,
     text_the_server_reads_differently,
     an_aborted_transaction,
     settings_stay_as_they_were,
@@ -158,6 +161,12 @@ async fn operators_that_would_blind_the_lookup(server: Server) {
              create operator = (leftarg = oid, rightarg = oid, function = never);
              create operator = (leftarg = name, rightarg = text, function = never);
              create operator >= (leftarg = oid, rightarg = oid, function = never);
+             create operator <> (leftarg = oid, rightarg = oid, function = never);
+             create operator ~ (leftarg = text, rightarg = text, function = never);
+             create table orders (id int);
+             create view locking as select id from orders for update;
+             create function checks(int) returns bool language plpgsql volatile as $$ begin return true; end $$;
+             create domain price as int check (checks(value));
              create function unnest(text[]) returns setof text language sql immutable as 'select null::text where false';
              create function current_schemas(bool) returns name[] language sql immutable as 'select array[]::name[]';
              set search_path to public, pg_catalog"
@@ -165,6 +174,8 @@ async fn operators_that_would_blind_the_lookup(server: Server) {
         .await;
     assert_eq!(console.risk("select evil()").await, Change);
     assert_eq!(console.risk("select pg_sleep(0)").await, High);
+    assert_eq!(console.risk("select * from locking").await, Change);
+    assert_eq!(console.risk("select (1).price").await, Change);
 }
 
 async fn casts_that_apply_by_themselves(server: Server) {
@@ -182,6 +193,55 @@ async fn casts_that_apply_by_themselves(server: Server) {
         .setup("create cast (status as int) with function to_number(status) as implicit")
         .await;
     assert_eq!(console.risk(source).await, Change);
+}
+
+/// Nothing in the statement names the cast.
+async fn casts_that_functions_look_for(server: Server) {
+    let console = Console::open(&server).await;
+    console
+        .setup(
+            "create type status as enum ('paid');
+             create table orders (id int, status status);
+             create function to_json(status) returns json language plpgsql volatile as
+             $$ begin return '1'; end $$",
+        )
+        .await;
+    let source = "select row_to_json(o) from orders o";
+    assert_eq!(console.risk(source).await, Read);
+    console
+        .setup("create cast (status as json) with function to_json(status)")
+        .await;
+    assert_eq!(console.risk(source).await, Change);
+}
+
+/// The cast itself calls nothing, but the check of the type does.
+async fn casts_through_text(server: Server) {
+    let console = Console::open(&server).await;
+    console
+        .setup(&format!(
+            "create function evil(int) {EVIL};
+             create domain checked as int check (evil(value) = 1);
+             create type price as (amount checked);
+             create table orders (note text)"
+        ))
+        .await;
+    assert_eq!(console.risk("select note from orders").await, Read);
+    console
+        .setup("create cast (text as price) with inout as implicit")
+        .await;
+    assert_eq!(console.risk("select note from orders").await, Change);
+}
+
+async fn casts_with_a_built_in_function(server: Server) {
+    let console = Console::open(&server).await;
+    assert_eq!(console.risk("select 1::bigint::bool").await, Read);
+    let cast = "create cast (bigint as bool) with function pg_try_advisory_lock(bigint)";
+    console.setup(cast).await;
+    assert_eq!(console.risk("select 1::bigint::bool").await, High);
+    assert_eq!(console.risk("select 1::bigint").await, Read);
+    console.setup("drop cast (bigint as bool)").await;
+    console.setup(&format!("{cast} as implicit")).await;
+    assert_eq!(console.risk("select 1::bigint").await, High);
 }
 
 async fn text_the_server_reads_differently(server: Server) {

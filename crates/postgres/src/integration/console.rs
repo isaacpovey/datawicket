@@ -1,7 +1,7 @@
 use std::{
     num::NonZeroU64,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
@@ -58,6 +58,37 @@ pub struct AllowEverything;
 impl Gate for AllowEverything {
     async fn admit(&self, _operation: &Operation) -> Result<(), Refusal> {
         Ok(())
+    }
+}
+
+/// Refuses everything after the first few.
+pub struct Admits {
+    first: usize,
+    asked: Mutex<Vec<Operation>>,
+}
+
+impl Admits {
+    pub fn first(first: usize) -> Arc<Self> {
+        Arc::new(Self {
+            first,
+            asked: Mutex::default(),
+        })
+    }
+
+    pub fn asked(&self) -> Vec<Operation> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl Gate for Admits {
+    async fn admit(&self, operation: &Operation) -> Result<(), Refusal> {
+        let mut asked = self.asked.lock().unwrap();
+        asked.push(operation.clone());
+        match asked.len() <= self.first {
+            true => Ok(()),
+            false => Err(Refusal::Denied),
+        }
     }
 }
 

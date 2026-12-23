@@ -11,7 +11,7 @@ pub(crate) enum Kind {
     /// Read from.
     Relation,
     /// Rows in it change.
-    Target,
+    Target(Action),
     /// Named by a statement such as `drop table`.
     Object,
     /// A `with` query hides the relation. It is looked up all the same, in case that is wrong.
@@ -19,7 +19,8 @@ pub(crate) enum Kind {
     Function,
     /// Syntax in Postgres 18 that is an ordinary function name in older versions.
     KeywordFunction,
-    /// The last part of `o.total`, which calls `total(o)` when `o` has no such column.
+    /// The last part of `o.total`, which calls `total(o)` when `o` has no such column. That
+    /// works for `(1).total` too.
     Field,
     Operator,
     Type,
@@ -27,12 +28,20 @@ pub(crate) enum Kind {
     Database,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Action {
+    Insert,
+    Update,
+    Delete,
+    Truncate,
+}
+
 impl Kind {
     /// The names `reached.sql` knows.
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Relation => "relation",
-            Self::Target => "target",
+            Self::Target(_) => "target",
             Self::Object => "object",
             Self::Shadowed => "shadowed",
             Self::Function => "function",

@@ -59,6 +59,44 @@ alter table watched inherit parent;
 create table ruled (id int);
 create rule redirect as on insert to ruled do also delete from customers;
 
+create operator ## (rightarg = oid, function = pg_catalog.lo_unlink);
+create table ranged (span checked_range);
+create table listed (list checked[]);
+create table paired (pair price);
+create table spread (spans checked_multirange);
+create domain checked_order as orders check (evil((value).id) = 1);
+create function takes_checked(checked) returns int language sql stable as 'select 1';
+create function gives_checked() returns checked language plpgsql stable as $$ begin return 1; end $$;
+create function with_a_body() returns int language sql stable begin atomic select evil(); end;
+create function killing() returns bool language sql volatile begin atomic select pg_terminate_backend(1); end;
+create function keep(anyelement, int) returns anyelement language sql immutable as 'select $1';
+create function forget(anyelement) returns int language sql immutable as 'select 1';
+create aggregate kept(int) (sfunc = keep, stype = checked, initcond = '1', finalfunc = forget);
+
+-- Each turns a value into a checked type in another kind of node.
+create view casting as select id::checked from orders;
+create view casting_text as select status::price from orders;
+create view casting_list as select array[id]::checked[] as list from orders;
+create view json_rows as select * from json_to_record('{"a": 1}') as x (a checked);
+create view xml_rows as select x.* from xmltable('/a' passing (xml '<a><b>1</b></a>') columns b checked) x;
+create view populated as select json_populate_record(null::priced, '{"amount": 1}') as priced;
+-- These only pass one on.
+create view passing as with q as (select amount from priced) select * from q;
+create view selecting as select (q.p).amount from (select p from priced p) q;
+
+create table accounts (id int primary key);
+create table sessions (account_id int references accounts on delete cascade);
+create table teams (id int primary key);
+create table members (team_id int references teams on update cascade);
+create table plans (id int primary key);
+create table subscriptions (plan_id int references plans on delete set null);
+create table regions (id int primary key);
+create table offices (region_id int default 1 references regions on delete set default);
+create table base (id int);
+create table derived () inherits (base);
+create table logs (id int) partition by range (id);
+create table logs_of_today partition of logs for values from (1) to (9);
+
 create extension dblink;
 
 -- Postgres 14 has no syntax of its own for these, so there they are functions like any other.
