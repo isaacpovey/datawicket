@@ -11,6 +11,7 @@ use crate::{
     host::Global,
     host_class::define_global,
     intrinsics::Intrinsics,
+    lexing::{gap_after, opens_strict},
     limits::{MEMORY_LIMIT_BYTES, SOURCE_LIMIT_BYTES, STACK_LIMIT_BYTES},
     session::Session,
     source_map::{Insertion, Rewritten},
@@ -145,9 +146,14 @@ fn start<'js>(ctx: &Ctx<'js>, script: &Rewritten<'_>) -> Result<Promise<'js>, Js
 
 /// Finds the syntax error in the source as the user wrote it, without running any of it.
 fn explain_unreadable(runtime: &Runtime, source: &str, session: &Rc<Session>) -> ScriptError {
+    let prologue = if opens_strict(source) {
+        "'use strict';"
+    } else {
+        ""
+    };
     let stop_at_once = Insertion {
-        at: 0,
-        text: "throw 0;".to_owned(),
+        at: gap_after(source, 0).end,
+        text: format!("{prologue}throw 0;"),
     };
     let script = Rewritten::new(source, vec![stop_at_once]);
     let context = match new_context(runtime) {

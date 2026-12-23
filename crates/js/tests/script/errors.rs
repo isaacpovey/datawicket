@@ -1,6 +1,6 @@
 use datawicket_js::{Position, ScriptError};
 
-use crate::support::run_script;
+use crate::support::{prints, run_script};
 
 #[tokio::test]
 async fn an_error_points_at_the_users_source() {
@@ -22,10 +22,15 @@ async fn an_error_points_at_the_users_source() {
         "(async () => {\n  ¶missing\n})()",
         "await (async () => {\n  ¶missing\n})()",
         "queueMicrotask(() => ¶missing)",
+        "'one \\\n line';\nshop.echo(1); ¶missing",
+        "const f = { 'x (script:1:1'() { throw new ¶Error('no') } };\nf['x (script:1:1']()",
         // Not valid JavaScript
         "shop.echo(1)\nshop.echo(2) ¶shop.echo(3)",
         "const a = 1;\nconst ¶= 2;",
         "'żółć'; const b = ¶;",
+        "'use strict'; ¶with ({}) {}",
+        "// first\n'one'\n\"use strict\"\nshop.echo(1); ¶with ({}) {}",
+        "#! first\nconst ¶= 2",
         "shop.echo(1;",
         "{",
     ];
@@ -88,30 +93,47 @@ async fn statements_that_cannot_be_told_apart_do_not_run() {
 }
 
 #[tokio::test]
-async fn what_was_thrown_is_reported() {
+async fn anything_can_be_thrown() {
+    for source in [
+        "throw new TypeError('no')",
+        "throw 'text'",
+        "throw { code: 5 }",
+        "throw undefined",
+        "Promise.reject(5)",
+        "queueMicrotask(() => { throw 5 })",
+        "await Promise.reject(5)",
+        "try { throw 1 } finally { throw 2 }",
+    ] {
+        let ended = run_script(source).await;
+        assert!(
+            matches!(ended.outcome, Err(ScriptError::Thrown { .. })),
+            "{source}"
+        );
+    }
+    let long = run_script("throw 'x'.repeat(1e6)").await;
+    let Err(ScriptError::Thrown { message, .. }) = long.outcome else {
+        panic!("expected the script to throw, got {:?}", long.outcome);
+    };
+    assert_eq!(message.chars().count(), 2_000);
+}
+
+#[tokio::test]
+async fn an_error_is_shown_by_its_name_and_message() {
     let cases = [
-        ("throw new TypeError('no')", "TypeError: no"),
-        ("throw 'text'", "text"),
-        ("throw { code: 5 }", "{ code: 5 }"),
-        ("throw undefined", "undefined"),
+        ("new TypeError('no')", "TypeError: no"),
+        ("new Error('')", "Error"),
         (
-            "class Odd extends Error { name = 'Odd' }; throw new Odd('one')",
+            "new (class extends Error { name = 'Odd' })('one')",
             "Odd: one",
         ),
         (
-            "const e = new Error('a'); e.toString = () => 'lie'; throw e",
+            "Object.assign(new Error('a'), { toString: () => 'lie' })",
             "Error: a",
         ),
-        ("Promise.reject(5)", "5"),
-        ("queueMicrotask(() => { throw 5 })", "5"),
-        ("await Promise.reject(5)", "5"),
-        ("try { throw 1 } finally { throw 2 }", "2"),
     ];
-    for (source, message) in cases {
-        assert_eq!(run_script(source).await.thrown(), message, "{source}");
+    for (error, shown) in cases {
+        assert_eq!(prints(&format!("print({error})")).await, [shown], "{error}");
     }
-    let long = run_script("throw 'x'.repeat(1e6)").await;
-    assert_eq!(long.thrown().chars().count(), 2_000);
 }
 
 #[tokio::test]

@@ -9,6 +9,8 @@ mod limits;
 #[cfg(test)]
 mod results;
 #[cfg(test)]
+mod rewriting;
+#[cfg(test)]
 mod scan;
 #[cfg(test)]
 mod support;

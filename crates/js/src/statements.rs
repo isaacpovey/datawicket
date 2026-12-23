@@ -3,6 +3,7 @@ use std::ops::ControlFlow;
 use tree_sitter::{Node, ParseOptions, ParseState, Parser, Tree};
 
 use crate::{
+    lexing::{gap_after, is_line_end, may_continue, starts_declaration},
     session::Session,
     show::shorten,
     source_map::{Insertion, Rewritten},
@@ -42,6 +43,13 @@ pub(crate) fn capture_statements<'a>(
         .named_children(&mut cursor)
         .filter(|node| !node.is_extra() && node.kind() != "empty_statement")
         .collect();
+    let agree = have_same_gaps(root, source)
+        && statements
+            .iter()
+            .all(|statement| ends_for_certain(*statement, source));
+    if !agree {
+        return None;
+    }
     let mut writer = Writer {
         source,
         capture,
@@ -52,7 +60,7 @@ pub(crate) fn capture_statements<'a>(
     let is_directive = |statement: &&Node| is_directive(**statement);
     let directives = statements.iter().take_while(is_directive).count();
     let (directives, rest) = statements.split_at(directives);
-    writer.directives(directives)?;
+    writer.directives(directives);
     for statement in rest {
         writer.statement(*statement)?;
     }
@@ -76,6 +84,82 @@ fn parse(source: &str, session: &Session) -> Option<Tree> {
     parser.parse_with_options(&mut rest, None, Some(options))
 }
 
+/// Whether QuickJS finds each token where the parser does. They differ on what ends a line
+/// and on `<!--` and `-->`, so one could take for a comment what the other runs.
+fn have_same_gaps(root: Node, source: &str) -> bool {
+    let mut cursor = root.walk();
+    let mut end = 0;
+    loop {
+        let node = cursor.node();
+        let is_skipped = node.is_extra() || node.kind() == "hash_bang_line";
+        let is_token = node.child_count() == 0 || matches!(node.kind(), "string" | "regex");
+        if is_token && !is_skipped {
+            // Text in a template can start with what looks like white space or a comment
+            let is_text = matches!(node.kind(), "string_fragment" | "escape_sequence");
+            if !is_text && gap_after(source, end).end != node.start_byte() {
+                return false;
+            }
+            end = node.end_byte();
+        }
+        if !is_token && !is_skipped && cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return gap_after(source, end).end == source.len();
+            }
+        }
+    }
+}
+
+/// Whether nothing after a statement could still belong to it.
+fn ends_for_certain(statement: Node, source: &str) -> bool {
+    let last = last_part(statement);
+    let ends_itself = matches!(
+        last.kind(),
+        "statement_block"
+            | "function_declaration"
+            | "generator_function_declaration"
+            | "class_declaration"
+            | "switch_statement"
+            | "try_statement"
+            | "do_statement"
+            | "empty_statement"
+    );
+    if ends_itself || source[..statement.end_byte()].ends_with(';') {
+        return true;
+    }
+    let gap = gap_after(source, statement.end_byte());
+    let next = &source[gap.end..];
+    next.is_empty() || (gap.ends_line && !may_continue(next))
+}
+
+/// The statement that a loop, a condition or a label ends with.
+fn last_part(statement: Node) -> Node {
+    let mut part = statement;
+    while matches!(
+        part.kind(),
+        "if_statement"
+            | "else_clause"
+            | "for_statement"
+            | "for_in_statement"
+            | "while_statement"
+            | "with_statement"
+            | "labeled_statement"
+    ) {
+        let mut cursor = part.walk();
+        let body = part
+            .named_children(&mut cursor)
+            .filter(|node| !node.is_extra())
+            .last();
+        let Some(body) = body else {
+            break;
+        };
+        part = body;
+    }
+    part
+}
+
 /// A string on its own at the top, such as `"use strict"`. Wrapping it would switch it off.
 fn is_directive(statement: Node) -> bool {
     statement.kind() == "expression_statement"
@@ -95,12 +179,14 @@ struct Writer<'a> {
 
 impl Writer<'_> {
     /// Reports them after the last one, since they must come before any other statement.
-    fn directives(&mut self, directives: &[Node]) -> Option<()> {
+    /// Reporting repeats the text, so one that spans lines is left out.
+    fn directives(&mut self, directives: &[Node]) {
         let end = directives.last().map_or(0, Node::end_byte);
-        for directive in directives {
-            self.after(end, directive.named_child(0)?);
-        }
-        Some(())
+        directives
+            .iter()
+            .filter_map(|directive| directive.named_child(0))
+            .filter(|text| !self.source[text.byte_range()].contains(is_line_end))
+            .for_each(|text| self.after(end, text));
     }
 
     fn statement(&mut self, statement: Node) -> Option<()> {
@@ -120,8 +206,8 @@ impl Writer<'_> {
             .named_children(&mut cursor)
             .find(|node| !node.is_extra())?;
         let text = &self.source[expression.byte_range()];
-        // The start of a declaration that continues on the next line
-        if text == "let" {
+        // QuickJS always reads this as a declaration, whatever follows
+        if starts_declaration(text) {
             return None;
         }
         // A block, which this parser sometimes takes for an object

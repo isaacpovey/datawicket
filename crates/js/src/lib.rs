@@ -5,6 +5,7 @@ mod error;
 mod host;
 mod host_class;
 mod intrinsics;
+mod lexing;
 mod limits;
 mod read;
 mod rejections;

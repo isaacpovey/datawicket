@@ -50,7 +50,10 @@ fn thrown_at<'js>(
     let error = thrown.as_object().filter(|object| object.is_error())?;
     let read_stack = Intrinsics::of(ctx).ok()?.error_stack.clone();
     let stack: String = read_stack.call((This(error.clone()),)).ok()?;
-    let (_, place) = stack.split_once(&format!("{SCRIPT_FILE}:"))?;
+    // The place comes last on its line, after the function's name, which can hold anything
+    let (_, place) = stack
+        .lines()
+        .find_map(|line| line.rsplit_once(&format!("{SCRIPT_FILE}:")))?;
     let mut numbers = place
         .split(|c: char| !c.is_ascii_digit())
         .map_while(|number| number.parse().ok());

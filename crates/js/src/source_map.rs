@@ -1,4 +1,4 @@
-use crate::error::Position;
+use crate::{error::Position, lexing::is_line_end};
 
 pub(crate) struct Insertion {
     /// In bytes from the start of the original.
@@ -70,7 +70,7 @@ fn line_starts(source: &str) -> impl Iterator<Item = usize> {
         let next = index + c.len_utf8();
         let ends_line = match c {
             '\r' => !source[next..].starts_with('\n'),
-            other => matches!(other, '\n' | '\u{2028}' | '\u{2029}'),
+            other => is_line_end(other),
         };
         ends_line.then_some(next)
     });
