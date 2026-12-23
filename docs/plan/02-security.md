@@ -124,6 +124,15 @@ Reads also run inside `begin read only`, so a mistake here is caught by the serv
 - The approve button ignores input for the first 500 ms after a request appears, so a keystroke meant for something else cannot approve it.
 - "Pause all agents" refuses every call until resumed.
 
+### Notifications
+
+Checked in T08 on macOS 27.3 with a minimal app bundle and `cx.show_system_notification`:
+
+- An ad hoc signature is enough. No Developer ID is needed.
+- The bundle must have a bundle id and sit outside the temp folders. In a temp folder macOS refuses without asking. A bare binary from `cargo run` sends nothing, and GPUI only logs it.
+- The first notification makes macOS ask the person for permission. Until they answer, notifications go to Notification Center without a banner.
+- The person can refuse, now or later. The menu bar count must therefore always be right on its own.
+
 ## Seals
 
 Connections and the rows that grant access carry an HMAC-SHA256 over their own content. The key is random, made on first run, and stored in the Keychain where only our signed app can read it without a prompt. It is made only when the Keychain says there is none. Any other failure is an error, because a replaced key would make every sealed row look changed.

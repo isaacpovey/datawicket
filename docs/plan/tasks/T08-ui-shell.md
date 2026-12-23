@@ -20,7 +20,7 @@ Check notifications. Make a minimal `.app` bundle with an ad hoc signature and c
 - A gallery window behind `--gallery` that shows each one in every state.
 
 App shell
-- Window with sidebar, tabs, content, details panel and footer. Sizes and open tabs are restored at launch.
+- Window with sidebar, tabs, content, details panel and footer. Sizes and open tabs are kept while the app runs. T15 saves them, because the store comes later.
 - Tabs implement a small `View` trait: title, logo, environment, `can_close`, render.
 - Native menu bar and the shortcuts in `03-ui.md`, as GPUI actions.
 - `QuitMode::Explicit`. Last window closed: `ActivationPolicy::Accessory`. Window opened: `Regular`, then activate.

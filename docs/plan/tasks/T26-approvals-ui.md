@@ -13,6 +13,7 @@
 - Buttons: Reject with an optional note, Allow changes for 1 hour (only for Change data), Run once. Off for the first 500 ms.
 - After approving, the result appears in place.
 - **Small window** for when no window is open: same content without the preview table, and "Open in DataWicket".
+- The one-time notice when the last window closes, with "Quit instead", as in "Background use" in `03-ui.md`.
 - Notifications, menu bar count and menu, as in "Background use" in `03-ui.md`. The notification shows a summary and never the values.
 - An expired or decided request updates everywhere at once, and its notification goes away.
 - Launch at login through `objc2-service-management`, offered once after the first agent is approved.

@@ -12,9 +12,11 @@
 - `↵` opens data, `⌘↵` opens a console, `⌥↵` opens structure.
 - History page: search, filter by connection, agent or you, and outcome. Open puts the text in a new tab and does not run it.
 - Saved queries: name, optional connection, rename, delete. They work with folders of connections: a query saved with no connection asks which one to use.
+- Settings (`⌘,`): one page with Theme: System, Light or Dark. Saved in the store's `Settings`.
 
 ## Done when
 
 - [ ] Matches the mock-up in both themes.
 - [ ] First results within 16 ms over 50,000 objects.
 - [ ] Unit tests for ranking.
+- [ ] Choosing Light or Dark in Settings changes every open window at once and is kept after a restart. System follows macOS.
