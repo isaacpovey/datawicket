@@ -194,6 +194,19 @@ async fn routine_updates_do_not_repair_a_broken_seal() {
     );
 }
 
+/// SQLite sees another row, but the app would read the same id and could delete the wrong one.
+#[tokio::test]
+async fn an_id_written_in_another_way_is_refused() {
+    let (test, connections, _agents) = sample().await;
+    test.execute(
+        "insert into connections
+         select replace(id, '-', ''), folder_id, position, 'copy', engine, environment, spec, seal
+         from connections",
+    );
+    let tree = connections.load_tree().await;
+    assert!(matches!(tree, Err(StoreError::Database(_))));
+}
+
 #[tokio::test]
 async fn moving_a_connection_does_not_repair_its_broken_seal() {
     let (test, connections, _agents) = sample().await;

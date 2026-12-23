@@ -10,24 +10,28 @@ use serde::{
 };
 use time::OffsetDateTime;
 
-/// An id or a plain enum, saved as the bare text serde gives it.
+/// An id or a plain enum, saved as the bare text serde gives it. Any other spelling of the same
+/// value is refused, because SQLite would count it as a different key.
 pub(crate) struct Text<T>(pub T);
+
+fn saved_text(value: &impl Serialize) -> serde_json::Result<String> {
+    serde_json::to_value(value).and_then(serde_json::from_value)
+}
 
 impl<T: Serialize> ToSql for Text<T> {
     fn to_sql(&self, assign: Assign) -> Result<()> {
-        let text: String = serde_json::to_value(&self.0)
-            .and_then(serde_json::from_value)
-            .map_err(conversion_failure)?;
-        assign.assign_transient_text(text)
+        assign.assign_transient_text(saved_text(&self.0).map_err(conversion_failure)?)
     }
 }
 
-impl<T: DeserializeOwned> FromSql for Text<T> {
+impl<T: Serialize + DeserializeOwned> FromSql for Text<T> {
     fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
         let text = value.as_str()?;
         T::deserialize(IntoDeserializer::<value::Error>::into_deserializer(text))
+            .ok()
+            .filter(|value| saved_text(value).is_ok_and(|saved| saved == text))
             .map(Self)
-            .or(Err(FromSqlError::other(UnexpectedText)))
+            .ok_or_else(|| FromSqlError::other(UnexpectedText))
     }
 }
 
