@@ -1,17 +1,17 @@
 mod error;
+#[cfg(target_os = "macos")]
 mod keychain;
 #[cfg(debug_assertions)]
 mod memory;
 mod seal;
 
-use std::sync::Arc;
-
 use async_trait::async_trait;
-use datawicket_core::{APP_NAME, connection::ConnectionId};
+use datawicket_core::connection::ConnectionId;
 use secrecy::{SecretBox, SecretString};
 
 pub use error::SecretsError;
-pub use keychain::KeychainSecrets;
+#[cfg(target_os = "macos")]
+pub use keychain::{KeychainSecrets, open};
 #[cfg(debug_assertions)]
 pub use memory::MemorySecrets;
 pub use seal::KeychainSealer;
@@ -35,14 +35,4 @@ pub trait Secrets: Send + Sync {
 
     /// Made on first use and the same from then on.
     async fn seal_key(&self) -> Result<SealKey, SecretsError>;
-}
-
-/// The Keychain, or memory in a debug build started with `DATAWICKET_DEV_SECRETS=1`.
-/// Unsigned builds get a Keychain prompt after every rebuild.
-pub fn open() -> Arc<dyn Secrets> {
-    #[cfg(debug_assertions)]
-    if std::env::var_os("DATAWICKET_DEV_SECRETS").is_some_and(|value| value == "1") {
-        return Arc::new(MemorySecrets::default());
-    }
-    Arc::new(KeychainSecrets::new(APP_NAME))
 }
