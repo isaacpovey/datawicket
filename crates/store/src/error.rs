@@ -6,7 +6,7 @@ pub enum StoreError {
     FolderLoop,
     #[error("this no longer exists")]
     NotFound,
-    #[error("this access was changed outside the app")]
+    #[error("this was changed outside the app")]
     Tampered,
     #[error("the saved data comes from a newer version of the app")]
     NewerVersion,

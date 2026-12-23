@@ -126,10 +126,13 @@ Reads also run inside `begin read only`, so a mistake here is caught by the serv
 
 ## Seals
 
-Rows that grant access carry an HMAC-SHA256 over their own content. The key is random, made on first run, and stored in the Keychain where only our signed app can read it without a prompt.
+Connections and the rows that grant access carry an HMAC-SHA256 over their own content. The key is random, made on first run, and stored in the Keychain where only our signed app can read it without a prompt.
 
 - Checked when loaded. A bad seal means the row is ignored and the Agents page says "This access was changed outside DataWicket".
 - Levels with a bad seal fall back to Ask, Ask, Deny.
+- A connection's seal covers its name, engine, environment, hosts, user, sign-in, route and TLS. Without it, someone could point a connection set to Allow at another server, which would also be sent its password. A connection with a bad seal cannot be opened by you or by an agent. Delete it and add it again.
+- A connection's folder and position are not sealed. They only change where it is shown.
+- **Known limit: a seal does not say how old a row is.** Someone who can edit the file can put back a row they copied earlier, such as an agent's row from before you took a connection away, or a connection's old host. Stopping this needs a counter kept outside the file, which v1 does not have.
 
 ## Data handling
 

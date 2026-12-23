@@ -1,10 +1,11 @@
 use datawicket_access::{Effect, Levels, TemporaryGrant};
 use datawicket_core::{
-    connection::{Connection, Environment},
+    connection::{Connection, Environment, Tls},
     operation::Risk,
 };
 use datawicket_store::{
-    AccessLevels, Agent, AgentUse, Agents, Checked, Connections, GrantId, StoreError,
+    AccessLevels, Agent, AgentUse, Agents, Checked, Connections, GrantId, Item, MoveItem,
+    StoreError,
 };
 use time::Duration;
 
@@ -53,6 +54,45 @@ async fn untouched_rows_are_trusted() {
         connections.load_levels().await.unwrap(),
         [1, 2].map(|number| Checked::Trusted(staging(number)))
     );
+}
+
+#[tokio::test]
+async fn a_connection_changed_with_plain_sql_cannot_be_opened() {
+    for change in [
+        "name = 'shop-local'",
+        "engine = 'mongodb'",
+        "environment = 'development'",
+        "environment = 'anything'",
+        "spec = replace(spec, 'db.example.com', 'db.example.net')",
+        "spec = replace(spec, '5432', '5433')",
+        "spec = replace(spec, '\"profile\":\"shop\"', '\"profile\":\"other\"')",
+        "spec = replace(spec, '\"kind\":\"direct\"',
+             '\"kind\":\"ssh\",\"host\":\"example.net\",\"port\":22,\"user\":\"a\",\"key\":null')",
+        "spec = replace(spec, '{\"mode\":\"verified\",\"root_certificate\":null}',
+             '{\"mode\":\"off\"}')",
+        "spec = 'not json'",
+        "seal = x''",
+        "seal = (select seal from access_levels where connection_id = connections.id)",
+        "(name, spec, seal) =
+             (select name, spec, seal from connections as other where other.id <> connections.id)",
+    ] {
+        let (test, connections, _agents) = sample().await;
+        test.execute(&format!(
+            "update connections set {change} where id = '{}'",
+            connection_id(1).0
+        ));
+        let loaded = connections.load(connection_id(1)).await;
+        assert!(matches!(loaded, Err(StoreError::Tampered)), "{change}");
+        let tree = connections.load_tree().await.unwrap();
+        assert!(
+            matches!(
+                tree.connections.as_slice(),
+                [Checked::Trusted(_), Checked::Tampered(id)]
+                | [Checked::Tampered(id), Checked::Trusted(_)] if *id == connection_id(1)
+            ),
+            "{change}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -151,6 +191,39 @@ async fn routine_updates_do_not_repair_a_broken_seal() {
     assert_eq!(
         agents.load_agents().await.unwrap(),
         [Checked::Tampered(agent_id(1))]
+    );
+}
+
+#[tokio::test]
+async fn moving_a_connection_does_not_repair_its_broken_seal() {
+    let (test, connections, _agents) = sample().await;
+    test.execute("update connections set name = 'shop-local'");
+    let to = MoveItem {
+        item: Item::Connection(connection_id(1)),
+        folder: None,
+        position: 1,
+    };
+    connections.move_to(to).await.unwrap();
+    let loaded = connections.load(connection_id(1)).await;
+    assert!(matches!(loaded, Err(StoreError::Tampered)));
+}
+
+#[tokio::test]
+async fn saving_a_tampered_connection_replaces_everything_it_reaches() {
+    let (test, connections, _agents) = sample().await;
+    test.execute("update connections set name = 'shop-local', engine = 'x', spec = '{}'");
+    let chosen = Connection {
+        tls: Tls::Unverified,
+        ..connection(1)
+    };
+    connections.update(chosen.clone()).await.unwrap();
+    let loaded = connections.load(connection_id(1)).await.unwrap();
+    assert_eq!(
+        loaded,
+        Connection {
+            position: loaded.position,
+            ..chosen
+        }
     );
 }
 

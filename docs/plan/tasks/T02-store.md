@@ -13,7 +13,7 @@ Save and load everything that outlives a run. See "Storage" in `01-architecture.
 - Folders nest. `move_to(MoveItem { item, folder, position })` handles folders and connections. Moving a folder into itself or its own child returns `StoreError::FolderLoop`.
 - Deleting a folder moves its contents to its parent, in one transaction.
 - Creating a connection writes its `access_levels` row from `Levels::for_environment`. Changing the environment later leaves the levels alone.
-- Take core's `Sealer`. Rows listed with `seal` in the storage table use it. `load_agents` returns `Trusted(agent)` or `Tampered(id)`; same for levels and temporary grants. T03 supplies the real key; tests use a fixed one.
+- Take core's `Sealer`. Rows listed with `seal` in the storage table use it. `load_agents` returns `Trusted(agent)` or `Tampered(id)`; same for levels, temporary grants and the connections in `load_tree`. `Connections::load` refuses a tampered one. T03 supplies the real key; tests use a fixed one.
 - History keeps the last 10,000 entries, trimmed on insert. `History` also records and loads `approvals`.
 - `Store::changes()` is a broadcast channel that says which area changed, so views can refresh.
 

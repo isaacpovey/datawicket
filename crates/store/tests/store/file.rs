@@ -90,7 +90,8 @@ async fn opening_again_ends_temporary_grants_and_keeps_agents() {
 }
 
 /// The fixture was written by the first version of this crate and must never be made again.
-/// If a seal in it stops matching, every user would have to approve every agent again.
+/// If a seal in it stops matching, every user loses their connections and has to approve every
+/// agent again.
 #[tokio::test]
 async fn a_file_made_by_migration_1_still_loads() {
     let directory = TempDir::new().unwrap();
@@ -103,10 +104,10 @@ async fn a_file_made_by_migration_1_still_loads() {
         connections.load_tree().await.unwrap(),
         ConnectionTree {
             folders: vec![folder(1)],
-            connections: vec![Connection {
+            connections: vec![Checked::Trusted(Connection {
                 folder: Some(folder_id(1)),
                 ..connection(1)
-            }],
+            })],
         }
     );
     assert_eq!(

@@ -10,7 +10,7 @@
 - Folders with collapse, nesting, rename in place, drag to reorder and move.
 - Connection rows use `ConnectionLabel`. Opening one lists tables or collections, with estimated counts, below it.
 - Long lists are virtual. Typing while the sidebar has focus filters them.
-- Row states: closed, opening, needs AWS sign-in (click to sign in), failed (reason on hover).
+- Row states: closed, opening, needs AWS sign-in (click to sign in), failed (reason on hover), changed outside DataWicket (can only be deleted).
 - First run shows one action: add a connection.
 
 **Form**

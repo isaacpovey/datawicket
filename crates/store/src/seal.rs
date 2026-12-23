@@ -3,11 +3,11 @@ use serde::Serialize;
 
 use crate::{StoreError, store::Scope};
 
-/// A row that grants access, after checking its seal.
+/// A row that decides what is reached or allowed, after checking its seal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Checked<T, Id> {
     Trusted(T),
-    /// Changed outside the app. Grants nothing.
+    /// Changed outside the app. Grants nothing and cannot be opened.
     Tampered(Id),
 }
 

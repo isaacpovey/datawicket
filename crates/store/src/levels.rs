@@ -31,7 +31,7 @@ impl Connections {
 
 fn load_levels(scope: &Scope<'_>) -> Result<Vec<Checked<AccessLevels, ConnectionId>>, StoreError> {
     let mut statement = scope.sql.prepare(
-        "select connections.id, read, change, high, seal
+        "select connections.id, read, change, high, access_levels.seal
          from connections left join access_levels on connection_id = connections.id",
     )?;
     let rows = statement.query_map([], |row| {

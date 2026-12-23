@@ -1,5 +1,7 @@
 use datawicket_core::connection::{Connection, Environment, Folder, FolderId};
-use datawicket_store::{ConnectionTree, Connections, Item, MoveItem, RenameFolder, StoreError};
+use datawicket_store::{
+    Checked, ConnectionTree, Connections, Item, MoveItem, RenameFolder, StoreError,
+};
 
 use crate::support::{TestStore, connection, connection_id, folder, folder_id};
 
@@ -40,6 +42,10 @@ async fn names_in(connections: &Connections, parent: Option<FolderId>) -> Vec<St
         .map(|folder| (folder.position, folder.name));
     let connections = connections
         .into_iter()
+        .map(|connection| match connection {
+            Checked::Trusted(connection) => connection,
+            Checked::Tampered(id) => panic!("{id:?} is tampered"),
+        })
         .filter(|connection| connection.folder == parent)
         .map(|connection| (connection.position, connection.name));
     let mut items: Vec<_> = folders.chain(connections).collect();

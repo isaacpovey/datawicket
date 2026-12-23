@@ -105,7 +105,7 @@ The UI holds entities that receive runtime events through a channel and a `cx.sp
 | Table | Columns |
 |---|---|
 | `folders` | id, parent_id, name, position |
-| `connections` | id, folder_id, position, name, engine, environment, spec (JSON: target, sign-in, route, TLS) |
+| `connections` | id, folder_id, position, name, engine, environment, spec (JSON: target, sign-in, route, TLS), seal |
 | `access_levels` | connection_id, read, change, high, seal |
 | `agents` | id, name, identity (JSON), created_at, last_used_at, blocked, seal |
 | `agent_connections` | agent_id, connection_id |
@@ -117,7 +117,7 @@ The UI holds entities that receive runtime events through a channel and a `cx.sp
 | `catalogs` | connection_id, objects (JSON, names and types only), fetched_at |
 | `settings` | key, value (JSON) |
 
-- `seal` is explained in `02-security.md`. The `agents` seal also covers its rows in `agent_connections`.
+- `seal` is explained in `02-security.md`. The `agents` seal also covers its rows in `agent_connections`. The `connections` seal leaves out `folder_id` and `position`.
 - Times are whole nanoseconds since 1970 in UTC, saved as integers so SQLite can compare and index them.
 - `position` is shared by the folders and connections inside the same folder.
 - Deleting a connection deletes its levels, grants and catalog, and takes it from every agent. Its tabs and saved queries stay, with no connection.

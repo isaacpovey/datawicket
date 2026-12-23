@@ -1,10 +1,13 @@
 use datawicket_access::Levels;
-use datawicket_core::connection::{Connection, ConnectionId, Folder, Route, SignIn, Target, Tls};
-use rusqlite::{OptionalExtension, Row, params};
+use datawicket_core::{
+    connection::{Connection, ConnectionId, Folder, Route, SignIn, Target, Tls},
+    seal::Seal,
+};
+use rusqlite::{Row, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AccessLevels, Area, Item, MoveItem, Store, StoreError,
+    AccessLevels, Area, Checked, Item, MoveItem, Store, StoreError,
     agents::{trusted_agents, write_agent},
     column::{Json, Text},
     folders::{load_folders, place},
@@ -22,7 +25,7 @@ pub struct Connections {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectionTree {
     pub folders: Vec<Folder>,
-    pub connections: Vec<Connection>,
+    pub connections: Vec<Checked<Connection, ConnectionId>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -31,6 +34,13 @@ struct Spec {
     sign_in: SignIn,
     route: Route,
     tls: Tls,
+}
+
+struct StoredConnection {
+    connection: Connection,
+    /// Sealed as the saved text, so a new field in `Spec` does not break old seals.
+    spec: String,
+    seal: Seal,
 }
 
 impl Connections {
@@ -51,17 +61,7 @@ impl Connections {
 
     pub async fn load(&self, id: ConnectionId) -> Result<Connection, StoreError> {
         self.store
-            .read(move |scope| {
-                scope
-                    .sql
-                    .query_row(
-                        "select * from connections where id = ?1",
-                        [Text(id)],
-                        read_connection,
-                    )
-                    .optional()?
-                    .ok_or(StoreError::NotFound)
-            })
+            .read(move |scope| load_connection(scope, id))
             .await
     }
 
@@ -89,7 +89,8 @@ impl Connections {
             .await
     }
 
-    /// Leaves its place in the tree and its access levels alone.
+    /// Leaves its place in the tree and its access levels alone. Replaces the rest whether or not
+    /// its seal was good.
     pub async fn update(&self, connection: Connection) -> Result<(), StoreError> {
         self.store
             .write(&[Area::Connections], move |scope| {
@@ -112,24 +113,55 @@ impl Connections {
     }
 }
 
-fn load_connections(scope: &Scope<'_>) -> Result<Vec<Connection>, StoreError> {
+fn load_connections(
+    scope: &Scope<'_>,
+) -> Result<Vec<Checked<Connection, ConnectionId>>, StoreError> {
     let mut statement = scope
         .sql
         .prepare("select * from connections order by position")?;
-    let connections = statement
-        .query_map([], read_connection)?
-        .collect::<Result<_, _>>()?;
-    Ok(connections)
+    let connections = statement.query_and_then([], |row| check_connection(scope, row))?;
+    connections.collect()
 }
 
-fn read_connection(row: &Row<'_>) -> rusqlite::Result<Connection> {
+fn load_connection(scope: &Scope<'_>, id: ConnectionId) -> Result<Connection, StoreError> {
+    let mut statement = scope
+        .sql
+        .prepare("select * from connections where id = ?1")?;
+    let checked = statement
+        .query_and_then([Text(id)], |row| check_connection(scope, row))?
+        .next()
+        .ok_or(StoreError::NotFound)??;
+    match checked {
+        Checked::Trusted(connection) => Ok(connection),
+        Checked::Tampered(_) => Err(StoreError::Tampered),
+    }
+}
+
+fn check_connection(
+    scope: &Scope<'_>,
+    row: &Row<'_>,
+) -> Result<Checked<Connection, ConnectionId>, StoreError> {
+    let Text(id) = row.get("id")?;
+    match read_connection(row) {
+        Ok(StoredConnection {
+            connection,
+            spec,
+            seal,
+        }) if scope.is_sealed(&content(&connection, &spec), &seal)? => {
+            Ok(Checked::Trusted(connection))
+        }
+        Ok(_) | Err(_) => Ok(Checked::Tampered(id)),
+    }
+}
+
+fn read_connection(row: &Row<'_>) -> rusqlite::Result<StoredConnection> {
     let Json(Spec {
         target,
         sign_in,
         route,
         tls,
     }) = row.get("spec")?;
-    Ok(Connection {
+    let connection = Connection {
         id: row.get::<_, Text<_>>("id")?.0,
         folder: row
             .get::<_, Option<Text<_>>>("folder_id")?
@@ -142,34 +174,44 @@ fn read_connection(row: &Row<'_>) -> rusqlite::Result<Connection> {
         sign_in,
         route,
         tls,
+    };
+    Ok(StoredConnection {
+        connection,
+        spec: row.get("spec")?,
+        seal: Seal(row.get("seal")?),
     })
 }
 
 fn insert_connection(scope: &Scope<'_>, connection: &Connection) -> Result<(), StoreError> {
+    let spec = serde_json::to_string(&Spec::from(connection))?;
     scope.sql.execute(
-        "insert into connections (id, position, name, engine, environment, spec)
-         values (?1, ?2, ?3, ?4, ?5, ?6)",
+        "insert into connections (id, position, name, engine, environment, spec, seal)
+         values (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             Text(connection.id),
             connection.position,
             connection.name,
             Text(&connection.engine),
             Text(connection.environment),
-            Json(Spec::from(connection)),
+            spec,
+            scope.seal(&content(connection, &spec))?,
         ],
     )?;
     Ok(())
 }
 
 fn update_connection(scope: &Scope<'_>, connection: &Connection) -> Result<(), StoreError> {
+    let spec = serde_json::to_string(&Spec::from(connection))?;
     let updated = scope.sql.execute(
-        "update connections set name = ?2, engine = ?3, environment = ?4, spec = ?5 where id = ?1",
+        "update connections set name = ?2, engine = ?3, environment = ?4, spec = ?5, seal = ?6
+         where id = ?1",
         params![
             Text(connection.id),
             connection.name,
             Text(&connection.engine),
             Text(connection.environment),
-            Json(Spec::from(connection)),
+            spec,
+            scope.seal(&content(connection, &spec))?,
         ],
     )?;
     require_row_changed(updated)
@@ -188,6 +230,18 @@ fn delete_connection(scope: &Scope<'_>, id: ConnectionId) -> Result<(), StoreErr
         }
     }
     Ok(())
+}
+
+/// Its place in the tree is left out, because moving it does not change what it reaches.
+fn content(connection: &Connection, spec: &str) -> impl Serialize {
+    (
+        "connections",
+        connection.id,
+        &connection.name,
+        &connection.engine,
+        connection.environment,
+        spec,
+    )
 }
 
 impl From<&Connection> for Spec {

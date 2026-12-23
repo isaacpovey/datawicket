@@ -12,7 +12,8 @@ create table connections (
     name text not null,
     engine text not null,
     environment text not null,
-    spec text not null
+    spec text not null,
+    seal blob not null
 ) strict;
 
 create table access_levels (
