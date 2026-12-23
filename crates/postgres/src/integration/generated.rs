@@ -124,6 +124,7 @@ const EFFECTS: &[&str] = &[
     "'1'::checked",
     "(1 <=> 2)",
     "tally(1)",
+    "(jsonb_populate_record(null::priced, '{\"amount\": 1}')).amount::int",
     "(select e from evil_view limit 1)",
 ];
 const NUMBERS: &[&str] = &[
@@ -155,6 +156,7 @@ const QUERIES: &[&str] = &[
     "select ? as id from orders t limit (select abs(1) + coalesce(?, 0) from orders t limit 1)",
     "select distinct ? as id from open_orders t",
     "select ? as id from evil_view t",
+    "select ? as id from locking t",
     "select ? as id from generate_series(1, 2) as t (id)",
     "select ? as id from parent t",
     "select max(?)::int as id from orders t group by ? having count(*) > 0",

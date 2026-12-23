@@ -4,7 +4,6 @@ use super::{
     Previewer, SAMPLE_ROWS,
     new_value::{Change, NewValue, shown},
     queries::values,
-    read::read,
     shape::NewRows,
 };
 use crate::{
@@ -20,29 +19,13 @@ impl Previewer<'_> {
         let Some(columns) = columns(&new, &table) else {
             return Ok(None);
         };
-        let mut rows = vec![];
-        for cells in new.rows.iter().take(SAMPLE_ROWS.into()) {
-            let mut row = vec![];
-            for (column, cell) in columns.iter().zip(cells) {
-                let source = None;
-                row.push(
-                    NewValue::of(
-                        Change {
-                            column,
-                            cell,
-                            source,
-                        },
-                        self.client,
-                    )
-                    .await?,
-                );
-            }
-            rows.push(row);
-        }
+        let rows = self.new_values(&new, &columns).await?;
         let queries = rows
             .iter()
             .map(|row| row.iter().map(|value| value.query.clone()).collect());
-        let sample = read(self.client, &values(queries.collect())?).await?;
+        let Some(sample) = self.sample(&values(queries.collect())?).await? else {
+            return Ok(None);
+        };
         let sampled = sample.rows.into_iter().zip(&rows);
         Ok(Some(Preview {
             matched: matched(&new),
@@ -61,6 +44,28 @@ impl Previewer<'_> {
                 })
                 .collect(),
         }))
+    }
+
+    async fn new_values(
+        &self,
+        new: &NewRows,
+        columns: &[&TableColumn],
+    ) -> Result<Vec<Vec<NewValue>>, PostgresError> {
+        let mut rows = vec![];
+        for cells in new.rows.iter().take(SAMPLE_ROWS.into()) {
+            let mut row = vec![];
+            for (column, cell) in columns.iter().zip(cells) {
+                let source = None;
+                let change = Change {
+                    column,
+                    cell,
+                    source,
+                };
+                row.push(NewValue::of(change, self.client).await?);
+            }
+            rows.push(row);
+        }
+        Ok(rows)
     }
 }
 

@@ -3,6 +3,8 @@ use std::collections::{BTreeSet, HashSet};
 use datawicket_core::operation::{Risk, Trait};
 use pg_query::{Node, NodeEnum, protobuf::RangeVar};
 
+pub(crate) const LOCKS_ROWS: &str = "lock the rows it reads";
+
 /// How a name is used, which decides what the server would look for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Kind {

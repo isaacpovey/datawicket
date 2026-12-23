@@ -1,9 +1,14 @@
-use datawicket_core::operation::Operation;
+use datawicket_core::operation::{Operation, Risk};
 use serde_json::json;
 
 use super::{console::Console, on_each_version, server::Server};
 
-on_each_version!(labels, one_label_for_each_statement, summaries);
+on_each_version!(
+    labels,
+    one_label_for_each_statement,
+    summaries,
+    types_named_in_text
+);
 
 pub const SCHEMA: &str = include_str!("labels.sql");
 /// Every labelling bug adds a row.
@@ -77,6 +82,18 @@ async fn summaries(server: Server) {
     ] {
         let prepared = console.session.prepare(source).await.unwrap();
         assert_eq!(prepared.operations[0].summary, summary, "{source}");
+    }
+}
+
+/// Not in the table, because Postgres 14 does not have these functions.
+async fn types_named_in_text(server: Server) {
+    let console = Console::open(&server).await;
+    console.setup(SCHEMA).await;
+    for source in [
+        "select pg_input_is_valid('1', 'checked')",
+        "select * from pg_input_error_info('1', 'checked')",
+    ] {
+        assert_eq!(console.label(source).await.risk, Risk::High, "{source}");
     }
 }
 

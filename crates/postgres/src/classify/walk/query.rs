@@ -12,7 +12,7 @@ use pg_query::{
 };
 
 use super::{Walk, walk_fields, walk_nodes};
-use crate::classify::contents::{Contents, Kind, plain};
+use crate::classify::contents::{Contents, Kind, LOCKS_ROWS, plain};
 
 walk_nodes! {
     RawStmt { stmt } without { stmt_location, stmt_len }
@@ -196,7 +196,7 @@ impl Walk for IntoClause {
 impl Walk for LockingClause {
     fn walk(&self, contents: &mut Contents) {
         contents.add_risk(Risk::Change);
-        contents.add_effect("lock the rows it reads".to_owned());
+        contents.add_effect(LOCKS_ROWS.to_owned());
     }
 }
 

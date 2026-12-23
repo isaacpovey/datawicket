@@ -47,6 +47,8 @@ pub(crate) struct Reached {
 pub(crate) enum Thing {
     Function(Function),
     Relation(Relation),
+    /// A view that says `for update`.
+    RowLock,
     Type,
 }
 
@@ -129,7 +131,7 @@ impl Facts {
     pub(crate) fn calls_volatile(&self) -> bool {
         self.reached.iter().any(|reached| match &reached.thing {
             Thing::Function(function) => function.is_volatile,
-            Thing::Relation(_) | Thing::Type => false,
+            Thing::Relation(_) | Thing::RowLock | Thing::Type => false,
         })
     }
 }
@@ -163,6 +165,7 @@ impl Reached {
                 is_named: row.try_get("is_named")?,
                 reacts_to_changes: row.try_get("reacts_to_changes")?,
             }),
+            (None, None) if row.try_get("locks_rows")? => Thing::RowLock,
             (None, None) => Thing::Type,
         };
         Ok(Self {

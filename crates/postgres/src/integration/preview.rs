@@ -199,7 +199,9 @@ async fn nothing_volatile_is_called(server: Server) {
         .setup(
             "create function quietly(int) returns int language plpgsql volatile as
              $$ begin perform pg_sleep(60); return $1; end $$;
-             create view slow_orders as select quietly(id) as id from orders",
+             create view slow_orders as select quietly(id) as id from orders;
+             create domain checked as int check (quietly(value) > 0);
+             create table lines (id int, amount checked)",
         )
         .await;
     for (source, matched) in [
@@ -229,6 +231,9 @@ async fn nothing_volatile_is_called(server: Server) {
         "delete from orders where quietly(id) = 1",
         "update orders set total = 0 where id in (select id from slow_orders)",
         "insert into orders (total) select quietly(id) from orders",
+        "insert into lines values (1, 1)",
+        "insert into lines values (1, random())",
+        "update lines set amount = 1",
     ] {
         assert!(
             matches!(console.matched(source).await, Estimate(_)),

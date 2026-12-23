@@ -39,6 +39,11 @@ create function to_int(status) returns int language plpgsql volatile as
 $$ begin return evil(); end $$;
 create cast (status as int) with function to_int(status);
 create function defaulted(int default evil()) returns int language sql immutable as 'select 1';
+create type price as (amount checked);
+create type checked_range as range (subtype = checked);
+create table priced (amount checked);
+create view locking as select id from orders for update;
+create view locking_within as select (select id from orders limit 1 for share) as id;
 create aggregate tally(int) (sfunc = evil, stype = int);
 
 create table guarded (id int);

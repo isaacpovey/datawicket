@@ -13,6 +13,7 @@ use datawicket_core::{
     operation::Operation,
 };
 use pg_query::protobuf::RangeVar;
+use read::{Sample, read};
 use shape::Shape;
 use tokio::time::{Instant, timeout_at};
 use tokio_postgres::Client;
@@ -106,6 +107,15 @@ impl Previewer<'_> {
     /// tables. A preview of some other table would be worse than none.
     async fn means_the_same_here(&self, operation: &Operation) -> Result<bool, PostgresError> {
         Ok(classify::label_one(&operation.source, self.client).await? == *operation)
+    }
+
+    /// `None` when reading them would run something volatile. A cast to the type of a column
+    /// does that when the type has such a check.
+    async fn sample(&self, query: &str) -> Result<Option<Sample>, PostgresError> {
+        if !classify::only_reads(query, self.client).await? {
+            return Ok(None);
+        }
+        read(self.client, query).await.map(Some)
     }
 
     /// `None` when changing it may do something else than it says.

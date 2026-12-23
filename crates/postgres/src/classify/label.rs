@@ -6,7 +6,7 @@ use datawicket_core::{
 };
 
 use super::{
-    contents::{Contents, Execution, Kind, Name, plain},
+    contents::{Contents, Execution, Kind, LOCKS_ROWS, Name, plain},
     facts::{Facts, Function, Origin, Reached, Relation, RelationKind, Settings, Thing},
 };
 
@@ -30,11 +30,13 @@ const HARMLESS: &[&str] = &[
     "uuidv7",
 ];
 
-/// Built in and not marked volatile, but they run the views and policies of a table that
-/// is named in an argument, where nothing here can see it.
+/// Built in and not marked volatile, but they run the views and policies of a table, or the
+/// checks of a type, that is named in an argument, where nothing here can see it.
 const READS_BY_NAME: &[&str] = &[
     "database_to_xml",
     "database_to_xml_and_xmlschema",
+    "pg_input_error_info",
+    "pg_input_is_valid",
     "schema_to_xml",
     "schema_to_xml_and_xmlschema",
     "table_to_xml",
@@ -116,6 +118,7 @@ impl Labelled {
             match &reached.thing {
                 Thing::Function(function) => add_function(&mut contents, (kind, function)),
                 Thing::Relation(relation) => add_relation(&mut contents, (kind, relation)),
+                Thing::RowLock => add_row_lock(&mut contents),
                 Thing::Type => {}
             }
         }
@@ -173,6 +176,14 @@ fn add_relation(contents: &mut Contents, (kind, relation): (Option<Kind>, &Relat
     }
 }
 
+fn add_row_lock(contents: &mut Contents) {
+    if contents.execution == Execution::Runs {
+        contents.add_risk(Risk::Change);
+        contents.traits.insert(Trait::HiddenEffects);
+        contents.add_effect(LOCKS_ROWS.to_owned());
+    }
+}
+
 fn calls_unknown_function(names: &[Name], reached: &[Reached]) -> bool {
     let found: HashSet<_> = reached.iter().filter_map(|reached| reached.place).collect();
     names
@@ -214,7 +225,7 @@ fn objects(names: &[Name], facts: &Facts) -> Vec<ObjectRef> {
 fn named_relation(reached: &Reached) -> Option<(usize, &Relation)> {
     match &reached.thing {
         Thing::Relation(relation) if relation.is_named => Some((reached.place?, relation)),
-        Thing::Relation(_) | Thing::Function(_) | Thing::Type => None,
+        Thing::Relation(_) | Thing::Function(_) | Thing::RowLock | Thing::Type => None,
     }
 }
 

@@ -84,10 +84,11 @@ reached (place, kind, oid) as (
     cross join lateral (
         select
             case
+                when stored.match[3] is not null then 'row_lock'
                 when stored.match[1] operator(pg_catalog.=) 'relid' then 'relation'
                 else 'function'
             end as kind,
-            stored.match[2]::pg_catalog.oid as oid
+            coalesce(stored.match[2]::pg_catalog.oid, reached.oid) as oid
         from (
             select pg_rewrite.ev_action::pg_catalog.text
             from pg_catalog.pg_rewrite
@@ -116,7 +117,7 @@ reached (place, kind, oid) as (
                 and pg_constraint.contypid operator(pg_catalog.=) reached.oid
         ) as expression (tree)
         cross join lateral pg_catalog.regexp_matches(
-            expression.tree, ':(relid|funcid|opfuncid|aggfnoid|winfnoid) ([0-9]+)', 'g'
+            expression.tree, ':(relid|funcid|opfuncid|aggfnoid|winfnoid) ([0-9]+)|:(hasForUpdate) true', 'g'
         ) as stored (match)
         union all
         select 'relation', pg_inherits.inhrelid
@@ -136,9 +137,27 @@ reached (place, kind, oid) as (
         union all
         select 'type', part
         from pg_catalog.pg_type
-        cross join lateral (values (typbasetype), (typelem)) as parts (part)
+        cross join lateral (
+            values (typbasetype), (typelem)
+            union all
+            select atttypid from pg_catalog.pg_attribute
+            where attrelid operator(pg_catalog.=) typrelid and attnum operator(pg_catalog.>) 0
+            union all
+            select rngsubtype from pg_catalog.pg_range
+            where pg_type.oid operator(pg_catalog.=) any (array[rngtypid, rngmultitypid])
+        ) as parts (part)
         where reached.kind operator(pg_catalog.=) 'type'
             and pg_type.oid operator(pg_catalog.=) reached.oid
+        union all
+        -- These turn text into rows of the type of their argument, which can be a table's.
+        select 'type', pg_class.reltype
+        from pg_catalog.pg_class
+        where reached.kind operator(pg_catalog.=) 'relation'
+            and pg_class.oid operator(pg_catalog.=) reached.oid
+            and exists (
+                select from asked
+                where asked.name operator(pg_catalog.~) '^jsonb?_populate_record'
+            )
         union all
         select 'function', pg_cast.castfunc
         from pg_catalog.pg_cast
@@ -165,6 +184,7 @@ select
     pg_class.relname::pg_catalog.text as relation,
     pg_class.relkind::pg_catalog.text as relation_kind,
     named_relation.oid is not null as is_named,
+    reached.kind operator(pg_catalog.=) 'row_lock' as locks_rows,
     exists (
         select from pg_catalog.pg_trigger
         where pg_trigger.tgrelid operator(pg_catalog.=) pg_class.oid

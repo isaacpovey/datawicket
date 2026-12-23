@@ -5,11 +5,9 @@ use super::{
     Previewer,
     new_value::{Change, NewValue, shown},
     queries::Source,
-    read::read,
     shape::{Assignment, Cell, ChangedRows},
 };
 use crate::{
-    classify,
     error::PostgresError,
     table::{Table, TableColumn},
     tree,
@@ -31,26 +29,26 @@ impl Previewer<'_> {
         let Some(table) = self.table(&changed.target).await? else {
             return Ok(None);
         };
-        let count = source.count()?;
-        if !classify::only_reads(&count, self.client).await? {
-            return Ok(None);
-        }
         let sample = match changed.assignments.as_slice() {
             [] => self.deleted(source, &table).await?,
             assignments => match shown_columns(assignments, &table) {
                 Some(columns) => self.updated(source, &columns).await?,
-                None => return Ok(None),
+                None => None,
             },
+        };
+        let Some(sample) = sample else {
+            return Ok(None);
         };
         self.limit_time().await?;
         Ok(Some(Preview {
-            matched: self.count(&count).await?,
+            matched: self.count(source).await?,
             ..sample
         }))
     }
 
-    async fn count(&self, sql: &str) -> Result<Matched, PostgresError> {
-        match self.client.query_typed_one(sql, &[]).await {
+    /// Runs nothing that the sample did not.
+    async fn count(&self, source: Source<'_>) -> Result<Matched, PostgresError> {
+        match self.client.query_typed_one(&source.count()?, &[]).await {
             Ok(row) => {
                 let count: i64 = row.try_get(0)?;
                 Ok(u64::try_from(count).map_or(Matched::Unknown, Matched::Exact))
@@ -61,12 +59,19 @@ impl Previewer<'_> {
         }
     }
 
-    async fn deleted(&self, source: Source<'_>, table: &Table) -> Result<Preview, PostgresError> {
+    async fn deleted(
+        &self,
+        source: Source<'_>,
+        table: &Table,
+    ) -> Result<Option<Preview>, PostgresError> {
         let columns = table.columns.iter();
         let values = columns.map(|column| tree::column(source.alias(), &column.name));
-        let sample = read(self.client, &source.first_rows(values.collect())?).await?;
+        let query = source.first_rows(values.collect())?;
+        let Some(sample) = self.sample(&query).await? else {
+            return Ok(None);
+        };
         let rows = sample.rows.into_iter();
-        Ok(Preview {
+        Ok(Some(Preview {
             matched: Matched::Unknown,
             columns: sample.columns,
             sample: rows
@@ -75,7 +80,7 @@ impl Previewer<'_> {
                     after: None,
                 })
                 .collect(),
-        })
+        }))
     }
 
     /// Reads the old and the new values of a row together, so both are from the same moment.
@@ -83,21 +88,18 @@ impl Previewer<'_> {
         &self,
         source: Source<'_>,
         columns: &[ShownColumn<'_>],
-    ) -> Result<Preview, PostgresError> {
+    ) -> Result<Option<Preview>, PostgresError> {
         let mut new = vec![];
         for (column, cell) in columns {
             new.push(match cell {
                 Some(cell) => {
                     let source = Some(source);
-                    NewValue::of(
-                        Change {
-                            column,
-                            cell,
-                            source,
-                        },
-                        self.client,
-                    )
-                    .await?
+                    let change = Change {
+                        column,
+                        cell,
+                        source,
+                    };
+                    NewValue::of(change, self.client).await?
                 }
                 None => NewValue::unchanged(tree::column(source.alias(), &column.name)),
             });
@@ -107,7 +109,9 @@ impl Previewer<'_> {
             .map(|(column, _)| tree::column(source.alias(), &column.name));
         let new_values = new.iter().map(|value| value.query.clone());
         let query = source.first_rows(old_values.chain(new_values).collect())?;
-        let sample = read(self.client, &query).await?;
+        let Some(sample) = self.sample(&query).await? else {
+            return Ok(None);
+        };
         let rows = sample.rows.into_iter().map(|mut before| {
             let after = before.split_off(columns.len());
             PreviewRow {
@@ -115,11 +119,11 @@ impl Previewer<'_> {
                 after: Some(shown(after, &new)),
             }
         });
-        Ok(Preview {
+        Ok(Some(Preview {
             matched: Matched::Unknown,
             sample: rows.collect(),
             columns: sample.columns.into_iter().take(columns.len()).collect(),
-        })
+        }))
     }
 }
 

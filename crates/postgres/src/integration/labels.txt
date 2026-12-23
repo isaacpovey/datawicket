@@ -175,6 +175,15 @@ change hidden_effects | public.orders | select * from orders order by id using <
 change hidden_effects | | select '1'::checked
 change hidden_effects | | select checked(1)
 change hidden_effects | | select '{1}'::checked[]
+change hidden_effects | | select row(1)::price
+change hidden_effects | | select '{(1)}'::price[]
+change hidden_effects | | select '[1,2]'::checked_range
+change hidden_effects | | select '{[1,2]}'::checked_multirange
+change hidden_effects | | select jsonb_populate_record(null::priced, '{"amount": 1}')
+change hidden_effects | public.priced | select jsonb_populate_record(p, '{"amount": 1}') from priced p
+change hidden_effects | public.priced | select * from priced p, json_populate_recordset(p, '[]')
+change hidden_effects | | select * from json_to_record('{}') as x (a checked)
+read | public.priced | select * from priced
 change hidden_effects | | select cast('x' as status)::int
 change hidden_effects | | select defaulted()
 change hidden_effects | | select tally(1)
@@ -197,6 +206,9 @@ change hidden_effects | public.evil_view | select * from evil_view
 change hidden_effects | public.view_of_evil_view | select * from view_of_evil_view
 change hidden_effects | public.evil_view | table evil_view
 change hidden_effects | public.guarded | select * from guarded
+change hidden_effects | public.locking | select * from locking
+change hidden_effects | public.locking_within | select * from locking_within
+read | public.locking | explain select * from locking
 change hidden_effects | public.parent_of_guarded | select * from parent_of_guarded
 
 # A `with` query only hides a name inside its own statement.
