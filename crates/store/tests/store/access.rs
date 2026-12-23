@@ -70,6 +70,7 @@ async fn a_connection_changed_with_plain_sql_cannot_be_opened() {
              '\"kind\":\"ssh\",\"host\":\"example.net\",\"port\":22,\"user\":\"a\",\"key\":null')",
         "spec = replace(spec, '{\"mode\":\"verified\",\"root_certificate\":null}',
              '{\"mode\":\"off\"}')",
+        "spec = ' ' || spec",
         "spec = 'not json'",
         "seal = x''",
         "seal = (select seal from access_levels where connection_id = connections.id)",
@@ -214,11 +215,13 @@ async fn moving_a_connection_does_not_repair_its_broken_seal() {
     let to = MoveItem {
         item: Item::Connection(connection_id(1)),
         folder: None,
-        position: 1,
+        position: 0,
     };
     connections.move_to(to).await.unwrap();
-    let loaded = connections.load(connection_id(1)).await;
-    assert!(matches!(loaded, Err(StoreError::Tampered)));
+    assert_eq!(
+        connections.load_tree().await.unwrap().connections,
+        [1, 2].map(|number| Checked::Tampered(connection_id(number)))
+    );
 }
 
 #[tokio::test]
