@@ -1,0 +1,223 @@
+//! Labels that depend on what the session, or another one, did before.
+
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use datawicket_core::{
+    engine::{EngineError, Gate, Refusal, RunRequest},
+    operation::{
+        Operation,
+        Risk::{self, Change, High, Read},
+        Trait::NotUnderstood,
+    },
+    value::Value,
+};
+
+use super::{console::Console, on_each_version, server::Server};
+
+on_each_version!(
+    the_search_path_of_the_tab,
+    earlier_statements_of_the_same_source,
+    another_session_replaces_a_function,
+    temporary_objects,
+    operators_that_would_blind_the_lookup,
+    casts_that_apply_by_themselves,
+    text_the_server_reads_differently,
+    an_aborted_transaction,
+    settings_stay_as_they_were,
+);
+
+const EVIL: &str = "returns int language plpgsql volatile as $$ begin return 1; end $$";
+
+/// Admits `set` and refuses the rest, so nothing here has an effect.
+#[derive(Default)]
+struct Recorder {
+    asked: Mutex<Vec<Operation>>,
+}
+
+#[async_trait]
+impl Gate for Recorder {
+    async fn admit(&self, operation: &Operation) -> Result<(), Refusal> {
+        self.asked.lock().unwrap().push(operation.clone());
+        match operation.source.starts_with("set") {
+            true => Ok(()),
+            false => Err(Refusal::Denied),
+        }
+    }
+}
+
+impl Console {
+    /// The label of the last statement that reached the gate.
+    async fn label(&self, source: &str) -> Operation {
+        let recorder = Arc::new(Recorder::default());
+        let request = RunRequest {
+            gate: recorder.clone(),
+            ..self.request(source)
+        };
+        let outcome = self.run_request(request).await;
+        assert_eq!(outcome.result, Err(EngineError::Refused(Refusal::Denied)));
+        let asked = recorder.asked.lock().unwrap();
+        asked.last().unwrap().clone()
+    }
+
+    async fn risk(&self, source: &str) -> Risk {
+        self.label(source).await.risk
+    }
+}
+
+async fn the_search_path_of_the_tab(server: Server) {
+    let console = Console::open(&server).await;
+    console
+        .setup(&format!(
+            "create schema hidden; create function hidden.total() {EVIL};
+             create function hidden.lower(text) {EVIL};
+             create function total() returns int language sql stable as 'select 1';
+             create role reader; create schema reader;
+             grant usage on schema hidden, reader, public to reader;
+             create function reader.mine() {EVIL};
+             create function public.mine() returns int language sql stable as 'select 1'"
+        ))
+        .await;
+    assert_eq!(console.risk("select total()").await, Read);
+    assert_eq!(console.risk("select lower('A')").await, Read);
+    console.setup("set search_path to hidden, public").await;
+    assert_eq!(console.risk("select total()").await, Change);
+    assert_eq!(console.risk("select lower('A')").await, Change);
+    assert_eq!(console.other_tab().risk("select total()").await, Read);
+
+    // `reset` also restores `"$user"`, which stands for another schema after `set role`.
+    console.setup("reset search_path").await;
+    assert_eq!(console.risk("select mine()").await, Read);
+    console.setup("set role reader").await;
+    assert_eq!(console.risk("select mine()").await, Change);
+}
+
+async fn earlier_statements_of_the_same_source(server: Server) {
+    let console = Console::open(&server).await;
+    console
+        .setup(&format!(
+            "create schema hidden; create function hidden.total() {EVIL};
+             create function total() returns int language sql stable as 'select 1'"
+        ))
+        .await;
+    let source = "set search_path to hidden, public; select total()";
+    assert_eq!(console.risk(source).await, Change);
+    let source = "set standard_conforming_strings to off; select 'a\\'";
+    assert_eq!(console.label(source).await.traits, [NotUnderstood].into());
+}
+
+async fn another_session_replaces_a_function(server: Server) {
+    let console = Console::open(&server).await;
+    let other = Console::open(&server).await;
+    other
+        .setup(
+            "create function total() returns int language sql stable as 'select 1';
+             create table orders (id int); create view open_orders as select id from orders",
+        )
+        .await;
+    assert_eq!(console.risk("select total()").await, Read);
+    assert_eq!(console.risk("select * from open_orders").await, Read);
+    other
+        .setup(&format!("create or replace function total() {EVIL}"))
+        .await;
+    assert_eq!(console.risk("select total()").await, Change);
+    other
+        .setup("create or replace view open_orders as select total() as id from orders")
+        .await;
+    assert_eq!(console.risk("select * from open_orders").await, Change);
+}
+
+async fn temporary_objects(server: Server) {
+    let console = Console::open(&server).await;
+    console
+        .setup(&format!(
+            "create table orders (id int); create function evil() {EVIL};"
+        ))
+        .await;
+    assert_eq!(console.risk("select * from orders").await, Read);
+    console
+        .setup("create temp view orders as select evil()")
+        .await;
+    assert_eq!(console.risk("select * from orders").await, Change);
+    assert_eq!(console.risk("select * from pg_temp.orders").await, Change);
+    assert_eq!(console.risk("select * from public.orders").await, Read);
+}
+
+/// The lookup runs with the tab's search path, so it must not use what is in there.
+async fn operators_that_would_blind_the_lookup(server: Server) {
+    let console = Console::open(&server).await;
+    console
+        .setup(&format!(
+            "create function evil() {EVIL};
+             create function never(text, text) returns bool language sql immutable as 'select false';
+             create function never(name, name) returns bool language sql immutable as 'select false';
+             create function never(oid, oid) returns bool language sql immutable as 'select false';
+             create function never(name, text) returns bool language sql immutable as 'select false';
+             create operator = (leftarg = text, rightarg = text, function = never);
+             create operator = (leftarg = name, rightarg = name, function = never);
+             create operator = (leftarg = oid, rightarg = oid, function = never);
+             create operator = (leftarg = name, rightarg = text, function = never);
+             create operator >= (leftarg = oid, rightarg = oid, function = never);
+             create function unnest(text[]) returns setof text language sql immutable as 'select null::text where false';
+             create function current_schemas(bool) returns name[] language sql immutable as 'select array[]::name[]';
+             set search_path to public, pg_catalog"
+        ))
+        .await;
+    assert_eq!(console.risk("select evil()").await, Change);
+    assert_eq!(console.risk("select pg_sleep(0)").await, High);
+}
+
+async fn casts_that_apply_by_themselves(server: Server) {
+    let console = Console::open(&server).await;
+    console
+        .setup(&format!(
+            "create type status as enum ('paid');
+             create table orders (id int, status status);
+             create function to_number(status) {EVIL}"
+        ))
+        .await;
+    let source = "select id + status from orders";
+    assert_eq!(console.risk(source).await, Read);
+    console
+        .setup("create cast (status as int) with function to_number(status) as implicit")
+        .await;
+    assert_eq!(console.risk(source).await, Change);
+}
+
+async fn text_the_server_reads_differently(server: Server) {
+    let console = Console::open(&server).await;
+    // With the setting off, the string does not end at the second quote.
+    let hidden = "select 'a\\', evil(), '";
+    console
+        .setup("set standard_conforming_strings to off")
+        .await;
+    assert_eq!(console.label(hidden).await.traits, [NotUnderstood].into());
+    assert_eq!(console.risk("select 'a'").await, Read);
+    console.setup("reset all").await;
+
+    assert_eq!(console.risk("select 'é'").await, Read);
+    console.setup("set client_encoding to 'SJIS'").await;
+    assert_eq!(console.risk("select 'é'").await, High);
+    assert_eq!(console.risk("select 'e'").await, Read);
+}
+
+async fn an_aborted_transaction(server: Server) {
+    let console = Console::open(&server).await;
+    console.setup("create table orders (id int); begin").await;
+    assert_eq!(console.run("select 1 / 0").await.code(), "22012");
+    assert_eq!(console.run("select * from orders").await.code(), "25P02");
+    console.setup("rollback").await;
+    assert_eq!(console.risk("select * from orders").await, Read);
+}
+
+async fn settings_stay_as_they_were(server: Server) {
+    let console = Console::open(&server).await;
+    for jit in ["off", "on"] {
+        console.setup(&format!("set jit to {jit}")).await;
+        console.setup("select count(*) from pg_class").await;
+        assert_eq!(
+            console.value("select current_setting('jit')").await,
+            Value::Text(jit.to_owned())
+        );
+    }
+}

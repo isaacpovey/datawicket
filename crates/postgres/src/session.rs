@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -14,19 +15,23 @@ use datawicket_core::{
     },
     operation::Operation,
 };
+use futures_util::future::try_join_all;
 use tokio::{sync::mpsc, time::timeout};
 use tokio_postgres::Client;
 
 use crate::{
-    classify::Classifier,
+    classify::statements,
     connection::{CONNECT_TIMEOUT, Connection, Connector},
+    error::during_own_query,
     outbox::Channel,
     tab::{Tab, TabRun},
 };
 
+/// For looking up the names in a source.
+const LABEL_TIMEOUT: Duration = Duration::from_secs(10);
+
 pub(crate) struct PostgresSession {
     connector: Arc<Connector>,
-    classifier: Arc<dyn Classifier>,
     server: ServerInfo,
     /// `None` once the session is closed.
     connections: Mutex<Option<Connections>>,
@@ -39,14 +44,10 @@ struct Connections {
 }
 
 impl PostgresSession {
-    pub(crate) async fn open(
-        connector: Connector,
-        classifier: Arc<dyn Classifier>,
-    ) -> Result<Self, EngineError> {
+    pub(crate) async fn open(connector: Connector) -> Result<Self, EngineError> {
         let Connection { client, server, .. } = connector.open().await?;
         Ok(Self {
             connector: Arc::new(connector),
-            classifier,
             server,
             connections: Mutex::new(Some(Connections {
                 shared: Arc::new(client),
@@ -67,7 +68,7 @@ impl PostgresSession {
         let tabs = &mut connections.as_mut().ok_or(EngineError::Lost)?.tabs;
         let tab = tabs
             .entry(tab)
-            .or_insert_with(|| Tab::new(Arc::clone(&self.connector), Arc::clone(&self.classifier)));
+            .or_insert_with(|| Tab::new(Arc::clone(&self.connector)));
         Ok(tab.runs.clone())
     }
 
@@ -121,12 +122,15 @@ impl Session for PostgresSession {
     }
 
     async fn prepare(&self, source: &str) -> Result<Prepared, EngineError> {
-        let statements = self.classifier.classify(source).await?;
+        let shared = self.shared()?;
+        let statements = statements(source.to_owned()).await;
+        let labels = try_join_all(statements.into_iter().map(|each| each.label(&shared)));
+        let operations = timeout(LABEL_TIMEOUT, labels)
+            .await
+            .or(Err(EngineError::TimedOut(LABEL_TIMEOUT)))?
+            .map_err(|error| during_own_query(error, LABEL_TIMEOUT))?;
         Ok(Prepared {
-            operations: statements
-                .into_iter()
-                .map(|statement| statement.operation)
-                .collect(),
+            operations,
             complete: true,
         })
     }

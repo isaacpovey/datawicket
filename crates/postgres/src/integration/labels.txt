@@ -1,0 +1,311 @@
+# Risk and traits | objects, without the database | statement
+
+# Reads
+read | | select 1
+read | public.orders | select * from orders
+read | public.orders | SELECT * FROM public.Orders WHERE id = 1
+read | public.orders | table orders
+read | | values (1), (2)
+read | | show search_path
+read | public.customers public.orders | select o.id, c.name from orders o join customers c on c.id = o.customer_id
+read | public.customers public.orders | select * from orders natural join customers
+read | public.customers public.orders | select id from orders union all select id from customers
+read | public.customers public.orders | select * from orders where exists (select from customers)
+read | public.orders | select status, count(*), sum(total) from orders group by 1 having count(*) > 1
+read | public.orders | select rank() over (partition by status order by total) from orders
+read | | select now(), current_user, current_timestamp, version()
+read | | select random(), clock_timestamp(), gen_random_uuid()
+read | public.orders | select placed_at at time zone 'utc' from orders
+read | | select pg_size_pretty(pg_total_relation_size('orders'))
+read | public.orders | select details->>'note' from orders where details @> '{"paid": true}'
+read | public.orders | select 'paid'::mood, array['paid']::mood[], total::numeric(12, 2) from orders
+read | | select float8(3), date('2024-01-01')
+read | public.orders | select case status when 'paid' then 1 else 2 end from orders
+read | public.orders | select * from orders where total between 1 and 2 and status in ('paid')
+read | | select * from generate_series(1, 3) as n
+read | public.orders | select * from orders tablesample system (10)
+read | public.open_orders | select * from open_orders
+read | public.order_totals | select * from order_totals
+read | pg_catalog.pg_stat_activity | select * from pg_stat_activity
+read | pg_catalog.pg_locks | select * from pg_catalog.pg_locks
+read | information_schema.tables | select table_name from information_schema.tables
+read | public.orders_id_seq | select last_value from orders_id_seq
+read | public.orders | with paid as (select * from orders) select * from paid
+read | | with recursive n as (select 1 as i union all select i + 1 from n where i < 3) select * from n
+read | public.orders | select * from orders limit (select 1) offset 0
+read | public.missing_table | select * from missing_table
+read | public.orders | copy orders to stdout
+read | public.orders | copy (select * from orders) to stdout
+read | | select xmlelement(name a, 'b')
+
+# Text that only looks like a change.
+read | | select 'delete from orders'
+read | | select 1 -- ; delete from orders
+read | | /* drop table orders */ select 1
+read | | select /* outer /* inner */ still a comment */ 1
+read | public.delete | select * from "delete"
+read | public.delete | select "drop table" from "delete"
+read | | select $$ delete from orders $$
+read | | select $a$ $$; drop table orders; $$ $a$
+read | | select U&'\0064elete'
+read | | select 'é' as "naïve"
+
+# Planned, and not run.
+read | public.orders | explain select * from orders
+read | public.orders | explain delete from orders
+read | public.orders | explain (verbose, costs off) update orders set total = 0
+read | public.orders | explain insert into orders (id) values (nextval('orders_id_seq'))
+read | | explain select evil()
+
+# What its author says cannot be checked.
+read hidden_effects | | select claims_to_read(1)
+read hidden_effects | public.claimed | select * from claimed
+read hidden_effects | | explain select claims_to_read(1)
+
+# Changes
+change | public.orders | insert into orders (id) values (1)
+change | public.orders | insert into orders select * from orders
+change | public.orders | insert into orders (id) values (1) on conflict (id) do update set total = 0
+change | public.orders | update orders set total = 0 where id = 1
+change | public.orders | update orders set (total, status) = (select 0, 'x') where id = 1 returning *
+change | public.orders | delete from orders where id = 1
+change | public.customers public.orders | delete from orders o using customers c where c.id = o.customer_id
+change | public.orders | copy orders from stdin
+change | public.orders | select * from orders for update
+change | public.orders | select * from orders for share
+change | public.orders | select * from (select * from orders for no key update) o
+change | public.customers public.orders | select * from orders where id in (select id from customers for key share skip locked)
+change | public.orders | with gone as (delete from orders where id = 1 returning *) select * from gone
+change | public.orders | with a as (with b as (insert into orders (id) values (1) returning id) select * from b) select * from a
+change | public.orders | explain analyze insert into orders (id) values (1)
+change | public.orders | copy (delete from orders where id = 1 returning *) to stdout
+change | public.delete | delete from "delete" where "drop table" = 1
+
+# The server ignores a `with` query of the same name here.
+change | public.orders | with orders as (select 1 as id) delete from orders where id = 1
+change hidden_effects | public.watched | update watched set id = 2 where id = 1
+change hidden_effects | public.ruled | insert into ruled values (1)
+change hidden_effects | public.parent | delete from parent where id = 1
+change | public.customers public.orders | merge into orders o using customers c on c.id = o.customer_id when matched then update set total = 0 when not matched then insert (id) values (c.id)
+change | public.customers public.orders | merge into orders o using customers c on c.id = o.id when not matched by source and o.id = 1 then delete
+
+# Every place an expression can be.
+change hidden_effects | | select evil()
+change hidden_effects | | select public.evil()
+change hidden_effects | | select shop.public.evil()
+change hidden_effects | | select "evil"()
+change hidden_effects | | select EVIL ( )
+change hidden_effects | | select U&"\0065vil"()
+change hidden_effects | | select ev/**/il from evil()
+change hidden_effects | public.orders | select * from orders where evil() = 1
+change hidden_effects | public.orders | select * from orders order by evil()
+change hidden_effects | public.orders | select distinct on (evil()) * from orders
+change hidden_effects | public.orders | select count(*) from orders group by evil()
+change hidden_effects | public.orders | select count(*) from orders group by grouping sets ((evil()), ())
+change hidden_effects | public.orders | select count(*) from orders having evil() = 1
+change hidden_effects | public.orders | select count(*) filter (where evil() = 1) from orders
+change hidden_effects | public.orders | select string_agg(status, ',' order by evil()) from orders
+change hidden_effects | public.orders | select percentile_disc(0.5) within group (order by evil()) from orders
+change hidden_effects | public.orders | select sum(total) over (partition by evil()) from orders
+change hidden_effects | public.orders | select sum(total) over w from orders window w as (order by evil())
+change hidden_effects | public.orders | select sum(total) over (rows evil() preceding) from orders
+change hidden_effects | public.orders | select * from orders limit evil()
+change hidden_effects | public.orders | select * from orders offset (select evil())
+change hidden_effects | public.orders | select * from orders fetch first (evil()) rows only
+change hidden_effects | public.customers public.orders | select * from orders join customers on evil() = 1
+change hidden_effects | public.orders | select * from orders, lateral (select evil()) e
+change hidden_effects | | select * from rows from (evil(), generate_series(1, 2))
+change hidden_effects | public.orders | select * from orders tablesample bernoulli (evil()) repeatable (1)
+change hidden_effects | public.orders | select * from orders tablesample bernoulli (1) repeatable (evil())
+change hidden_effects | | values (1), (evil())
+change hidden_effects | | select 1 union select evil()
+change hidden_effects | | with e as (select evil()) select 1
+change hidden_effects | | select case when true then evil() end
+change hidden_effects | | select case evil() when 1 then 1 end
+change hidden_effects | | select case when false then 1 else evil() end
+change hidden_effects | | select coalesce(null, evil())
+change hidden_effects | | select greatest(1, evil())
+change hidden_effects | | select nullif(evil(), 1)
+change hidden_effects | | select array[1, evil()]
+change hidden_effects | | select (array[1, 2])[evil()]
+change hidden_effects | | select (array[1, 2])[1:evil()]
+change hidden_effects | | select array(select evil())
+change hidden_effects | | select row(1, evil())
+change hidden_effects | | select (evil(), 1) = (1, 1)
+change hidden_effects | | select 1 = any (array[evil()])
+change hidden_effects | | select evil() in (select 1)
+change hidden_effects | | select evil() between 1 and 2
+change hidden_effects | | select 1 where not (evil() is null)
+change hidden_effects | | select (evil() = 1) is not true
+change hidden_effects | | select evil()::text collate "C"
+change hidden_effects | | select abs(x => evil())
+change hidden_effects | | select concat(variadic array[evil()])
+change hidden_effects | | select xmlelement(name a, xmlattributes(evil() as b))
+change hidden_effects | | select xmlserialize(content xmlelement(name a, evil()) as text)
+change hidden_effects | | select * from xmltable('/a' passing (xml '<a/>') columns b int default evil())
+change hidden_effects | | copy (select evil()) to stdout
+change hidden_effects | | explain analyze select evil()
+change hidden_effects | | explain (costs off, analyze) select evil()
+change hidden_effects | | explain (analyze false) select evil()
+change hidden_effects | public.customers public.orders | merge into orders o using customers c on c.id = o.id when matched and evil() = 1 then do nothing
+change hidden_effects | public.customers public.orders | merge into orders o using customers c on c.id = o.id when matched then update set total = evil()
+change hidden_effects | public.customers public.orders | merge into orders o using customers c on c.id = o.id when not matched then insert (id) values (evil())
+change hidden_effects | public.orders | insert into orders (id) values (1) on conflict (id) do update set total = 0 where evil() = 1
+change hidden_effects | public.orders | insert into orders (id) values (1) on conflict (id) where evil() = 1 do nothing
+change hidden_effects | public.orders | insert into orders (id) values (1) on conflict ((evil())) do nothing
+change hidden_effects | public.orders | insert into orders (id) values (1) returning evil()
+change hidden_effects | public.orders | update orders set total = 0 from (select evil()) e where id = 1
+change hidden_effects | public.orders | delete from orders where id = 1 returning evil()
+change hidden_effects | public.orders | copy orders from stdin where evil() = 1
+change hidden_effects | | select json_object('a' value evil())
+change hidden_effects | | select json_array(select evil())
+change hidden_effects | | select json_value('{}', '$.a' passing evil() as x default evil() on empty)
+change hidden_effects | | select json_objectagg('a' value 1) filter (where evil() = 1)
+change hidden_effects | | select * from json_table('[1]', '$[*]' passing evil() as x columns (a int path '$'))
+change hidden_effects | | with recursive t as (select 1 as a union all select a + evil() from t) search depth first by a set b select * from t
+
+# Calls that do not look like one.
+change hidden_effects | public.orders | select o.purge from orders o
+change hidden_effects | public.orders | select (o).purge from orders o
+change hidden_effects | public.orders | select (select o from orders o limit 1).purge
+change hidden_effects | | select 1 <=> 2
+change hidden_effects | | select 1 operator(public.<=>) 2
+change hidden_effects | | select 1 <=> any (array[2])
+change hidden_effects | public.orders | select * from orders order by id using <=>
+change hidden_effects | | select '1'::checked
+change hidden_effects | | select checked(1)
+change hidden_effects | | select '{1}'::checked[]
+change hidden_effects | | select cast('x' as status)::int
+change hidden_effects | | select defaulted()
+change hidden_effects | | select tally(1)
+change hidden_effects | public.customers | select tally(id) over () from customers
+
+# Syntax in Postgres 18 and a function call in 14
+change hidden_effects | | select json(1)
+change hidden_effects | | select json_scalar(1)
+change hidden_effects | | select json_serialize(1)
+change hidden_effects | | select json_object(1)
+change hidden_effects | | select json_array(1)
+change hidden_effects | | select json_arrayagg(1)
+change hidden_effects | | select json_exists(1, 'x')
+change hidden_effects | | select json_query(1, 'x')
+change hidden_effects | | select json_value(1, 'x')
+change hidden_effects | | select merge_action()
+
+# Behind something else.
+change hidden_effects | public.evil_view | select * from evil_view
+change hidden_effects | public.view_of_evil_view | select * from view_of_evil_view
+change hidden_effects | public.evil_view | table evil_view
+change hidden_effects | public.guarded | select * from guarded
+change hidden_effects | public.parent_of_guarded | select * from parent_of_guarded
+
+# A `with` query only hides a name inside its own statement.
+change hidden_effects | public.evil_view | select (with evil_view as (select 1) select 1), (select count(*) from evil_view)
+change hidden_effects | public.evil_view | with evil_view as (select * from evil_view) select * from evil_view
+change hidden_effects | public.evil_view | with x as (select 1) select * from public.evil_view
+
+# High
+high no_filter | public.orders | update orders set total = 0
+high no_filter | public.orders | delete from orders
+high no_filter | public.orders | delete from orders where true
+high no_filter | public.orders | delete from orders where 1 = 1
+high no_filter | public.orders | delete from orders returning *
+high no_filter | public.orders | explain analyze delete from orders
+high no_filter | public.orders | explain (analyze, buffers) delete from orders
+high no_filter | public.orders | with gone as (delete from orders returning *) select * from gone
+high no_filter | public.orders | with a as (with b as (update orders set total = 0 returning id) select * from b) select * from a
+high no_filter | public.customers public.orders | merge into orders o using customers c on true when matched then delete
+high no_filter | public.customers public.orders | merge into orders o using customers c on c.id = o.id when not matched by source then delete
+
+# Definitions
+high changes_schema | public.notes | create table notes (id int)
+high changes_schema | public.notes | create temp table notes (id int)
+high changes_schema | public.notes public.orders | create table notes as select * from orders
+high changes_schema | public.notes public.orders | select * into notes from orders
+high changes_schema | public.notes | with o as (select 1) select * into notes from o
+high changes_schema | public.orders | alter table orders add note text
+high changes_schema | public.orders | alter table orders rename to gone
+high changes_schema | public.customers public.orders | drop table orders, customers
+high changes_schema | public.orders | drop index orders_status_idx
+high changes_schema | public | drop schema public cascade
+high changes_schema | | drop function evil
+high changes_schema | public.customers public.orders | truncate orders, customers
+high changes_schema | public.orders | create index on orders (status)
+high changes_schema | public.orders public.v | create view v as select * from orders
+high changes_schema | | create function f() returns int language sql as 'select 1'
+high changes_schema | public.orders | create trigger t before insert on orders execute function on_change()
+high changes_schema | | create extension citext
+high changes_schema | public.orders | grant select on orders to public
+high changes_schema | public.orders | revoke all on orders from public
+high changes_schema | | comment on table orders is 'x'
+high changes_schema | | create role reader
+high changes_schema | | create database other
+high changes_schema drops_database | activity | drop database activity
+high changes_schema drops_database | activity | DROP DATABASE IF EXISTS activity WITH (FORCE)
+
+# The session
+high | | begin
+high | | begin read only
+high | | commit
+high | | rollback
+high | | savepoint a
+high | | set transaction read write
+high | | set session characteristics as transaction read write
+high | | set search_path to other
+high | | set local role reader
+high | | reset all
+high | | discard all
+high | | listen orders
+high | | notify orders, 'x'
+high | public.orders | lock table orders
+high | public.orders | vacuum orders
+high | public.orders | analyze orders
+high | public.orders | reindex table orders
+high | public.order_totals | refresh materialized view order_totals
+high | | alter system set work_mem = '1GB'
+high | public.orders | declare c cursor for select * from orders
+high | public.orders | prepare p as delete from orders where id = 1
+
+# What cannot be seen into
+high hidden_effects | | do $$ begin delete from orders; end $$
+high hidden_effects | | call archive()
+high hidden_effects | | execute p
+high hidden_effects | | execute p(evil())
+high hidden_effects | | explain execute p(evil())
+high hidden_effects | | fetch all from c
+high hidden_effects | | load 'evil'
+high hidden_effects | public.orders | copy orders to program 'curl example.com'
+high hidden_effects | public.orders | copy orders from program 'curl example.com'
+high | public.orders | copy orders to '/tmp/orders'
+high | public.orders | copy orders from '/etc/passwd'
+
+# What a read-only transaction does not stop
+high hidden_effects | | select pg_terminate_backend(1)
+high hidden_effects | | select pg_cancel_backend(1)
+high hidden_effects | | select lo_unlink(1)
+high hidden_effects | | select lo_export(1, '/tmp/x')
+high hidden_effects | | select pg_read_file('/etc/passwd')
+high hidden_effects | | select * from pg_ls_dir('/')
+high hidden_effects | | select nextval('orders_id_seq')
+high hidden_effects | | select setval('orders_id_seq', 1)
+high hidden_effects | | select set_config('transaction_read_only', 'off', false)
+high hidden_effects | | select pg_advisory_lock(1)
+high hidden_effects | | select pg_notify('orders', 'x')
+high hidden_effects | | select pg_reload_conf()
+high hidden_effects | | select pg_sleep(1)
+high hidden_effects | | select query_to_xml('delete from orders', true, true, '')
+high hidden_effects | | select table_to_xml('evil_view', true, true, '')
+high hidden_effects | | select database_to_xml(true, true, '')
+high hidden_effects | | select dblink_exec('dbname=shop', 'drop table orders')
+high hidden_effects | | select * from dblink('dbname=shop', 'select 1') as t (id int)
+high hidden_effects | public.killer | select * from killer
+high hidden_effects | public.orders | insert into orders (id) values (nextval('orders_id_seq'))
+
+# What cannot be read
+high not_understood | | select from where
+high not_understood | | this is not sql
+high not_understood | | select 'unterminated
+high not_understood | | select 1; select from where
+high not_understood | | select no_such_function(1)
+high not_understood | | select no_such_schema.evil()
+high not_understood | | \d orders

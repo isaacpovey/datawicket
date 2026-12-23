@@ -5,7 +5,6 @@ use tokio::{sync::mpsc, task::JoinHandle};
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::{
-    classify::Classifier,
     connection::{Connection, Connector},
     outbox::{FinishedPlace, Outbox},
     reader::Reader,
@@ -26,12 +25,11 @@ pub(crate) struct TabRun {
 }
 
 impl Tab {
-    pub(crate) fn new(connector: Arc<Connector>, classifier: Arc<dyn Classifier>) -> Self {
+    pub(crate) fn new(connector: Arc<Connector>) -> Self {
         let (runs, queue) = mpsc::channel(1);
         let closed = CancellationToken::new();
         let worker = Worker {
             connector,
-            classifier,
             closed: closed.clone(),
         };
         Self {
@@ -52,7 +50,6 @@ impl Tab {
 
 struct Worker {
     connector: Arc<Connector>,
-    classifier: Arc<dyn Classifier>,
     closed: CancellationToken,
 }
 
@@ -85,9 +82,7 @@ impl Worker {
         let (connection, outcome) = match connected {
             Ok(mut connection) => {
                 let request = run.request;
-                let outcome = Run { request, reader }
-                    .on(&mut connection, self.classifier.as_ref())
-                    .await;
+                let outcome = Run { request, reader }.on(&mut connection).await;
                 (Some(connection), outcome)
             }
             Err(error) => (None, Err(error)),

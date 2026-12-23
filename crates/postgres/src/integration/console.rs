@@ -24,37 +24,7 @@ use secrecy::SecretString;
 use tokio_util::sync::CancellationToken;
 
 use super::server::{PASSWORD, Server, USER};
-use crate::{
-    PostgresEngine,
-    classify::{AssumeHighRisk, Classified, Classifier},
-};
-
-/// Splits at every `;` outside `$$`, which is enough for these tests until #11.
-struct SplitAtSemicolons;
-
-#[async_trait]
-impl Classifier for SplitAtSemicolons {
-    async fn classify(&self, source: &str) -> Result<Vec<Classified>, EngineError> {
-        let ends = source
-            .match_indices(';')
-            .map(|(at, _)| at + 1)
-            .filter(|end| source[..*end].matches("$$").count().is_multiple_of(2))
-            .chain([source.len()]);
-        let mut statements = vec![];
-        let mut start = 0;
-        for end in ends {
-            let classified = AssumeHighRisk.classify(&source[start..end]).await?;
-            statements.extend(
-                classified
-                    .into_iter()
-                    .filter(|statement| !statement.operation.source.trim().is_empty())
-                    .map(|statement| Classified { start, ..statement }),
-            );
-            start = end;
-        }
-        Ok(statements)
-    }
-}
+use crate::PostgresEngine;
 
 pub struct FixedPassword {
     password: &'static str,
@@ -133,7 +103,7 @@ impl Console {
     }
 
     pub async fn connect(request: ConnectRequest) -> Result<Self, EngineError> {
-        let engine = PostgresEngine::with_classifier(Arc::new(SplitAtSemicolons));
+        let engine = PostgresEngine::default();
         Ok(Self {
             session: engine.connect(request).await?,
             tab: TabId::generate(),

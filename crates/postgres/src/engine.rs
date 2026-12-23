@@ -10,7 +10,6 @@ use datawicket_core::{
 };
 
 use crate::{
-    classify::{AssumeHighRisk, Classifier},
     connection::{Connector, endpoint},
     session::PostgresSession,
     url,
@@ -18,17 +17,10 @@ use crate::{
 
 pub struct PostgresEngine {
     descriptor: EngineDescriptor,
-    classifier: Arc<dyn Classifier>,
 }
 
 impl Default for PostgresEngine {
     fn default() -> Self {
-        Self::with_classifier(Arc::new(AssumeHighRisk))
-    }
-}
-
-impl PostgresEngine {
-    pub(crate) fn with_classifier(classifier: Arc<dyn Classifier>) -> Self {
         Self {
             descriptor: EngineDescriptor {
                 id: EngineId("postgres".to_owned()),
@@ -40,7 +32,6 @@ impl PostgresEngine {
                 sign_ins: &[SignInKind::None, SignInKind::Password, SignInKind::AwsIam],
                 routes: &[RouteKind::Direct, RouteKind::Ssh, RouteKind::AwsSsm],
             },
-            classifier,
         }
     }
 }
@@ -75,7 +66,7 @@ impl Engine for PostgresEngine {
         self.validate(&request.connection)
             .map_err(|error| EngineError::Unsupported(error.to_string()))?;
         let connector = Connector::new(request).await?;
-        let session = PostgresSession::open(connector, Arc::clone(&self.classifier)).await?;
+        let session = PostgresSession::open(connector).await?;
         Ok(Arc::new(session))
     }
 }

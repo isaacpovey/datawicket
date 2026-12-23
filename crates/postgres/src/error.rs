@@ -21,6 +21,15 @@ pub(crate) enum PostgresError {
     MissingPortal,
 }
 
+/// For a query the user did not write.
+pub(crate) fn during_own_query(error: tokio_postgres::Error, time_limit: Duration) -> EngineError {
+    PostgresError::Server(error).during(&Attempt {
+        source: "",
+        start: 0,
+        time_limit,
+    })
+}
+
 /// Where and when a statement ran, to make sense of what the server says about it.
 pub(crate) struct Attempt<'a> {
     pub source: &'a str,
