@@ -23,7 +23,8 @@ use tokio_postgres::Client;
 use crate::{
     classify::statements,
     connection::{CONNECT_TIMEOUT, Connection, Connector},
-    error::{PostgresError, during_own_query},
+    edits,
+    error::during_own_query,
     outbox::Channel,
     preview,
     tab::{Tab, TabRun},
@@ -72,7 +73,7 @@ impl PostgresSession {
     /// success, so whatever a failure left behind ends with it.
     async fn with_spare<T>(
         &self,
-        work: impl AsyncFnOnce(&mut Client) -> Result<T, PostgresError>,
+        work: impl AsyncFnOnce(&mut Client) -> Result<T, EngineError>,
     ) -> Result<T, EngineError> {
         let spare = self
             .connections()
@@ -87,9 +88,8 @@ impl PostgresSession {
         };
         let outcome = {
             let done = pin!(work(&mut spare.client));
-            spare.link.discard_notices_during(done).await
+            spare.link.discard_notices_during(done).await?
         };
-        let outcome = outcome.map_err(|error| during_own_query(&error, preview::TIME_LIMIT))?;
         if let Some(connections) = self.connections().as_mut() {
             connections.spare = Some(spare);
         }
@@ -185,19 +185,20 @@ impl Session for PostgresSession {
     }
 
     async fn preview(&self, operation: &Operation) -> Result<Preview, EngineError> {
-        let work = async |client: &mut Client| preview::preview(client, operation).await;
-        match self.with_spare(work).await {
+        let preview = async |client: &mut Client| preview::preview(client, operation).await;
+        match self.with_spare(preview).await {
             Err(EngineError::TimedOut(_)) => Ok(preview::unknown()),
             outcome => outcome,
         }
     }
 
-    fn plan_edits(&self, _edits: &[RowEdit]) -> Result<Vec<PlannedEdit>, EngineError> {
-        unsupported("editing rows")
+    fn plan_edits(&self, edits: &[RowEdit]) -> Result<Vec<PlannedEdit>, EngineError> {
+        edits::plan(edits)
     }
 
-    async fn apply_edits(&self, _request: EditRequest) -> Result<(), EngineError> {
-        unsupported("editing rows")
+    async fn apply_edits(&self, request: EditRequest) -> Result<(), EngineError> {
+        self.with_spare(async |client: &mut Client| edits::apply(client, &request).await)
+            .await
     }
 
     async fn close_tab(&self, tab: TabId) {

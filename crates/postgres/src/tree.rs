@@ -78,6 +78,11 @@ pub(crate) fn column(relation: &str, column: &str) -> Node {
     column_ref(vec![name(relation), name(column)])
 }
 
+/// `column`, in a statement with a single table.
+pub(crate) fn own_column(column: &str) -> Node {
+    column_ref(vec![name(column)])
+}
+
 fn column_ref(fields: Vec<Node>) -> Node {
     node(NodeEnum::ColumnRef(ColumnRef {
         fields,
@@ -87,6 +92,12 @@ fn column_ref(fields: Vec<Node>) -> Node {
 
 pub(crate) fn null() -> Node {
     constant(None)
+}
+
+pub(crate) fn text(text: &str) -> Node {
+    constant(Some(Val::Sval(PgString {
+        sval: text.to_owned(),
+    })))
 }
 
 pub(crate) fn integer(number: i32) -> Node {

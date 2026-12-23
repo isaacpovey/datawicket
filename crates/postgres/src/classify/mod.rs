@@ -7,6 +7,7 @@ mod walk;
 use datawicket_core::operation::{Operation, Risk};
 use tokio_postgres::Client;
 
+use crate::error::PostgresError;
 use contents::{Contents, Execution};
 use facts::Facts;
 pub(crate) use parse::{Parsed, parse_one, read};
@@ -38,15 +39,25 @@ impl Parsed {
     }
 }
 
+/// Labels a source that holds a single statement.
+pub(crate) async fn label_one(sql: &str, client: &Client) -> Result<Operation, PostgresError> {
+    let statement = only_one(sql).await?;
+    Ok(statement.label(client).await?)
+}
+
 /// Whether a query that was put together here can run without asking anyone. Being built in
 /// and harmless is not enough: a volatile function would give another answer the next time.
-pub(crate) async fn only_reads(sql: &str, client: &Client) -> Result<bool, tokio_postgres::Error> {
-    let statements = statements(sql.to_owned()).await;
-    let Ok([statement]) = <[_; 1]>::try_from(statements) else {
-        return Ok(false);
-    };
-    let facts = Facts::look_up(client, &statement.contents.names).await?;
-    let calls_volatile = statement.contents.execution == Execution::Runs && facts.calls_volatile();
-    let operation = label::label(sql, statement.contents, Some(&facts));
+pub(crate) async fn only_reads(sql: &str, client: &Client) -> Result<bool, PostgresError> {
+    let Parsed { contents, .. } = only_one(sql).await?;
+    let facts = Facts::look_up(client, &contents.names).await?;
+    let calls_volatile = contents.execution == Execution::Runs && facts.calls_volatile();
+    let operation = label::label(sql, contents, Some(&facts));
     Ok(operation.risk == Risk::Read && !calls_volatile)
+}
+
+async fn only_one(sql: &str) -> Result<Parsed, PostgresError> {
+    match <[_; 1]>::try_from(statements(sql.to_owned()).await) {
+        Ok([statement]) => Ok(statement),
+        Err(_) => Err(PostgresError::NotRebuilt),
+    }
 }

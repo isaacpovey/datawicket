@@ -9,21 +9,21 @@ mod shape;
 use std::time::Duration;
 
 use datawicket_core::{
-    engine::{Matched, Preview},
+    engine::{EngineError, Matched, Preview},
     operation::Operation,
 };
 use pg_query::protobuf::RangeVar;
 use shape::Shape;
 use tokio::time::{Instant, timeout_at};
-use tokio_postgres::{Client, error::SqlState};
+use tokio_postgres::Client;
 
 use crate::{
-    classify::{parse_one, statements},
-    error::PostgresError,
+    classify::{self, parse_one},
+    error::{PostgresError, during_own_query},
     table::{Table, TableName},
 };
 
-pub(crate) const TIME_LIMIT: Duration = Duration::from_secs(3);
+const TIME_LIMIT: Duration = Duration::from_secs(3);
 /// The server enforces the limit. This is for one that stops answering.
 const GRACE: Duration = Duration::from_secs(1);
 const SAMPLE_ROWS: u8 = 20;
@@ -34,7 +34,7 @@ const SAMPLE_ROWS: u8 = 20;
 pub(crate) async fn preview(
     client: &mut Client,
     operation: &Operation,
-) -> Result<Preview, PostgresError> {
+) -> Result<Preview, EngineError> {
     let deadline = Instant::now() + TIME_LIMIT;
     let work = async {
         let transaction = client.build_transaction().read_only(true).start().await?;
@@ -42,19 +42,17 @@ pub(crate) async fn preview(
             client: transaction.client(),
             deadline,
         };
-        let preview = previewer.preview(operation).await?;
+        let preview = match previewer.preview(operation).await {
+            Err(PostgresError::NotRebuilt) => unknown(),
+            outcome => outcome?,
+        };
         transaction.rollback().await?;
         Ok(preview)
     };
-    match timeout_at(deadline + GRACE, work).await {
-        Ok(Err(PostgresError::Server(error)))
-            if error.code() == Some(&SqlState::QUERY_CANCELED) =>
-        {
-            Err(PostgresError::TimedOut)
-        }
-        Ok(outcome) => outcome,
-        Err(_) => Err(PostgresError::TimedOut),
-    }
+    let preview = timeout_at(deadline + GRACE, work).await;
+    preview
+        .unwrap_or(Err(PostgresError::TimedOut))
+        .map_err(|error| during_own_query(&error, TIME_LIMIT))
 }
 
 pub(crate) fn unknown() -> Preview {
@@ -107,11 +105,7 @@ impl Previewer<'_> {
     /// The operation may come from a tab that has another search path, role or temporary
     /// tables. A preview of some other table would be worse than none.
     async fn means_the_same_here(&self, operation: &Operation) -> Result<bool, PostgresError> {
-        let statements = statements(operation.source.clone()).await;
-        let Ok([statement]) = <[_; 1]>::try_from(statements) else {
-            return Ok(false);
-        };
-        Ok(statement.label(self.client).await? == *operation)
+        Ok(classify::label_one(&operation.source, self.client).await? == *operation)
     }
 
     /// `None` when changing it may do something else than it says.

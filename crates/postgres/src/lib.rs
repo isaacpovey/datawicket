@@ -1,6 +1,8 @@
 mod classify;
 mod connection;
 mod decode;
+mod edits;
+mod encode;
 mod engine;
 mod error;
 mod outbox;

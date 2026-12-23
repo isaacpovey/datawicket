@@ -1,6 +1,8 @@
 //! Tests against real servers. They need Docker.
 
 mod console;
+mod edited_values;
+mod edits;
 mod in_session;
 mod labels;
 mod memory;

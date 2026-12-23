@@ -8,6 +8,7 @@ const UNIQUE_KEYS: &str = include_str!("unique_keys.sql");
 
 /// What the server says about a relation with columns.
 pub(crate) struct Table {
+    pub database: String,
     pub columns: Vec<TableColumn>,
     pub unique_keys: Vec<UniqueKey>,
     /// `false` for a view or a foreign table.
@@ -18,8 +19,10 @@ pub(crate) struct Table {
 
 pub(crate) struct TableColumn {
     pub name: String,
-    /// Can be used in a cast.
+    /// For a cast that rounds a value the way the column does.
     pub type_name: String,
+    /// For a cast that leaves the value alone.
+    pub base_type_name: String,
 }
 
 pub(crate) struct UniqueKey {
@@ -48,6 +51,7 @@ impl Table {
             return Ok(None);
         };
         Ok(Some(Self {
+            database: relation.try_get("database")?,
             columns: columns(&relation)?,
             unique_keys: unique_keys
                 .iter()
@@ -66,9 +70,14 @@ impl Table {
 fn columns(relation: &Row) -> Result<Vec<TableColumn>, tokio_postgres::Error> {
     let names: Vec<String> = relation.try_get("columns")?;
     let type_names: Vec<String> = relation.try_get("type_names")?;
-    let columns = names.into_iter().zip(type_names);
+    let base_type_names: Vec<String> = relation.try_get("base_type_names")?;
+    let columns = names.into_iter().zip(type_names).zip(base_type_names);
     Ok(columns
-        .map(|(name, type_name)| TableColumn { name, type_name })
+        .map(|((name, type_name), base_type_name)| TableColumn {
+            name,
+            type_name,
+            base_type_name,
+        })
         .collect())
 }
 
