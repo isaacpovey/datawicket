@@ -4,14 +4,17 @@
 
 ## Goal
 
-`Tunnel::open(OpenTunnel { route, target }) -> Tunnel` with `local_address()`. Dropping it closes everything.
+`Tunnels::open(OpenTunnel { route, target }) -> Option<Tunnel>` with `local_address()`. `None` means the route is direct. Dropping a tunnel closes everything.
+
+`Tunnels` is made once per app run. It holds the passphrases and the paths of the home folder, SSH agent and AWS tools.
 
 ## Build
 
 **SSH** with `russh`
-- Reads `~/.ssh/config` for host aliases, user, port, key and `ProxyJump`.
-- Signs in with the SSH agent, then the key file. A key with a passphrase asks for it once per app run.
-- Checks `known_hosts`. An unknown host returns `TunnelError::UnknownHost { fingerprint }` so the form can ask. A changed key is refused with no way to skip it.
+- Reads `~/.ssh/config` for host aliases, user, port, key and `ProxyJump`. An empty user or port 0 in the route means "use the config".
+- Refuses to connect when the config needs `ProxyCommand` or a `Match` we do not check, such as `Match exec`. Both would mean running a command, and skipping them could reach the wrong host.
+- Signs in with the SSH agent, then the key file. A key with a passphrase returns `KeyNeedsPassphrase`. The form passes the answer to `Tunnels::unlock_key`, once per app run.
+- Checks `known_hosts`. An unknown host returns `TunnelError::UnknownHost(HostKey)`. The form shows `HostKey::fingerprint()` and, if accepted, passes the key to `Tunnels::trust_host`. Each `ProxyJump` host is checked too. A changed key is refused with no way to skip it.
 - Listens on `127.0.0.1:0` and forwards each connection.
 - Keepalive every 15 s. When the link drops, `Tunnel::closed()` resolves.
 
@@ -19,9 +22,9 @@
 - Port `dbflux_ssm/src/process.rs` to `tokio::process`, with `kill_on_drop`.
 - Build the parameters with `serde_json`, not `format!`.
 - Check for `session-manager-plugin` before starting. Missing is `MissingTool("session-manager-plugin")`.
-- Ready when the local port accepts a connection, checked every 200 ms for up to 30 s. If the process exits first, fail at once.
+- Ready when the local port accepts a connection, checked every 200 ms for up to 30 s. The same limit covers opening an SSH tunnel. If the process exits first, fail at once.
 - Expired session in the output becomes `AwsSessionExpired`.
-- Start it in its own process group and stop the group. `aws` starts the plugin as a child, which otherwise stays running.
+- Start it in its own process group and stop the group. `aws` starts the plugin as a child, which otherwise stays running. Kill the group before collecting its first process, so the id cannot belong to something else by then.
 
 ## Done when
 

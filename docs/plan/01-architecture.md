@@ -145,7 +145,7 @@ Compiled together on macOS 27 with cargo 1.100:
 | rquickjs | 0.15.0 | |
 | pg_query | 18.1.0 | Postgres's own parser |
 | rmcp | 3.17.0 | features `server`, `transport-async-rw` |
-| russh | 0.67.1 | |
+| russh | 0.67.1 | crypto from `aws-lc-rs`, default features off |
 | rusqlite | 0.44.0 | features `bundled`, `fallible_uint` |
 | aws-config, aws-sdk-rds | 1.15.0, 1.171.0 | Without `credentials-process`: the SDK runs the command through a shell, with no limits, and puts its output in errors |
 | security-framework | 3.7.0 | |
