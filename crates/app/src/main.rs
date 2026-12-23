@@ -1,6 +1,7 @@
 mod actions;
 mod alert;
 mod bridge;
+mod connections;
 mod error;
 mod gallery_window;
 mod launch;
@@ -12,6 +13,7 @@ mod single_copy;
 use std::{env, path::PathBuf};
 
 use datawicket_core::APP_NAME;
+use datawicket_runtime::Connections;
 use datawicket_ui::Assets;
 use gpui::{App, Application, QuitMode};
 use tokio::{runtime::Runtime, sync::watch};
@@ -53,10 +55,12 @@ fn run_first_copy(launch: Launch, copy: FirstCopy) -> Result<(), AppError> {
         requests,
     } = copy;
     let runtime = Runtime::new().map_err(AppError::Runtime)?;
+    let connections = runtime.block_on(connections::open(&app_folder()?))?;
     let bridge = Bridge::new(runtime.handle().clone());
     let application = application();
     application.on_reopen(main_window::open);
     application.run(move |cx| {
+        close_on_quit(connections, cx);
         let opened = set_up(cx).map(|()| {
             open_window_on_request(requests, &bridge, cx);
             if launch == Launch::WithWindow {
@@ -91,6 +95,14 @@ fn set_up(cx: &mut App) -> Result<(), AppError> {
     actions::init(cx);
     main_window::init(watch::Sender::new(SavedLayout::default()), cx);
     menu_bar::show(cx)
+}
+
+fn close_on_quit(connections: Connections, cx: &App) {
+    cx.on_app_quit(move |_| {
+        let connections = connections.clone();
+        async move { connections.shut_down().await }
+    })
+    .detach();
 }
 
 fn open_window_on_request(requests: WindowRequests, bridge: &Bridge, cx: &App) {

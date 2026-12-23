@@ -67,7 +67,7 @@ They live in [`crates/core`](../../crates/core) and [`crates/access`](../../crat
 
 1. `session.prepare(source)` returns the operations it can see.
 2. For agents, the broker decides on those before running anything.
-3. `session.run` calls `gate.admit(&operation)` immediately before each operation reaches the server.
+3. `session.run` calls `gate.admit(&operation)` immediately before each operation reaches the server. Only the fixed commands in [02-security.md](02-security.md) skip it.
 4. Events go through a bounded channel (64 events, and 16 MB of decoded rows for Postgres), so a slow reader slows the server cursor instead of filling memory.
 5. The last event is always `Finished`.
 
@@ -77,6 +77,16 @@ People and agents take the same path with different gates:
 |---|---|
 | `ConsoleGate` | Read-only tab: refuses anything above `Risk::Read`. Otherwise allows |
 | `AgentGate` | Asks `Access`. For an approved request, allows up to the approved risk |
+
+### Sessions
+
+`runtime` has one session per connection and owner. The owner is the person or one agent, and is part of the key, so two agents do not share a session either. All owners of a connection share its tunnel.
+
+- Call `Connections::open(key)` before every use and do not keep the result. It is the only place that reconnects. A session that ended answers `Lost` for good.
+- `open` reads the saved connection each time. Changing its target, sign-in, route or TLS, or deleting it, ends its sessions and cancels what runs in them. They are compared once more after connecting, and a change after that ends the session like any other.
+- Every run gets its history entry before `Finished` is sent. A run cut off by a lost connection or by quitting is saved as `Lost`, because the server may have run it. One that the engine never accepted is `Cancelled`. Quitting does not wait for the server, or for a caller whose run is not accepted yet.
+- An engine cannot say whether a transaction is open. A tab where a `Risk::High` operation ran outside read-only mode counts as having one until the tab closes.
+- `Instant` stands still while the Mac sleeps. The idle limit adds the time slept, and a session that slept for more than ten seconds is checked with `server()` before its next use. Connections survive shorter sleeps, and a dead one gives `Lost` and one reconnect.
 
 ### Postgres
 
@@ -105,7 +115,7 @@ The UI holds entities that receive runtime events through a channel and a `cx.sp
 
 ## Storage
 
-`~/Library/Application Support/DataWicket/datawicket.db`, mode 0600, WAL.
+`~/Library/Application Support/DataWicket/datawicket.db`, mode 0600, WAL. Debug builds with `DATAWICKET_DEV_SECRETS=1` use `development.db`, because they seal with another key.
 
 | Table | Columns |
 |---|---|

@@ -2170,7 +2170,14 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 name = "datawicket"
 version = "0.1.0"
 dependencies = [
+ "datawicket-aws",
  "datawicket-core",
+ "datawicket-mongo",
+ "datawicket-postgres",
+ "datawicket-runtime",
+ "datawicket-secrets",
+ "datawicket-store",
+ "datawicket-tunnel",
  "datawicket-ui",
  "gpui",
  "gpui-component",
@@ -2291,6 +2298,24 @@ dependencies = [
 [[package]]
 name = "datawicket-runtime"
 version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "datawicket-aws",
+ "datawicket-core",
+ "datawicket-postgres",
+ "datawicket-secrets",
+ "datawicket-store",
+ "datawicket-tunnel",
+ "futures-util",
+ "rusqlite",
+ "secrecy",
+ "tempfile",
+ "testcontainers",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tokio-util",
+]
 
 [[package]]
 name = "datawicket-secrets"

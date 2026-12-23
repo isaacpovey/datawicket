@@ -1,0 +1,252 @@
+use std::{future::poll_fn, pin::pin, sync::Arc, time::Duration};
+
+use datawicket_core::{
+    engine::{EngineError, RunEvent, RunHandle, RunRequest, RunSummary, Session},
+    operation::Risk,
+};
+use datawicket_store::{History, HistoryEntry, RunOutcome};
+use tokio::{sync::mpsc, time::Instant};
+use tokio_util::{
+    sync::CancellationToken,
+    task::{TaskTracker, task_tracker::TaskTrackerToken},
+};
+
+use super::{
+    Clock, Owner, SessionKey,
+    usage::{InUse, TabMark, Usage},
+};
+
+/// The engine has a buffer of its own. This one only has to exist.
+const EVENT_BUFFER: usize = 1;
+
+#[derive(Clone)]
+pub(super) struct RunLog {
+    pub history: History,
+    pub clock: Arc<dyn Clock>,
+    /// Quitting waits for this, so a run is only in here until it is written down.
+    pub work: TaskTracker,
+    pub quit: CancellationToken,
+}
+
+/// Sends one source to the engine, passes its events on, and writes down how it went.
+pub(super) struct Run {
+    pub key: SessionKey,
+    pub session: Arc<dyn Session>,
+    pub usage: Arc<Usage>,
+    pub log: RunLog,
+}
+
+type Outcome = Result<RunSummary, EngineError>;
+type Accepted = Result<(InUse, mpsc::Receiver<RunEvent>), EngineError>;
+
+impl Run {
+    /// Returns once the engine has the run, so runs in one tab keep their order. Dropping this
+    /// before then sends nothing.
+    pub(super) async fn start(self, request: RunRequest) -> RunHandle {
+        let started = Instant::now();
+        let entry = self.new_entry(&request);
+        let (reader, events) = mpsc::channel(EVENT_BUFFER);
+        let mut relay = Relay {
+            reader,
+            stop: request.cancel.child_token(),
+            cancel: request.cancel.clone(),
+            tab: self.usage.tab(request.tab),
+            read_only: request.read_only,
+            rows: 0,
+            is_cut_off: false,
+        };
+        let request = RunRequest {
+            cancel: relay.stop.clone(),
+            ..request
+        };
+        let (accepted, unwritten) = self.hand_over_tracked(request).await;
+        // A task of its own, because the run has to be written down even if the caller leaves.
+        tokio::spawn(async move {
+            let outcome = self.follow(&mut relay, accepted).await;
+            let entry = HistoryEntry {
+                took: started.elapsed(),
+                rows: relay.rows,
+                outcome: outcome_to_save(&outcome),
+                ..entry
+            };
+            let saved = self.log.history.record(entry).await;
+            drop(unwritten);
+            // Sending fails only when nobody reads the events any more.
+            if saved.is_err() {
+                let warning = "This run could not be saved in the history.".to_owned();
+                relay.reader.send(RunEvent::Notice(warning)).await.ok();
+            }
+            relay.reader.send(RunEvent::Finished(outcome)).await.ok();
+        });
+        RunHandle { events }
+    }
+
+    fn new_entry(&self, request: &RunRequest) -> HistoryEntry {
+        HistoryEntry {
+            connection: self.key.connection,
+            agent: match self.key.owner {
+                Owner::Person => None,
+                Owner::Agent(agent) => Some(agent),
+            },
+            source: request.source.clone(),
+            started_at: self.log.clock.now(),
+            took: Duration::ZERO,
+            rows: 0,
+            outcome: RunOutcome::Lost,
+        }
+    }
+
+    /// Also returns what makes quitting wait until the run is written down. It is held during each
+    /// poll but not in between, because the caller may never poll again.
+    async fn hand_over_tracked(&self, request: RunRequest) -> (Accepted, TaskTrackerToken) {
+        let mut hand_over = pin!(self.hand_over(request));
+        poll_fn(|context| {
+            let unwritten = self.log.work.token();
+            let accepted = hand_over.as_mut().poll(context);
+            accepted.map(|accepted| (accepted, unwritten))
+        })
+        .await
+    }
+
+    async fn hand_over(&self, request: RunRequest) -> Accepted {
+        let using = self.usage.begin()?;
+        let cancel = request.cancel.clone();
+        let accepted = tokio::select! {
+            biased;
+            // First, because nobody waits for a run that starts after the app began to quit.
+            () = self.log.quit.cancelled() => Err(EngineError::Cancelled),
+            accepted = self.session.run(request) => accepted,
+            () = cancel.cancelled() => Err(EngineError::Cancelled),
+        };
+        match accepted {
+            Ok(handle) => Ok((using, handle.events)),
+            Err(error) => {
+                using.finish(&Err::<(), _>(error.clone()));
+                Err(error)
+            }
+        }
+    }
+
+    async fn follow(&self, relay: &mut Relay, accepted: Accepted) -> Outcome {
+        let (using, events) = accepted?;
+        let outcome = self.until_finished(relay, events).await;
+        // Closing a lost session cancels what is left of its runs.
+        let outcome = match outcome {
+            Err(EngineError::Cancelled) if self.usage.is_lost() && !relay.cancel.is_cancelled() => {
+                Err(EngineError::Lost)
+            }
+            outcome => outcome,
+        };
+        using.finish(&outcome);
+        outcome
+    }
+
+    /// Once nobody wants the rest, this stops the run but still waits to see how it ended.
+    async fn until_finished(&self, relay: &mut Relay, events: mpsc::Receiver<RunEvent>) -> Outcome {
+        let reader = relay.reader.clone();
+        let stop = relay.stop.clone();
+        let stop_when_unwanted = async {
+            tokio::select! {
+                () = reader.closed() => {}
+                _ = self.usage.ended() => {}
+            }
+            stop.cancel();
+            std::future::pending().await
+        };
+        tokio::select! {
+            biased;
+            outcome = relay.pass_on(events) => outcome,
+            // The server may take longer than the app has left.
+            () = self.log.quit.cancelled() => Err(EngineError::Lost),
+            outcome = stop_when_unwanted => outcome,
+        }
+    }
+}
+
+struct Relay {
+    reader: mpsc::Sender<RunEvent>,
+    /// What the caller cancels.
+    cancel: CancellationToken,
+    /// What the engine sees. Also cancelled when nobody wants the rest of the run.
+    stop: CancellationToken,
+    tab: Arc<TabMark>,
+    read_only: bool,
+    rows: u64,
+    /// Whether the reader missed events.
+    is_cut_off: bool,
+}
+
+impl Relay {
+    async fn pass_on(&mut self, mut events: mpsc::Receiver<RunEvent>) -> Outcome {
+        while let Some(event) = events.recv().await {
+            if let RunEvent::Finished(outcome) = event {
+                return outcome.map(|summary| RunSummary {
+                    truncated: summary.truncated || self.is_cut_off,
+                    ..summary
+                });
+            }
+            self.watch(&event);
+            if !self.is_cut_off {
+                self.is_cut_off = !self.forward(event).await;
+            }
+        }
+        // An engine that stops without a word may have sent anything.
+        Err(EngineError::Lost)
+    }
+
+    /// Whether the reader got it. A stopped run does not wait for a reader that is not reading.
+    async fn forward(&self, event: RunEvent) -> bool {
+        tokio::select! {
+            biased;
+            sent = self.reader.send(event) => sent.is_ok(),
+            () = self.stop.cancelled() => false,
+        }
+    }
+
+    fn watch(&mut self, event: &RunEvent) {
+        match event {
+            RunEvent::Rows(rows) => self.count(rows.len()),
+            RunEvent::Documents(documents) => self.count(documents.len()),
+            // Everything that can open a transaction has this risk, and so has ending one, so only
+            // closing the tab proves that none is open.
+            RunEvent::Started { operation, .. }
+                if operation.risk == Risk::High && !self.read_only =>
+            {
+                self.tab.set();
+            }
+            RunEvent::Started { .. }
+            | RunEvent::Columns(_)
+            | RunEvent::Print(_)
+            | RunEvent::Notice(_)
+            | RunEvent::OperationDone { .. }
+            | RunEvent::Finished(_) => {}
+        }
+    }
+
+    fn count(&mut self, rows: usize) {
+        self.rows = self
+            .rows
+            .saturating_add(u64::try_from(rows).unwrap_or(u64::MAX));
+    }
+}
+
+fn outcome_to_save(outcome: &Outcome) -> RunOutcome {
+    match outcome {
+        Ok(_) => RunOutcome::Succeeded,
+        Err(EngineError::Cancelled) => RunOutcome::Cancelled,
+        Err(EngineError::Refused(_)) => RunOutcome::Refused,
+        Err(EngineError::Lost) => RunOutcome::Lost,
+        Err(
+            EngineError::Unreachable { .. }
+            | EngineError::SignInRefused
+            | EngineError::AwsSessionExpired { .. }
+            | EngineError::MissingTool(_)
+            | EngineError::Certificate { .. }
+            | EngineError::TimedOut(_)
+            | EngineError::Query { .. }
+            | EngineError::EditConflict
+            | EngineError::Unsupported(_)
+            | EngineError::Driver(_),
+        ) => RunOutcome::Failed,
+    }
+}

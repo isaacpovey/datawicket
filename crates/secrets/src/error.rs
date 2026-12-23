@@ -8,8 +8,6 @@ pub enum SecretsError {
     Keychain { code: i32 },
     #[error("the saved secret is not in the expected form")]
     Damaged,
-    #[error("no password is saved for this connection")]
-    NoPassword,
     #[error("the system gave no random numbers")]
     NoRandomness,
     #[error("reading or saving the secret was stopped")]

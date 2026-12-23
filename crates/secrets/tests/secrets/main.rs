@@ -1,4 +1,4 @@
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod keychain;
 #[cfg(all(test, debug_assertions))]
 mod memory;

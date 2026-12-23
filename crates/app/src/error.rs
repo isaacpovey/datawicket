@@ -1,5 +1,7 @@
-use std::{fmt::Display, io};
+use std::{env::VarError, fmt::Display, io};
 
+use datawicket_secrets::SecretsError;
+use datawicket_store::StoreError;
 use datawicket_ui::UiError;
 use thiserror::Error;
 
@@ -10,6 +12,8 @@ pub enum AppError {
     UnknownOption(String),
     #[error("Your home folder could not be found.")]
     NoHomeFolder,
+    #[error("Your user name could not be found.")]
+    NoUserName(#[source] VarError),
     #[error("The DataWicket folder in Application Support cannot be used: {0}")]
     Folder(#[source] io::Error),
     #[error("Another copy is running but does not answer. Quit it, then try again. ({0})")]
@@ -18,6 +22,10 @@ pub enum AppError {
     StoppedListening(#[source] io::Error),
     #[error("Background work could not be started: {0}")]
     Runtime(#[source] io::Error),
+    #[error("The Keychain cannot be used: {0}")]
+    Secrets(#[from] SecretsError),
+    #[error("Your saved connections could not be opened: {0}")]
+    Store(#[from] StoreError),
     #[error(transparent)]
     Ui(#[from] UiError),
     #[error("The menu bar icon could not be drawn: {reason}")]

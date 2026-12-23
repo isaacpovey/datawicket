@@ -99,7 +99,7 @@ Name every variant when matching on `Risk`, `Effect`, `Trait` or any other enum 
 
 Read [02-security.md](docs/plan/02-security.md) before touching access, identity, approvals, secrets or statement labelling.
 
-- Every operation passes `Gate::admit` right before it is sent. No exceptions, including internal ones made for an agent.
+- Every operation passes `Gate::admit` right before it is sent, including internal ones made for an agent. The one exception is a fixed command, as defined in `02-security.md`.
 - When unsure how risky an operation is, label it higher. When a check cannot finish, refuse.
 - Values go in as bound parameters. Quote identifiers with the engine's own function. Never build SQL from strings that came from outside.
 - Secrets are `SecretString` from the moment they are read. Never derive `Debug` or `Serialize` on a type that exposes one.

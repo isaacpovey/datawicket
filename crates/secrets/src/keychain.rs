@@ -1,6 +1,8 @@
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use core_foundation::data::CFData;
-use datawicket_core::connection::ConnectionId;
+use datawicket_core::{APP_NAME, connection::ConnectionId};
 use secrecy::{ExposeSecret, SecretSlice, SecretString};
 use security_framework::{
     base::Error,
@@ -16,6 +18,16 @@ use crate::{
 };
 
 const SEAL_KEY_ACCOUNT: &str = "seal-key";
+
+/// The Keychain, or memory in a debug build started with `DATAWICKET_DEV_SECRETS=1`.
+/// Unsigned builds get a Keychain prompt after every rebuild.
+pub fn open() -> Arc<dyn Secrets> {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("DATAWICKET_DEV_SECRETS").is_some_and(|value| value == "1") {
+        return Arc::new(crate::MemorySecrets::default());
+    }
+    Arc::new(KeychainSecrets::new(APP_NAME))
+}
 
 pub struct KeychainSecrets {
     service: String,

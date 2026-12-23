@@ -74,6 +74,16 @@ Each cell is a setting the user can change at any time, on any connection, inclu
 
 The code is [`crates/access`](../../crates/access): a list of small rules, first answer wins, then the connection's level. The UI stays a table of three choices however many rules are added.
 
+### Fixed commands
+
+Every operation passes `Gate::admit` right before it is sent. A command may skip it only when all of these hold:
+
+- Its whole text is a constant in our code, such as a catalog query or `begin read only`.
+- Names and other values go in as bound parameters, never into the text.
+- On its own it changes no data or schema.
+
+A browse, a preview, an edit or a query that names a table in its text is not fixed, and passes the gate. An agent still needs Read on a connection before the broker lists or describes anything there for it.
+
 ### Labelling operations
 
 A wrong label is a security bug. When unsure, label higher.

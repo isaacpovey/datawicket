@@ -4,5 +4,29 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+integration = []
+
+[dependencies]
+async-trait.workspace = true
+datawicket-aws.workspace = true
+datawicket-core.workspace = true
+datawicket-secrets.workspace = true
+datawicket-store.workspace = true
+datawicket-tunnel.workspace = true
+futures-util = { workspace = true, features = ["std"] }
+secrecy.workspace = true
+thiserror.workspace = true
+time.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "time"] }
+tokio-util = { workspace = true, features = ["rt"] }
+
+[dev-dependencies]
+datawicket-postgres.workspace = true
+rusqlite.workspace = true
+tempfile.workspace = true
+testcontainers.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
+
 [lints]
 workspace = true
