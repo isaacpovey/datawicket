@@ -27,7 +27,11 @@ use mongodb::{
 use secrecy::ExposeSecret;
 use tokio::time::{Instant, timeout, timeout_at};
 
-use crate::{aws::AwsKeySource, error::Failures, settings::settings};
+use crate::{
+    aws::AwsKeySource,
+    error::{Failures, malformed_answer},
+    settings::settings,
+};
 
 /// Covers the SRV lookup, the network, TLS and signing in.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -155,10 +159,23 @@ async fn add_secrets(
     Ok(())
 }
 
-fn user_name(status: &Document) -> Option<String> {
-    let users = status.get_document("authInfo").ok()?;
-    let first = users.get_array("authenticatedUsers").ok()?.first()?;
-    Some(first.as_document()?.get_str("user").ok()?.to_owned())
+struct Answers {
+    build_info: Document,
+    connection_status: Document,
+}
+
+/// `None` when the server leaves out something it always sends.
+fn server_info(answers: &Answers) -> Option<ServerInfo> {
+    let status = answers.connection_status.get_document("authInfo").ok()?;
+    let users = status.get_array("authenticatedUsers").ok()?;
+    let signed_in_as = match users.first() {
+        Some(user) => Some(user.as_document()?.get_str("user").ok()?.to_owned()),
+        None => None,
+    };
+    Some(ServerInfo {
+        version: answers.build_info.get_str("version").ok()?.to_owned(),
+        signed_in_as,
+    })
 }
 
 fn unsupported<T>(what: &str) -> Result<T, EngineError> {
@@ -169,12 +186,11 @@ fn unsupported<T>(what: &str) -> Result<T, EngineError> {
 impl Session for MongoSession {
     async fn server(&self) -> Result<ServerInfo, EngineError> {
         let answers = async {
-            let build = self.admin_command(doc! { "buildInfo": 1 }).await?;
-            let status = self.admin_command(doc! { "connectionStatus": 1 }).await?;
-            Ok(ServerInfo {
-                version: build.get_str("version").unwrap_or("unknown").to_owned(),
-                signed_in_as: user_name(&status),
-            })
+            let answers = Answers {
+                build_info: self.admin_command(doc! { "buildInfo": 1 }).await?,
+                connection_status: self.admin_command(doc! { "connectionStatus": 1 }).await?,
+            };
+            server_info(&answers).ok_or_else(malformed_answer)
         };
         timeout(CONNECT_TIMEOUT, answers)
             .await
@@ -239,6 +255,46 @@ impl Session for MongoSession {
             timeout(CLOSE_TIMEOUT, client.shutdown().immediate(true))
                 .await
                 .unwrap_or(());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mongodb::bson::{Bson, bson};
+
+    use super::*;
+
+    #[test]
+    fn an_answer_with_something_missing_is_malformed() {
+        let build = doc! { "version": "8.0.0" };
+        let users = |users: Bson| doc! { "authInfo": { "authenticatedUsers": users } };
+        let info = |user: Option<&str>| {
+            Some(ServerInfo {
+                version: "8.0.0".to_owned(),
+                signed_in_as: user.map(str::to_owned),
+            })
+        };
+        for (build_info, connection_status, expected) in [
+            (build.clone(), users(bson!([])), info(None)),
+            (
+                build.clone(),
+                users(bson!([{ "user": "reader" }])),
+                info(Some("reader")),
+            ),
+            (doc! {}, users(bson!([])), None),
+            (doc! { "version": 8 }, users(bson!([])), None),
+            (build.clone(), doc! {}, None),
+            (build.clone(), doc! { "authInfo": {} }, None),
+            (build.clone(), users(Bson::Null), None),
+            (build.clone(), users(bson!(["reader"])), None),
+            (build, users(bson!([{ "db": "admin" }])), None),
+        ] {
+            let answers = Answers {
+                build_info,
+                connection_status,
+            };
+            assert_eq!(server_info(&answers), expected);
         }
     }
 }

@@ -81,7 +81,7 @@ impl Failures {
             ErrorKind::InvalidArgument { .. } => {
                 EngineError::Driver("the driver does not accept these options together".to_owned())
             }
-            _ => EngineError::Driver("the server gave an answer the driver cannot use".to_owned()),
+            _ => malformed_answer(),
         }
     }
 
@@ -89,6 +89,10 @@ impl Failures {
     fn seen(&self) -> MutexGuard<'_, Seen> {
         self.seen.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+pub(crate) fn malformed_answer() -> EngineError {
+    EngineError::Driver("the server gave an answer the driver cannot use".to_owned())
 }
 
 fn is_certificate(error: &mongodb::error::Error) -> bool {
