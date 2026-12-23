@@ -16,11 +16,14 @@ Know what a statement will do before running it. This is the most security-sensi
 - A node type the walker does not know makes the statement High with `NotUnderstood`. Match every variant so a new parser version cannot add one silently.
 
 **Preview** (never changes data, runs in `begin read only`)
-- One-table `update` or `delete`: rewrite the tree into `select count(*)` and a sample of 20 rows, before and after, for the changed columns plus the primary key.
+- `update` or `delete` of one table, without `with`, `from`, `using` or `current of`: rewrite the tree into `select count(*)` and a sample of 20 rows, before and after, for the changed columns plus the primary key.
 - Do not work out "after" for an expression that calls a volatile function. Show the expression itself.
-- `insert … values`: show the rows.
-- Anything else: row estimate from `explain`.
-- 3 second limit, then `Matched::Unknown`.
+- `insert … values` without `with`, `order by` or `limit`: show the first 20 rows. The count is an estimate with `on conflict`.
+- Any other `select`, `insert`, `update`, `delete` or `merge`: row estimate from `explain`. So is one that sets a part of a column (`sizes[2]`), changes a view or a table with rules, or would call something volatile to compute a sample.
+- Everything else is `Unknown`, and so is a statement labelled `NotUnderstood`, which is not parsed again.
+- Never an exact count for a table with row security, because the tab may have another role.
+- 3 seconds for the whole call, connecting included, then `Matched::Unknown`.
+- SQL that is rebuilt from the tree is parsed again and compared before it runs. SQL that is only shown is not.
 - Also `Unknown` when the operation gets another label here than it came with. The preview has its own connection, so the tab's search path, role or temporary tables may make it mean something else.
 
 **Edits**
