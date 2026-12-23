@@ -115,7 +115,7 @@ impl Opening {
             log: self.manager.log.clone(),
         });
         if self.manager.slots.open(self.id, &session).is_err() {
-            session.session.close().await;
+            self.manager.close(session.session.as_ref()).await;
             return Err(ConnectionError::ClosedWhileOpening);
         }
         let keeper = Keeper {
@@ -174,6 +174,15 @@ impl SessionManager {
         let mut changes = self.store.changes();
         while self.is_current(current).await {
             connections_changed(&mut changes).await;
+        }
+    }
+
+    /// The app has no time for this when it quits. The server notices when the socket closes.
+    pub(super) async fn close(&self, session: &dyn Session) {
+        tokio::select! {
+            biased;
+            () = self.quit.cancelled() => {}
+            () = session.close() => {}
         }
     }
 

@@ -21,7 +21,7 @@ Passwords in the Keychain, and everything AWS IAM needs. Read "AWS IAM details" 
 - `RdsTokens::sign(TokenRequest)`: ported.
 - `profile_keys(profile)`: resolves keys fresh on every call.
 - `region_of(host)`: ported.
-- `AwsCredentials`, which implements core's `Credentials`: `password()` signs an RDS token and `aws_keys()` resolves keys. `KeychainCredentials` does the same for passwords.
+- `AwsCredentials`, which implements core's `Credentials`: `password()` signs an RDS token and `aws_keys()` resolves keys. Saved and typed passwords go through `runtime`, which keeps the reason when one is missing.
 
 ## Watch out
 

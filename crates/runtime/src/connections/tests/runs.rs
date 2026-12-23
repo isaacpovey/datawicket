@@ -2,6 +2,7 @@ use std::{sync::atomic::Ordering, time::Duration};
 
 use datawicket_core::engine::EngineError;
 use datawicket_store::{History, HistoryEntry, RunOutcome};
+use futures_util::FutureExt;
 
 use super::world::{World, direct, eventually, finish, outcome, request, run, soon, through_ssh};
 
@@ -117,14 +118,42 @@ async fn quitting_writes_down_what_runs_and_waits_for_nothing_else() {
     world.server.answers.send_replace(false);
     let quit = soon(world.connections.shut_down());
     let (unaccepted, ()) = tokio::join!(finish(&session, request("read")), quit);
-    assert_eq!(unaccepted, Err(EngineError::Lost));
-    let outcomes: Vec<_> = entries(&world)
-        .await
-        .into_iter()
-        .map(|entry| entry.outcome)
-        .collect();
-    assert_eq!(outcomes, [RunOutcome::Lost; 3]);
+    assert_eq!(unaccepted, Err(EngineError::Cancelled));
+    let outcome_of = async |source: &str| {
+        let entries = entries(&world).await;
+        let entry = entries.into_iter().find(|entry| entry.source == source);
+        entry.unwrap().outcome
+    };
+    assert_eq!(outcome_of("deaf").await, RunOutcome::Lost);
+    assert_eq!(outcome_of("flood").await, RunOutcome::Lost);
+    assert_eq!(outcome_of("read").await, RunOutcome::Cancelled);
     assert_eq!(outcome(&mut deaf).await, Err(EngineError::Lost));
+    assert_eq!(world.tunnels.open.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn quitting_does_not_wait_for_a_caller_that_stopped_polling() {
+    let world = World::new().await;
+    let key = world.save(direct()).await;
+    let session = world.open(key).await.unwrap();
+    world.server.answers.send_replace(false);
+    let mut waiting = session.run(request("read"));
+    assert!((&mut waiting).now_or_never().is_none());
+    soon(world.connections.shut_down()).await;
+    drop(waiting);
+    assert!(world.server.sent().is_empty());
+}
+
+#[tokio::test]
+async fn quitting_does_not_wait_for_a_session_that_is_already_closing() {
+    let world = World::new().await;
+    let key = world.save(through_ssh()).await;
+    world.open(key).await.unwrap();
+    world.server.answers.send_replace(false);
+    world.connections.close(key);
+    eventually(|| world.server.open_sessions() == 0).await;
+    assert_eq!(world.tunnels.open.load(Ordering::SeqCst), 1);
+    soon(world.connections.shut_down()).await;
     assert_eq!(world.tunnels.open.load(Ordering::SeqCst), 0);
 }
 

@@ -22,7 +22,6 @@ impl Keeper {
         let usage = &self.session.usage;
         let ending = tokio::select! {
             biased;
-            // The app has no time for goodbyes. The server notices when the socket closes.
             () = self.manager.quit.cancelled() => return usage.end(Ending::Closed),
             ending = usage.ended() => ending,
             () = self.tunnel_lost() => Ending::Lost,
@@ -33,7 +32,7 @@ impl Keeper {
         self.manager
             .slots
             .leave(self.id, usage.ended().await.into());
-        self.session.session.close().await;
+        self.manager.close(self.session.session.as_ref()).await;
     }
 
     async fn tunnel_lost(&self) {

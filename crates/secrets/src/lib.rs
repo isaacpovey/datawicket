@@ -1,4 +1,3 @@
-mod credentials;
 mod error;
 mod keychain;
 #[cfg(debug_assertions)]
@@ -11,7 +10,6 @@ use async_trait::async_trait;
 use datawicket_core::{APP_NAME, connection::ConnectionId};
 use secrecy::{SecretBox, SecretString};
 
-pub use credentials::KeychainCredentials;
 pub use error::SecretsError;
 pub use keychain::KeychainSecrets;
 #[cfg(debug_assertions)]

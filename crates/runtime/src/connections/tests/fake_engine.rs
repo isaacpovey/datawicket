@@ -33,7 +33,7 @@ pub const VERSION: &str = "Fake 1.0";
 pub struct FakeServer {
     pub connects: AtomicUsize,
     pub given_up: AtomicUsize,
-    /// Connecting, checking a session and accepting a run wait while this is false.
+    /// Connecting, checking or closing a session and accepting a run wait while this is false.
     pub answers: watch::Sender<bool>,
     pub refusal: Mutex<Option<EngineError>>,
     pub sessions: Mutex<Vec<Arc<FakeSession>>>,
@@ -381,5 +381,7 @@ impl Session for Client {
 
     async fn close(&self) {
         self.0.closed.cancel();
+        let mut answers = self.0.answers.clone();
+        answers.wait_for(|yes| *yes).await.unwrap();
     }
 }

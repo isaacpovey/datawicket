@@ -40,7 +40,6 @@ impl Run {
     /// Returns once the engine has the run, so runs in one tab keep their order. Dropping this
     /// before then sends nothing.
     pub(super) async fn start(self, request: RunRequest) -> RunHandle {
-        let unwritten = self.log.work.token();
         let started = Instant::now();
         let entry = self.new_entry(&request);
         let (reader, events) = mpsc::channel(EVENT_BUFFER);
@@ -58,6 +57,8 @@ impl Run {
             ..request
         };
         let accepted = self.hand_over(request).await;
+        // Not before, because quitting cannot wait for a caller that may never ask again.
+        let unwritten = self.log.work.token();
         // A task of its own, because the run has to be written down even if the caller leaves.
         tokio::spawn(async move {
             let outcome = self.follow(&mut relay, accepted).await;
@@ -100,7 +101,7 @@ impl Run {
         let accepted = tokio::select! {
             biased;
             accepted = self.session.run(request) => accepted,
-            () = self.log.quit.cancelled() => Err(EngineError::Lost),
+            () = self.log.quit.cancelled() => Err(EngineError::Cancelled),
             () = cancel.cancelled() => Err(EngineError::Cancelled),
         };
         match accepted {

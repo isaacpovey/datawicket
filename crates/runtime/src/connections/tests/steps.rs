@@ -30,7 +30,7 @@ async fn test(
     };
     let outcome = soon(world.connections.test(test)).await;
     let mut seen = Vec::new();
-    while let Some(step) = steps.recv().await {
+    while let Some(step) = soon(steps.recv()).await {
         seen.push(step);
     }
     assert_eq!(world.server.open_sessions(), 0);
