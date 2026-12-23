@@ -6,6 +6,7 @@ mod scan;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use call::{Call as Literal, literal};
 use datawicket_core::engine::EngineError;
 use mongodb::bson::Document;
 

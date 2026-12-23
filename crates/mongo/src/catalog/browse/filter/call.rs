@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 /// `ObjectId(` or `new ObjectId(`.
 #[derive(Clone, Copy)]
-pub(super) struct Call<'a> {
+pub(crate) struct Call<'a> {
     pub name: &'a str,
     pub is_new: bool,
 }
@@ -42,7 +42,7 @@ impl Call<'_> {
 
 /// The value that the shell would make. `None` when it would not, or would make one up, such as
 /// a new id or the time now.
-pub(super) fn literal(call: Call<'_>, arguments: &[Bson]) -> Option<Bson> {
+pub(crate) fn literal(call: Call<'_>, arguments: &[Bson]) -> Option<Bson> {
     Some(match (call.name, arguments) {
         ("ObjectId", [Bson::String(id)]) => Bson::ObjectId(ObjectId::parse_str(id).ok()?),
         ("ISODate", [Bson::String(text)]) => Bson::DateTime(date(text, "Z")?),

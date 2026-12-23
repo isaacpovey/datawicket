@@ -12,7 +12,7 @@ const MAX_DATABASE_BYTES: usize = 64;
 const MAX_BYTES: usize = 255;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(super) struct Namespace {
+pub(crate) struct Namespace {
     pub database: String,
     pub collection: String,
 }
@@ -77,7 +77,7 @@ impl Namespace {
     }
 
     /// As in a script. `db.stats` is a method, so a collection is never written like that.
-    pub(super) fn in_shell(&self, default_database: &str) -> String {
+    pub(crate) fn in_shell(&self, default_database: &str) -> String {
         let database = shell_database(&self.database, default_database);
         format!("{database}.getCollection({})", quoted(&self.collection))
     }
@@ -108,7 +108,7 @@ pub(super) fn can_be_a_database(name: &str) -> bool {
     name.len() <= MAX_DATABASE_BYTES
 }
 
-pub(super) fn shell_database(database: &str, default_database: &str) -> String {
+pub(crate) fn shell_database(database: &str, default_database: &str) -> String {
     match database == default_database {
         true => "db".to_owned(),
         false => format!("db.getSiblingDB({})", quoted(database)),
