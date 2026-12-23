@@ -13,9 +13,9 @@ use datawicket_core::{
     connection::TabId,
     edit::{PlannedEdit, RowEdit},
     engine::{
-        EditRequest, EngineError, Prepared, Preview, RunHandle, RunRequest, ServerInfo, Session,
+        EditRequest, EngineError, Prepared, Preview, PreviewRequest, RunHandle, RunRequest,
+        ServerInfo, Session,
     },
-    operation::Operation,
 };
 
 /// An engine's session with an owner, a history and an end.
@@ -93,8 +93,8 @@ impl Session for OwnedSession {
         Ok(run.start(request).await)
     }
 
-    async fn preview(&self, operation: &Operation) -> Result<Preview, EngineError> {
-        self.using(self.session.preview(operation)).await
+    async fn preview(&self, request: PreviewRequest) -> Result<Preview, EngineError> {
+        self.using(self.session.preview(request)).await
     }
 
     fn plan_edits(&self, edits: &[RowEdit]) -> Result<Vec<PlannedEdit>, EngineError> {

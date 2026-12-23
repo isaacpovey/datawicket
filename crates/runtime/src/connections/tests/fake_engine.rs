@@ -16,8 +16,8 @@ use datawicket_core::{
     edit::{PlannedEdit, RowEdit},
     engine::{
         ConnectRequest, EditRequest, Engine, EngineDescriptor, EngineError, Language, ParsedUrl,
-        Prepared, Preview, RunEvent, RunHandle, RunRequest, RunSummary, ServerInfo, Session,
-        SpecError,
+        Prepared, Preview, PreviewRequest, RunEvent, RunHandle, RunRequest, RunSummary, ServerInfo,
+        Session, SpecError,
     },
     operation::{Operation, Risk},
     value::Value,
@@ -365,7 +365,7 @@ impl Session for Client {
         Ok(RunHandle { events })
     }
 
-    async fn preview(&self, _operation: &Operation) -> Result<Preview, EngineError> {
+    async fn preview(&self, _request: PreviewRequest) -> Result<Preview, EngineError> {
         unsupported()
     }
 
