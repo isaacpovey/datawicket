@@ -10,7 +10,7 @@ Passwords in the Keychain, and everything AWS IAM needs. Read "AWS IAM details" 
 
 `datawicket-secrets`
 - `Secrets` trait: `get`, `set`, `delete` by connection id, plus `seal_key()` which makes a random 32-byte key on first use.
-- Keychain implementation. In-memory implementation for tests and for debug builds started with `DATAWICKET_DEV_SECRETS=1`, because unsigned builds get a Keychain prompt after every rebuild.
+- Keychain implementation. In-memory implementation for tests and for debug builds started with `DATAWICKET_DEV_SECRETS=1`, because unsigned builds get a Keychain prompt after every rebuild. Its seal key is fixed, so saved rows survive a restart, and it does not exist in release builds.
 - `KeychainSealer`: core's `Sealer` using HMAC-SHA256 and the seal key.
 
 `datawicket-aws`
