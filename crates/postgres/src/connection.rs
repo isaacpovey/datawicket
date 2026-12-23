@@ -1,0 +1,222 @@
+use std::{future::poll_fn, sync::Arc, time::Duration};
+
+use datawicket_core::{
+    connection::{HostPort, SignIn, Target, Tls},
+    engine::{ConnectRequest, Credentials, EngineError, ServerInfo, SpecError},
+};
+use secrecy::ExposeSecret;
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    sync::mpsc,
+    task::JoinHandle,
+    time::timeout,
+};
+use tokio_postgres::{AsyncMessage, CancelToken, Client, Config, config::SslMode};
+use tokio_postgres_rustls::MakeRustlsConnect;
+
+use crate::{
+    error::{PostgresError, while_connecting},
+    tls::client_config,
+};
+
+/// Covers the network, TLS and signing in.
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const NOTICE_BUFFER: usize = 64;
+
+/// The text forms that `decode` reads. The user may change them with `set`, and
+/// then sees the text they asked for.
+const SESSION_SETTINGS: &str =
+    "set datestyle to iso; set bytea_output to hex; set extra_float_digits to 1";
+
+/// Opens server connections, signing in afresh each time.
+pub(crate) struct Connector {
+    config: Config,
+    tls: MakeRustlsConnect,
+    host: String,
+    sign_in: SignIn,
+    credentials: Arc<dyn Credentials>,
+}
+
+pub(crate) struct Connection {
+    pub client: Client,
+    pub server: ServerInfo,
+    pub link: Link,
+}
+
+/// What a run needs next to the client: the server's notices, and a way to interrupt it.
+pub(crate) struct Link {
+    pub notices: mpsc::Receiver<String>,
+    cancel_token: CancelToken,
+    tls: MakeRustlsConnect,
+    driver: JoinHandle<()>,
+}
+
+impl Connector {
+    pub(crate) async fn new(request: ConnectRequest) -> Result<Self, EngineError> {
+        let endpoint = endpoint(&request.connection.target)
+            .map_err(|error| EngineError::Unsupported(error.to_string()))?;
+        let config = configure(&request, endpoint);
+        let host = endpoint.host.clone();
+        let tls = request.connection.tls;
+        let tls = tokio::task::spawn_blocking(move || client_config(&tls))
+            .await
+            .map_err(|error| EngineError::Driver(error.to_string()))?
+            .map_err(|error| EngineError::Driver(error.to_string()))?;
+        Ok(Self {
+            config,
+            tls: MakeRustlsConnect::new(tls),
+            host,
+            sign_in: request.connection.sign_in,
+            credentials: request.credentials,
+        })
+    }
+
+    pub(crate) async fn open(&self) -> Result<Connection, EngineError> {
+        let mut config = self.config.clone();
+        match self.sign_in {
+            SignIn::None => {}
+            SignIn::Password | SignIn::AwsIam { .. } => {
+                config.password(self.credentials.password().await?.expose_secret());
+            }
+        }
+        timeout(CONNECT_TIMEOUT, self.connect(&config))
+            .await
+            .or(Err(EngineError::Unreachable {
+                host: self.host.clone(),
+            }))?
+            .map_err(|error| while_connecting(&error, &self.host))
+    }
+
+    async fn connect(&self, config: &Config) -> Result<Connection, tokio_postgres::Error> {
+        let (client, connection) = config.connect(self.tls.clone()).await?;
+        let server = server_info(&connection);
+        let (sender, notices) = mpsc::channel(NOTICE_BUFFER);
+        let link = Link {
+            notices,
+            cancel_token: client.cancel_token(),
+            tls: self.tls.clone(),
+            driver: tokio::spawn(drive(connection, sender)),
+        };
+        client.batch_execute(SESSION_SETTINGS).await?;
+        Ok(Connection {
+            client,
+            server,
+            link,
+        })
+    }
+}
+
+impl Connection {
+    /// Says goodbye, so the server rolls back an open transaction before this returns.
+    pub(crate) async fn close(self) {
+        drop(self.client);
+        // It can only fail by being aborted, and then the socket is closed too.
+        self.link.driver.await.unwrap_or(());
+    }
+}
+
+impl Link {
+    pub(crate) async fn cancel_statement(&self) -> Result<(), PostgresError> {
+        timeout(
+            CONNECT_TIMEOUT,
+            self.cancel_token.cancel_query(self.tls.clone()),
+        )
+        .await
+        .or(Err(PostgresError::Unresponsive))?
+        .map_err(PostgresError::Server)
+    }
+
+    /// Drops the socket without waiting for the server.
+    pub(crate) fn cut(&self) {
+        self.driver.abort();
+    }
+}
+
+/// Several hosts would need a tunnel and an RDS token for each, so there is exactly one.
+/// A leading slash would mean a Unix socket.
+pub(crate) fn endpoint(target: &Target) -> Result<&HostPort, SpecError> {
+    match target.hosts.as_slice() {
+        [endpoint]
+            if endpoint.port != 0
+                && !endpoint.host.is_empty()
+                && !endpoint.host.starts_with('/') =>
+        {
+            Ok(endpoint)
+        }
+        _ => Err(SpecError::UnknownUrl),
+    }
+}
+
+fn configure(request: &ConnectRequest, endpoint: &HostPort) -> Config {
+    let target = &request.connection.target;
+    let mut config = Config::new();
+    config
+        .host(&endpoint.host)
+        .port(request.dial.map_or(endpoint.port, |dial| dial.port()))
+        .application_name(&request.application_name)
+        .options(startup_options(&target.options))
+        .ssl_mode(match request.connection.tls {
+            Tls::Off => SslMode::Disable,
+            Tls::Unverified | Tls::Verified { .. } => SslMode::Require,
+        });
+    // `host` stays the real name, because that is what TLS checks.
+    if let Some(dial) = request.dial {
+        config.hostaddr(dial.ip());
+    }
+    if let Some(user) = &target.user {
+        config.user(user);
+    }
+    if let Some(database) = &target.database {
+        config.dbname(database);
+    }
+    config
+}
+
+fn startup_options(options: &[(String, String)]) -> String {
+    let settings: Vec<_> = options
+        .iter()
+        .filter_map(|(name, value)| match name.as_str() {
+            "options" => Some(value.clone()),
+            "search_path" => Some(format!(
+                "-c search_path={}",
+                value.replace('\\', "\\\\").replace(' ', "\\ ")
+            )),
+            _ => None,
+        })
+        .collect();
+    settings.join(" ")
+}
+
+fn server_info<S, T>(connection: &tokio_postgres::Connection<S, T>) -> ServerInfo
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    T: AsyncRead + AsyncWrite + Unpin,
+{
+    ServerInfo {
+        version: connection
+            .parameter("server_version")
+            .unwrap_or("unknown")
+            .to_owned(),
+        signed_in_as: connection
+            .parameter("session_authorization")
+            .map(str::to_owned),
+    }
+}
+
+async fn drive<S, T>(
+    mut connection: tokio_postgres::Connection<S, T>,
+    notices: mpsc::Sender<String>,
+) where
+    S: AsyncRead + AsyncWrite + Unpin,
+    T: AsyncRead + AsyncWrite + Unpin,
+{
+    while let Some(Ok(message)) = poll_fn(|context| connection.poll_message(context)).await {
+        if let AsyncMessage::Notice(notice) = message {
+            // The shared connection has nobody listening.
+            notices
+                .send(notice.message().to_owned())
+                .await
+                .unwrap_or(());
+        }
+    }
+}
