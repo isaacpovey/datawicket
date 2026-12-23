@@ -42,6 +42,8 @@ pub enum RunOutcome {
     Failed,
     Cancelled,
     Refused,
+    /// The connection or the app went away, so the server may or may not have run it.
+    Lost,
 }
 
 /// A finished decision. Requests still waiting are never saved, so nothing on disk can approve one.

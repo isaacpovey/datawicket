@@ -99,6 +99,26 @@ async fn history_keeps_the_last_ten_thousand_entries() {
 }
 
 #[tokio::test]
+async fn every_outcome_comes_back_as_it_was_saved() {
+    let test = TestStore::new().await;
+    let history = History::new(test.store.clone());
+    for outcome in [
+        RunOutcome::Succeeded,
+        RunOutcome::Failed,
+        RunOutcome::Cancelled,
+        RunOutcome::Refused,
+        RunOutcome::Lost,
+    ] {
+        let saved = HistoryEntry {
+            outcome,
+            ..entry("select 1")
+        };
+        history.record(saved.clone()).await.unwrap();
+        assert!(history.load().await.unwrap().first() == Some(&saved));
+    }
+}
+
+#[tokio::test]
 async fn deleting_a_connection_keeps_text_and_history() {
     let test = TestStore::new().await;
     let connections = Connections::new(test.store.clone());
