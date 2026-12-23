@@ -111,6 +111,8 @@ async fn objects_that_would_lose_fields_are_refused() {
         "Object.setPrototypeOf(new (class { #id = 1 })(), null)",
         "Object.setPrototypeOf(new (class { #id() {} })(), Object.prototype)",
         "new (class extends Array { #id = 1 })()",
+        "(Object.prototype[1] = 'inherited', Object.assign([1, , 3], { _id: 1 }))",
+        "JSON.rawJSON('1')",
     ];
     for value in refused {
         for source in [

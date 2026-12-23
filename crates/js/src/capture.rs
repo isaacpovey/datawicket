@@ -6,8 +6,9 @@ use crate::{
     host_class::{HostHandle, define_hidden},
     intrinsics::{Intrinsics, throw_stopped},
     limits::VALUE_DEPTH_LIMIT,
-    read::{cut_below, display_text, read_for_display},
+    read::{display_text, read_for_display},
     run::ScriptEvent,
+    show::cut_below,
     statements::Capture,
     unfit::Unfit,
 };

@@ -1,6 +1,5 @@
 use std::{rc::Rc, sync::Arc};
 
-use datawicket_core::value::Value;
 use rquickjs::{
     Atom, Class, Ctx, Exception, Function, JsLifetime, Object, Result, Value as JsValue,
     atom::PredefinedAtom,
@@ -84,13 +83,17 @@ impl<'js> JsClass<'js> for HostHandle {
         if key.to_value()?.is_symbol() {
             return nothing;
         }
-        let name = key.to_string()?;
         // `await` asks any object for this
-        if name == "then" {
+        if key == Atom::from_predefined(ctx.clone(), PredefinedAtom::Then) {
             return nothing;
         }
-        let arguments = vec![Value::Text(name)];
-        let reply = handle.call(ctx, HostCall { method, arguments })?;
+        let name = Argument {
+            name: "the name",
+            value: &key.to_js_string()?.into_value(),
+        };
+        let reply = with_arguments(ctx, std::iter::once(name), |arguments| {
+            handle.call(ctx, HostCall { method, arguments })
+        })?;
         write_reply(ctx, reply)
     }
 }

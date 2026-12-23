@@ -11,7 +11,7 @@ use crate::{
     host_class::HostHandle,
     intrinsics::{Intrinsics, throw_stopped},
     limits::VALUE_DEPTH_LIMIT,
-    show::Shown,
+    show::{BoundedText, Shown},
     unfit::{ReadError, Step, Unfit},
     value_class::ValueObject,
 };
@@ -128,57 +128,6 @@ fn throw_undisplayed(ctx: &Ctx<'_>, error: ReadError) -> Error {
     match Intrinsics::of(ctx) {
         Ok(intrinsics) => throw_stopped(ctx, intrinsics.session.stop(ScriptError::TooMuchOutput)),
         Err(error) => error,
-    }
-}
-
-/// Refuses to grow past its limit, since escapes can make text many times longer.
-struct BoundedText {
-    text: String,
-    limit: usize,
-}
-
-impl Write for BoundedText {
-    fn write_str(&mut self, part: &str) -> fmt::Result {
-        if self.text.len() + part.len() > self.limit {
-            return Err(fmt::Error);
-        }
-        self.text.push_str(part);
-        Ok(())
-    }
-}
-
-/// Shows a host's value with the depth limit of the script's own values.
-pub(crate) fn cut_below(value: Value, levels: usize) -> Value {
-    match value {
-        Value::Array(_) | Value::Document(_) if levels == 0 => Unfit::TooDeep.into_shown(),
-        Value::Array(items) => Value::Array(
-            items
-                .into_iter()
-                .map(|item| cut_below(item, levels - 1))
-                .collect(),
-        ),
-        Value::Document(fields) => Value::Document(
-            fields
-                .into_iter()
-                .map(|(key, field)| (key, cut_below(field, levels - 1)))
-                .collect(),
-        ),
-        value @ (Value::Null
-        | Value::Bool(_)
-        | Value::Int32(_)
-        | Value::Int64(_)
-        | Value::Double(_)
-        | Value::Decimal(_)
-        | Value::Text(_)
-        | Value::Bytes(_)
-        | Value::Uuid(_)
-        | Value::Date(_)
-        | Value::Time(_)
-        | Value::Timestamp(_)
-        | Value::TimestampTz(_)
-        | Value::Json(_)
-        | Value::ObjectId(_)
-        | Value::Tagged { .. }) => value,
     }
 }
 
@@ -317,11 +266,16 @@ impl<'a, 'js> Reader<'a, 'js> {
 
     /// Dropping a field quietly could turn a narrow filter into one that matches everything.
     fn refuse_fields_past(&self, object: &Object<'js>, expected: usize) -> Result<(), ReadError> {
-        let all = Filter::new().string().symbol().private();
-        if self.purpose == Purpose::Argument && object.own_keys::<Atom>(all).count() != expected {
-            return Err(Unfit::LostField.into());
+        if self.purpose == Purpose::Display {
+            return Ok(());
         }
-        Ok(())
+        let count = object
+            .own_keys::<Atom>(Filter::new().string().symbol().private())
+            .try_fold(0, |count, key| key.map(|_key| count + 1))?;
+        match count == expected {
+            true => Ok(()),
+            false => Err(Unfit::LostField.into()),
+        }
     }
 
     fn nested(
@@ -344,14 +298,36 @@ impl<'a, 'js> Reader<'a, 'js> {
     fn array(&mut self, array: &Array<'js>) -> Result<Value, ReadError> {
         let items = (0..array.len())
             .map(|index| {
-                let key = u32::try_from(index).map_err(|_huge| ReadError::TooLarge)?;
-                self.property(array, Atom::from_u32(self.ctx.clone(), key)?)
+                self.property(array, self.index(index)?)
                     .map_err(|error| error.inside(|| Step::Index(index)))
             })
             .collect::<Result<_, _>>()?;
         // Only now, so that a hole is reported as one. The one other field is `length`
         self.refuse_fields_past(array, array.len() + 1)?;
+        self.refuse_inherited_items(array)?;
         Ok(Value::Array(items))
+    }
+
+    /// A hole takes its value from the prototype, and leaves room for a field nobody counted.
+    fn refuse_inherited_items(&self, array: &Array<'js>) -> Result<(), ReadError> {
+        let last = match (self.purpose, array.len().checked_sub(1)) {
+            (Purpose::Display, _) | (Purpose::Argument, None) => return Ok(()),
+            (Purpose::Argument, Some(last)) => last,
+        };
+        // Indexes come first and in order, so none is missing if the last one is in its place
+        let key = array
+            .own_keys::<Atom>(Filter::new().string())
+            .nth(last)
+            .transpose()?;
+        match key == Some(self.index(last)?) {
+            true => Ok(()),
+            false => Err(Unfit::LostField.into()),
+        }
+    }
+
+    fn index(&self, index: usize) -> Result<Atom<'js>, ReadError> {
+        let index = u32::try_from(index).map_err(|_huge| ReadError::TooLarge)?;
+        Ok(Atom::from_u32(self.ctx.clone(), index)?)
     }
 
     fn document(&mut self, object: &Object<'js>) -> Result<Value, ReadError> {

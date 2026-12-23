@@ -34,8 +34,9 @@ Left as they are, because they are rare or only change what is shown:
 - Running out of memory shows as `null` inside a script, so `throw null` is reported as out of memory. A script that catches it can go on within the limit.
 - An error position is missing when a script throws something other than an `Error`. A script can fake it with `Error.prepareStackTrace` or an odd function name.
 - Reporting `var x = 1` reads `x` once more, which runs a getter if the script defined one on `globalThis`.
+- A string that spans lines at the very start of a script gets no result, because reporting it would move the positions of later errors.
 - A label joins its lines and collapses spaces, also inside strings.
-- A generator or a built-in iterator is sent as `{}` if the script replaced its prototype with a plain one. A script can send `{}` anyway.
+- A generator, a built-in iterator or a call site from a stack is sent as `{}` if the script replaced its prototype with a plain one. A script can send `{}` anyway.
 - A few scripts without semicolons are refused with a request to add them, when it is not certain where a statement ends.
 - After a stop, a script gets 100 ms to end before its stream is closed.
 - Parsing a script of 1 MB can use about 490 MB for a moment.

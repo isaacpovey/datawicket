@@ -39,14 +39,15 @@ pub(crate) struct Intrinsics<'js> {
 ///
 /// The one safe way to tell a `Map` or a `Date` from a plain object, whatever its prototype,
 /// is to try a method that fails on anything else. Making the error would run the script's
-/// own `Error.prepareStackTrace`, so that is off meanwhile. Generators and the iterators of
-/// built-ins have no method that is harmless to try.
+/// own `Error.prepareStackTrace`, so that is off meanwhile. Generators, the iterators of
+/// built-ins and the call sites of a stack have no method that is harmless to try.
 const TAKE_BUILT_INS: &str = "(() => {
     const own = Object.getOwnPropertyDescriptor;
     const getter = (built, name) => own(built.prototype, name).get;
     const asIntN = BigInt.asIntN;
     const apply = Reflect.apply;
     const isView = ArrayBuffer.isView;
+    const isRawJson = JSON.isRawJSON;
     const error = Error;
     const limit = own(Error, 'stackTraceLimit');
     const prepare = own(Error, 'prepareStackTrace');
@@ -77,7 +78,7 @@ const TAKE_BUILT_INS: &str = "(() => {
     const passes = (test, object) => {
         try { apply(test, object, [key]); return true; } catch { return false; }
     };
-    const isBuiltIn = object => isView(object) || withoutStacks(() => {
+    const isBuiltIn = object => isView(object) || isRawJson(object) || withoutStacks(() => {
         for (let i = 0; i < tests.length; i++) if (passes(tests[i], object)) return true;
         return false;
     });

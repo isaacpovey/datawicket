@@ -262,6 +262,7 @@ async fn the_arguments_of_calls_in_progress_share_one_limit() {
             get inner() { attempt('inner', () => shop.send(ten)); return 1 },
         }));
         attempt('id', () => shop.send({ ten, get id() { return ObjectId(ten) } }));
+        attempt('name', () => shop.send({ ten, get id() { return shop['x'.repeat(2 ** 25)] } }));
         attempt('next', () => shop.send(ten));
     }";
     let shop = Default::default();
@@ -275,6 +276,7 @@ async fn the_arguments_of_calls_in_progress_share_one_limit() {
             "inner RangeError",
             "outer",
             "id RangeError",
+            "name RangeError",
             "next"
         ]
     );

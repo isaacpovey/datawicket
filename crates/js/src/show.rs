@@ -4,6 +4,8 @@ use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use datawicket_core::value::Value;
 use time::{OffsetDateTime, UtcOffset};
 
+use crate::unfit::Unfit;
+
 /// Writes a value the way it would be typed in a script.
 pub(crate) struct Shown<'a>(pub &'a Value);
 
@@ -135,5 +137,56 @@ pub(crate) fn shorten(text: &str, limit: usize) -> String {
             .take(limit.saturating_sub(1))
             .chain(['…'])
             .collect(),
+    }
+}
+
+/// Refuses to grow past its limit, since escapes can make text many times longer.
+pub(crate) struct BoundedText {
+    pub text: String,
+    pub limit: usize,
+}
+
+impl fmt::Write for BoundedText {
+    fn write_str(&mut self, part: &str) -> fmt::Result {
+        if self.text.len() + part.len() > self.limit {
+            return Err(fmt::Error);
+        }
+        self.text.push_str(part);
+        Ok(())
+    }
+}
+
+/// Shows a host's value with the depth limit of the script's own values.
+pub(crate) fn cut_below(value: Value, levels: usize) -> Value {
+    match value {
+        Value::Array(_) | Value::Document(_) if levels == 0 => Unfit::TooDeep.into_shown(),
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .map(|item| cut_below(item, levels - 1))
+                .collect(),
+        ),
+        Value::Document(fields) => Value::Document(
+            fields
+                .into_iter()
+                .map(|(key, field)| (key, cut_below(field, levels - 1)))
+                .collect(),
+        ),
+        value @ (Value::Null
+        | Value::Bool(_)
+        | Value::Int32(_)
+        | Value::Int64(_)
+        | Value::Double(_)
+        | Value::Decimal(_)
+        | Value::Text(_)
+        | Value::Bytes(_)
+        | Value::Uuid(_)
+        | Value::Date(_)
+        | Value::Time(_)
+        | Value::Timestamp(_)
+        | Value::TimestampTz(_)
+        | Value::Json(_)
+        | Value::ObjectId(_)
+        | Value::Tagged { .. }) => value,
     }
 }
