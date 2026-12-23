@@ -12,9 +12,9 @@ use datawicket_core::{
     connection::TabId,
     edit::{PlannedEdit, RowEdit},
     engine::{
-        EditRequest, EngineError, Prepared, Preview, RunHandle, RunRequest, ServerInfo, Session,
+        EditRequest, EngineError, Prepared, Preview, PreviewRequest, RunHandle, RunRequest,
+        ServerInfo, Session,
     },
-    operation::Operation,
 };
 use futures_util::future::try_join_all;
 use tokio::{sync::mpsc, time::timeout};
@@ -184,8 +184,8 @@ impl Session for PostgresSession {
         })
     }
 
-    async fn preview(&self, operation: &Operation) -> Result<Preview, EngineError> {
-        let preview = async |client: &mut Client| preview::preview(client, operation).await;
+    async fn preview(&self, request: PreviewRequest) -> Result<Preview, EngineError> {
+        let preview = async |client: &mut Client| preview::preview(client, &request).await;
         match self.with_spare(preview).await {
             Err(EngineError::TimedOut(_)) => Ok(preview::unknown()),
             outcome => outcome,

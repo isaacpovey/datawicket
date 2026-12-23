@@ -43,7 +43,7 @@ impl NewValue {
                 Some(source) => source.new_value(expression.clone())?,
                 None => select_value(expression.clone())?,
             };
-            if !classify::only_reads(&query, client).await? {
+            if classify::label_read(&query, client).await?.is_none() {
                 return Self::text(type_name, value_text(expression.clone())?);
             }
         }

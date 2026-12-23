@@ -9,7 +9,7 @@ mod shape;
 use std::time::Duration;
 
 use datawicket_core::{
-    engine::{EngineError, Matched, Preview},
+    engine::{EngineError, Gate, Matched, Preview, PreviewRequest},
     operation::Operation,
 };
 use pg_query::protobuf::RangeVar;
@@ -34,16 +34,17 @@ const SAMPLE_ROWS: u8 = 20;
 /// Never calls a volatile function, not even in the read-only transaction all of this runs in.
 pub(crate) async fn preview(
     client: &mut Client,
-    operation: &Operation,
+    request: &PreviewRequest,
 ) -> Result<Preview, EngineError> {
     let deadline = Instant::now() + TIME_LIMIT;
     let work = async {
         let transaction = client.build_transaction().read_only(true).start().await?;
         let previewer = Previewer {
             client: transaction.client(),
+            gate: &*request.gate,
             deadline,
         };
-        let preview = match previewer.preview(operation).await {
+        let preview = match previewer.preview(&request.operation).await {
             Err(PostgresError::NotRebuilt) => unknown(),
             outcome => outcome?,
         };
@@ -70,6 +71,7 @@ fn matched(matched: Matched) -> Preview {
 
 struct Previewer<'a> {
     client: &'a Client,
+    gate: &'a dyn Gate,
     deadline: Instant,
 }
 
@@ -91,7 +93,7 @@ impl Previewer<'_> {
         };
         match shown {
             Some(preview) => Ok(preview),
-            None => Ok(matched(estimate::estimate(self.client, statement).await?)),
+            None => Ok(matched(self.estimate(statement).await?)),
         }
     }
 
@@ -109,13 +111,23 @@ impl Previewer<'_> {
         Ok(classify::label_one(&operation.source, self.client).await? == *operation)
     }
 
-    /// `None` when reading them would run something volatile. A cast to the type of a column
-    /// does that when the type has such a check.
+    /// Asks the gate about a query that is sent right after this. `false` when it must not be
+    /// sent, because it would run something volatile. A cast to the type of a column does that
+    /// when the type has such a check.
+    async fn admit(&self, query: &str) -> Result<bool, PostgresError> {
+        let Some(operation) = classify::label_read(query, self.client).await? else {
+            return Ok(false);
+        };
+        self.gate.admit(&operation).await?;
+        Ok(true)
+    }
+
+    /// `None` when reading them would run something volatile.
     async fn sample(&self, query: &str) -> Result<Option<Sample>, PostgresError> {
-        if !classify::only_reads(query, self.client).await? {
-            return Ok(None);
+        match self.admit(query).await? {
+            true => read(self.client, query).await.map(Some),
+            false => Ok(None),
         }
-        read(self.client, query).await.map(Some)
     }
 
     /// `None` when changing it may do something else than it says.

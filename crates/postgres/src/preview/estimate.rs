@@ -4,34 +4,29 @@ use pg_query::{
     protobuf::{DefElem, DefElemAction, ExplainStmt},
 };
 use serde_json::Value as Json;
-use tokio_postgres::Client;
 
-use super::read::read;
+use super::Previewer;
 use crate::{
-    classify,
     error::PostgresError,
     tree::{self, name, node},
 };
 
-/// How many rows the planner expects a statement to change, or to return if it changes none.
-pub(super) async fn estimate(
-    client: &Client,
-    statement: NodeEnum,
-) -> Result<Matched, PostgresError> {
-    let explain = explain(statement)?;
-    if !classify::only_reads(&explain, client).await? {
-        return Ok(Matched::Unknown);
-    }
-    let plan = read(client, &explain).await?.rows;
-    let rows = match plan.as_slice() {
-        [row] => match row.as_slice() {
-            [Value::Json(plan)] => serde_json::from_str::<Json>(plan).ok(),
+impl Previewer<'_> {
+    /// How many rows the planner expects a statement to change, or to return if it changes none.
+    pub(super) async fn estimate(&self, statement: NodeEnum) -> Result<Matched, PostgresError> {
+        let Some(plan) = self.sample(&explain(statement)?).await? else {
+            return Ok(Matched::Unknown);
+        };
+        let rows = match plan.rows.as_slice() {
+            [row] => match row.as_slice() {
+                [Value::Json(plan)] => serde_json::from_str::<Json>(plan).ok(),
+                _ => None,
+            },
             _ => None,
-        },
-        _ => None,
-    };
-    let rows = rows.and_then(|plan| expected_rows(plan.pointer("/0/Plan")?));
-    Ok(rows.map_or(Matched::Unknown, Matched::Estimate))
+        };
+        let rows = rows.and_then(|plan| expected_rows(plan.pointer("/0/Plan")?));
+        Ok(rows.map_or(Matched::Unknown, Matched::Estimate))
+    }
 }
 
 fn explain(statement: NodeEnum) -> Result<String, PostgresError> {

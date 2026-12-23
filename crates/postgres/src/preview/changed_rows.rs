@@ -46,9 +46,12 @@ impl Previewer<'_> {
         }))
     }
 
-    /// Runs nothing that the sample did not.
     async fn count(&self, source: Source<'_>) -> Result<Matched, PostgresError> {
-        match self.client.query_typed_one(&source.count()?, &[]).await {
+        let query = source.count()?;
+        if !self.admit(&query).await? {
+            return Ok(Matched::Unknown);
+        }
+        match self.client.query_typed_one(&query, &[]).await {
             Ok(row) => {
                 let count: i64 = row.try_get(0)?;
                 Ok(u64::try_from(count).map_or(Matched::Unknown, Matched::Exact))

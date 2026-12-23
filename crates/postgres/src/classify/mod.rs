@@ -45,14 +45,18 @@ pub(crate) async fn label_one(sql: &str, client: &Client) -> Result<Operation, P
     Ok(statement.label(client).await?)
 }
 
-/// Whether a query that was put together here can run without asking anyone. Being built in
-/// and harmless is not enough: a volatile function would give another answer the next time.
-pub(crate) async fn only_reads(sql: &str, client: &Client) -> Result<bool, PostgresError> {
+/// Labels a query that was put together here. `None` when it does more than read. Being built
+/// in and harmless is not enough: a volatile function would give another answer the next time.
+pub(crate) async fn label_read(
+    sql: &str,
+    client: &Client,
+) -> Result<Option<Operation>, PostgresError> {
     let Parsed { contents, .. } = only_one(sql).await?;
     let facts = Facts::look_up(client, &contents.names).await?;
     let calls_volatile = contents.execution == Execution::Runs && facts.calls_volatile();
     let operation = label::label(sql, contents, Some(&facts));
-    Ok(operation.risk == Risk::Read && !calls_volatile)
+    let only_reads = operation.risk == Risk::Read && !calls_volatile;
+    Ok(only_reads.then_some(operation))
 }
 
 async fn only_one(sql: &str) -> Result<Parsed, PostgresError> {

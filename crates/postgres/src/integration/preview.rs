@@ -1,16 +1,25 @@
-use std::time::{Duration, Instant};
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
+use async_trait::async_trait;
 use datawicket_core::{
+    catalog::{ObjectKind, ObjectRef},
     engine::{
-        EngineError,
+        EngineError, Gate,
         Matched::{self, Estimate, Exact, Unknown},
-        Preview, PreviewRow,
+        Preview, PreviewRequest, PreviewRow, Refusal,
     },
-    operation::Operation,
+    operation::{Operation, Risk},
     value::Value,
 };
 
-use super::{console::Console, on_each_version, server::Server};
+use super::{
+    console::{AllowEverything, Console},
+    on_each_version,
+    server::Server,
+};
 
 on_each_version!(
     a_delete_changes_nothing,
@@ -21,6 +30,8 @@ on_each_version!(
     names_that_need_quotes,
     a_time_limit,
     another_tab_may_mean_another_table,
+    the_gate_sees_every_query,
+    a_refused_query_is_not_sent,
 );
 
 const SCHEMA: &str = "
@@ -48,7 +59,23 @@ impl Console {
 
     async fn preview(&self, source: &str) -> Preview {
         let operation = self.operation(source).await;
-        self.session.preview(&operation).await.unwrap()
+        self.preview_of(operation).await.unwrap()
+    }
+
+    async fn preview_of(&self, operation: Operation) -> Result<Preview, EngineError> {
+        let gate = Arc::new(AllowEverything);
+        let request = PreviewRequest { operation, gate };
+        self.session.preview(request).await
+    }
+
+    async fn preview_through(
+        &self,
+        source: &str,
+        gate: Arc<Admits>,
+    ) -> Result<Preview, EngineError> {
+        let operation = self.operation(source).await;
+        let request = PreviewRequest { operation, gate };
+        self.session.preview(request).await
     }
 
     async fn matched(&self, source: &str) -> Matched {
@@ -125,7 +152,7 @@ async fn a_delete_changes_nothing(server: Server) {
     let operation = console
         .operation("delete from orders where lying(id) > 0")
         .await;
-    let refused = console.session.preview(&operation).await;
+    let refused = console.preview_of(operation).await;
     assert!(matches!(refused, Err(EngineError::Query { code: Some(code), .. }) if code == "25006"));
     assert_eq!(console.state().await, before);
     assert_eq!(
@@ -337,7 +364,7 @@ async fn a_time_limit(server: Server) {
     ] {
         let operation = console.operation(&source).await;
         let asked = Instant::now();
-        let preview = console.session.preview(&operation).await.unwrap();
+        let preview = console.preview_of(operation).await.unwrap();
         assert!(asked.elapsed() < Duration::from_secs(5));
         assert_eq!(preview.matched, Unknown);
     }
@@ -358,7 +385,7 @@ async fn another_tab_may_mean_another_table(server: Server) {
     let console = Console::with_orders(&server).await;
     let source = "delete from orders where id = 1";
     let operation = console.operation(source).await;
-    let preview = console.session.preview(&operation).await.unwrap();
+    let preview = console.preview_of(operation.clone()).await.unwrap();
     assert_eq!(preview.matched, Exact(1));
 
     console
@@ -366,7 +393,102 @@ async fn another_tab_may_mean_another_table(server: Server) {
         .await;
     let in_tab = console.label(source).await;
     assert_ne!(in_tab.objects, operation.objects);
-    let preview = console.session.preview(&in_tab).await.unwrap();
+    let preview = console.preview_of(in_tab).await.unwrap();
     assert_eq!(preview.matched, Unknown);
     assert_eq!(preview.sample, []);
+}
+
+/// Refuses everything after the first few.
+struct Admits {
+    first: usize,
+    asked: Mutex<Vec<Operation>>,
+}
+
+impl Admits {
+    fn first(first: usize) -> Arc<Self> {
+        Arc::new(Self {
+            first,
+            asked: Mutex::default(),
+        })
+    }
+
+    fn asked(&self) -> Vec<Operation> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl Gate for Admits {
+    async fn admit(&self, operation: &Operation) -> Result<(), Refusal> {
+        let mut asked = self.asked.lock().unwrap();
+        asked.push(operation.clone());
+        match asked.len() <= self.first {
+            true => Ok(()),
+            false => Err(Refusal::Denied),
+        }
+    }
+}
+
+async fn the_gate_sees_every_query(server: Server) {
+    let console = Console::with_orders(&server).await;
+    let orders = console.operation("select from orders").await.objects;
+    assert!(matches!(
+        orders.as_slice(),
+        [ObjectRef { kind: ObjectKind::Table, path }] if path[1..] == ["public", "orders"]
+    ));
+    for (source, queries, objects) in [
+        ("delete from orders where id = 1", 2, &orders[..]),
+        ("update orders set total = 0 where id = 1", 2, &orders),
+        ("insert into orders (total) select 1", 1, &orders),
+        ("select * from orders", 1, &orders),
+        (
+            "insert into customers (id) values ((select max(id) from orders))",
+            1,
+            &orders,
+        ),
+        // Computing these reads no table.
+        ("insert into orders (total) values (1)", 1, &[]),
+        ("truncate orders", 0, &[]),
+    ] {
+        let gate = Admits::first(usize::MAX);
+        console.preview_through(source, gate.clone()).await.unwrap();
+        let asked = gate.asked();
+        assert_eq!(asked.len(), queries, "{source}");
+        for operation in asked {
+            assert_eq!(operation.risk, Risk::Read, "{source}");
+            assert_eq!(operation.objects, objects, "{source}");
+            assert_ne!(operation.source, source);
+        }
+    }
+}
+
+/// The last query of each preview fails on the server, so a refusal instead of that error
+/// means it was not sent.
+async fn a_refused_query_is_not_sent(server: Server) {
+    let console = Console::with_orders(&server).await;
+    for (source, queries) in [
+        ("delete from orders where 1 / (id - id) = 0", 1),
+        // Only counting gets as far as row 50.
+        ("delete from orders where 1 / (50 - id) is not null", 2),
+        ("update orders set total = 1 / 0", 1),
+        ("insert into orders (total) values (1 / 0)", 1),
+        ("insert into orders (total) select 1 / 0", 1),
+    ] {
+        let all = Admits::first(queries);
+        let failed = console.preview_through(source, all.clone()).await;
+        assert!(
+            matches!(failed, Err(EngineError::Query { code: Some(code), .. }) if code == "22012"),
+            "{source}"
+        );
+        assert_eq!(all.asked().len(), queries, "{source}");
+
+        let refused = console
+            .preview_through(source, Admits::first(queries - 1))
+            .await;
+        assert_eq!(
+            refused,
+            Err(EngineError::Refused(Refusal::Denied)),
+            "{source}"
+        );
+    }
 }
