@@ -6,8 +6,7 @@ mod tests;
 
 use std::{
     ffi::{OsStr, OsString},
-    io,
-    net::{Ipv4Addr, SocketAddr},
+    net::SocketAddr,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -23,7 +22,7 @@ use tokio::{
 };
 use tokio_util::task::AbortOnDropHandle;
 
-use self::process_group::ProcessGroup;
+use self::process_group::{ProcessGroup, free_address};
 use crate::TunnelError;
 
 const READY_CHECK: Duration = Duration::from_millis(200);
@@ -75,7 +74,12 @@ impl SsmTunnel {
                 drop(processes);
                 Err(why_it_ended(output, request.profile).await)
             }
-            () = accepts(address) => Ok(Self { address, processes, _output: output }),
+            () = accepts(address) => {
+                match processes.listens_on(address).await.map_err(TunnelError::PortCheck)? {
+                    true => Ok(Self { address, processes, _output: output }),
+                    false => Err(TunnelError::PortTaken),
+                }
+            }
         }
     }
 
@@ -131,12 +135,6 @@ fn path_with(plugin: &Path) -> OsString {
     let inherited = std::env::var_os("PATH").unwrap_or_default();
     let folder = plugin.parent().unwrap_or(plugin).as_os_str();
     [folder, &inherited].join(OsStr::new(":"))
-}
-
-/// The plugin cannot pick a port and tell us, so another program could take
-/// this one first. The plugin then fails to start and so does the tunnel.
-fn free_address() -> io::Result<SocketAddr> {
-    std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?.local_addr()
 }
 
 async fn accepts(address: SocketAddr) {

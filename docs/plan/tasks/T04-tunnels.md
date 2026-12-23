@@ -29,7 +29,7 @@
 - Ready when the local port accepts a connection, checked every 200 ms for up to 30 s. The same limit covers opening an SSH tunnel. If the process exits first, fail at once.
 - Expired session in the output becomes `AwsSessionExpired`.
 - Start it in its own process group and stop the group. `aws` starts the plugin as a child, which otherwise stays running. Kill the group before collecting its first process, so the id cannot belong to something else by then.
-- Known limit: another local program could take the port before the plugin does and be taken for the tunnel. Verified TLS to the database protects against that. T28 checks what `aws` does when it cannot take the port.
+- Another local program could take the port before the plugin does. Once the port accepts, `lsof` checks that our process group is the one listening. Otherwise the tunnel fails with `PortTaken`.
 
 ## Done when
 

@@ -14,7 +14,6 @@ Record the results in the PR without host names or account ids.
 - [ ] Expired session: the form, a console tab, and an agent call each offer sign-in and then carry on.
 - [ ] Leave a tab open for 20 minutes, then query. A new connection gets a new token.
 - [ ] Sleep the Mac for 10 minutes with an SSM tunnel open, then query.
-- [ ] Start `aws ssm start-session` on a local port that is already taken. It should fail, not leave us talking to the other program.
 - [ ] App opened from Finder, not a terminal. It still finds `aws`.
 - [ ] Another account's keys exported in the environment. The named profile still wins.
 

@@ -36,6 +36,10 @@ pub enum TunnelError {
     AwsSessionExpired { profile: String },
     #[error("the AWS session ended before the tunnel was ready")]
     SessionEnded,
+    #[error("another program took the port meant for the AWS session")]
+    PortTaken,
+    #[error("cannot check which program holds the port of the AWS session")]
+    PortCheck(#[source] io::Error),
     #[error("cannot run the aws command")]
     Command(#[source] io::Error),
     #[error("cannot open a local socket")]

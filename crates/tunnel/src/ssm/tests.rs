@@ -1,4 +1,5 @@
 use std::{
+    net::Ipv4Addr,
     os::unix::fs::symlink,
     path::{Path, PathBuf},
     pin::pin,
@@ -12,6 +13,7 @@ use tempfile::TempDir;
 use tokio::{
     net::TcpListener,
     runtime::Runtime,
+    task::JoinSet,
     time::{sleep, timeout},
 };
 
@@ -89,20 +91,19 @@ impl Fakes {
         serde_json::from_str(parameters.unwrap()).unwrap()
     }
 
-    /// Does the plugin's job of listening on the port it was given.
-    async fn listen(&self) -> TcpListener {
+    async fn port(&self) -> u16 {
         let parameters = self.parameters().await;
-        let port: u16 = parameters["localPortNumber"][0]
-            .as_str()
-            .unwrap()
-            .parse()
-            .unwrap();
-        TcpListener::bind(("127.0.0.1", port)).await.unwrap()
+        let port = parameters["localPortNumber"][0].as_str();
+        port.unwrap().parse().unwrap()
     }
 
-    async fn open_ready(&self) -> (Tunnel, TcpListener) {
-        let (tunnel, listener) = tokio::join!(self.open(), self.listen());
-        (tunnel.unwrap(), listener)
+    async fn let_the_plugin_listen(&self) {
+        std::fs::write(self.path("port"), self.port().await.to_string()).unwrap();
+    }
+
+    async fn open_ready(&self) -> Tunnel {
+        let (tunnel, ()) = tokio::join!(self.open(), self.let_the_plugin_listen());
+        tunnel.unwrap()
     }
 }
 
@@ -121,16 +122,42 @@ async fn is_ready_once_the_port_accepts() {
 
     let too_early = timeout(Duration::from_secs(1), &mut opening).await;
     assert!(too_early.is_err());
-    let listener = fakes.listen().await;
+    fakes.let_the_plugin_listen().await;
     let tunnel = opening.await.unwrap();
 
-    assert_eq!(tunnel.local_address(), listener.local_addr().unwrap());
+    let expected = (Ipv4Addr::LOCALHOST, fakes.port().await).into();
+    assert_eq!(tunnel.local_address(), expected);
+}
+
+#[tokio::test]
+async fn refuses_a_port_held_by_another_program() {
+    let fakes = Fakes::new("ready.sh");
+    let take_the_port = async {
+        TcpListener::bind((Ipv4Addr::LOCALHOST, fakes.port().await))
+            .await
+            .unwrap()
+    };
+
+    let (opened, _other_program) = tokio::join!(fakes.open(), take_the_port);
+
+    assert!(matches!(opened.err().unwrap(), TunnelError::PortTaken));
+    assert_stops(fakes.plugin().await).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tunnels_opened_at_once_keep_out_of_each_others_way() {
+    let mut opening = JoinSet::new();
+    for _ in 0..16 {
+        opening.spawn(async { Fakes::new("ready.sh").open_ready().await });
+    }
+
+    opening.join_all().await;
 }
 
 #[tokio::test]
 async fn passes_hostile_values_as_plain_text() {
     let fakes = Fakes::new("ready.sh");
-    let (tunnel, _listener) = fakes.open_ready().await;
+    let tunnel = fakes.open_ready().await;
 
     let port = tunnel.local_address().port().to_string();
     assert_eq!(
@@ -238,7 +265,7 @@ async fn gives_up_when_the_port_never_accepts() {
 #[tokio::test]
 async fn dropping_the_tunnel_stops_the_plugin() {
     let fakes = Fakes::new("ready.sh");
-    let (tunnel, _listener) = fakes.open_ready().await;
+    let tunnel = fakes.open_ready().await;
     let plugin = fakes.plugin().await;
     assert!(test_kill_process(plugin).is_ok());
 
@@ -261,7 +288,7 @@ async fn cancelling_while_starting_stops_the_plugin() {
 #[tokio::test]
 async fn a_plugin_left_by_aws_is_stopped_too() {
     let fakes = Fakes::new("ready.sh");
-    let (tunnel, _listener) = fakes.open_ready().await;
+    let tunnel = fakes.open_ready().await;
     let plugin = fakes.plugin().await;
     let aws = getpgid(Some(plugin)).unwrap();
 
@@ -282,9 +309,9 @@ fn stops_the_plugin_when_the_runtime_shuts_down() {
     let outside = Runtime::new().unwrap();
     let owned_by_a_task = Runtime::new().unwrap();
     let plugin = owned_by_a_task.block_on(async {
-        let (tunnel, listener) = fakes.open_ready().await;
+        let tunnel = fakes.open_ready().await;
         tokio::spawn(async move {
-            let _kept = (tunnel, listener);
+            let _kept = tunnel;
             std::future::pending::<()>().await;
         });
         fakes.plugin().await
@@ -295,7 +322,7 @@ fn stops_the_plugin_when_the_runtime_shuts_down() {
     let fakes = Fakes::new("ready.sh");
     let outlived_by_the_tunnel = Runtime::new().unwrap();
     let (tunnel, plugin) = outlived_by_the_tunnel.block_on(async {
-        let (tunnel, _listener) = fakes.open_ready().await;
+        let tunnel = fakes.open_ready().await;
         (tunnel, fakes.plugin().await)
     });
     drop(outlived_by_the_tunnel);
