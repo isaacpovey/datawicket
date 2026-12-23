@@ -24,6 +24,8 @@ pub(crate) struct Label {
     pub traits: BTreeSet<Trait>,
     /// What the command is about comes first.
     pub objects: Vec<ObjectRef>,
+    /// Those among them that may be a view, whose pipeline the server then runs too.
+    pub reads: Vec<ObjectRef>,
 }
 
 impl Label {
@@ -32,6 +34,7 @@ impl Label {
             risk,
             traits: BTreeSet::new(),
             objects: vec![],
+            reads: vec![],
         }
     }
 
@@ -69,6 +72,13 @@ impl Label {
         }
     }
 
+    fn reading(object: ObjectRef) -> Self {
+        Self {
+            reads: vec![object.clone()],
+            ..Self::on(object)
+        }
+    }
+
     pub(crate) fn and(mut self, other: Self) -> Self {
         self.risk = self.risk.max(other.risk);
         self.traits.extend(other.traits);
@@ -78,6 +88,7 @@ impl Label {
             .filter(|object| !self.objects[..known].contains(object))
             .collect();
         self.objects.extend(new);
+        self.reads.extend(other.reads);
         self
     }
 

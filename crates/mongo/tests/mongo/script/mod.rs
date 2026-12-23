@@ -1,6 +1,8 @@
-//! What a script would send, seen from the gate. Nothing here reaches a server.
+//! What a script would send, seen from the gate. The server here only knows which collections are
+//! views.
 
 mod risk;
+mod views;
 
 use std::{
     collections::BTreeSet,
@@ -12,19 +14,22 @@ use std::{
 use async_trait::async_trait;
 use datawicket_core::{
     catalog::{ObjectKind, ObjectRef},
-    connection::TabId,
-    engine::{EngineError, Gate, Limits, Refusal, RunEvent, RunRequest},
+    connection::{TabId, Target},
+    engine::{Engine, EngineError, Gate, Limits, Refusal, RunEvent, RunRequest, Session},
     operation::{
         Operation,
         Risk::{Change, High, Read},
         Trait::NotUnderstood,
     },
 };
-use mongodb::{Client, options::ClientOptions};
+use datawicket_mongo::MongoEngine;
+use mongodb::bson::{Document, RawDocument};
 use tokio_util::sync::CancellationToken;
 
-use super::{Connected, Scripts, prepare};
-use crate::error::Failures;
+use crate::{
+    hostile_server::{documents, listening, name_of},
+    support::{direct, request as connect, target},
+};
 
 /// Remembers what it is asked, and refuses it.
 #[derive(Default)]
@@ -43,8 +48,29 @@ struct Attempt {
     outcome: Result<(), EngineError>,
 }
 
+fn only_plain_collections(command: &RawDocument) -> Document {
+    match name_of(command) {
+        "listCollections" => documents(vec![]),
+        name => panic!("sent {name}"),
+    }
+}
+
+async fn on_server(
+    answers: impl Fn(&RawDocument) -> Document + Send + Sync + 'static,
+) -> Arc<dyn Session> {
+    let target = Target {
+        database: Some("shop".to_owned()),
+        ..target(vec![listening(answers).await])
+    };
+    let engine = MongoEngine::default();
+    engine.connect(connect(direct(target))).await.unwrap()
+}
+
 async fn attempt(source: &str) -> Attempt {
-    let options = ClientOptions::parse("mongodb://127.0.0.1:1").await.unwrap();
+    attempt_on(&*on_server(only_plain_collections).await, source).await
+}
+
+async fn attempt_on(session: &dyn Session, source: &str) -> Attempt {
     let gate = Arc::new(Refusing::default());
     let request = RunRequest {
         tab: TabId::generate(),
@@ -58,12 +84,7 @@ async fn attempt(source: &str) -> Attempt {
         gate: gate.clone(),
         cancel: CancellationToken::new(),
     };
-    let connected = Connected {
-        client: Client::with_options(options).unwrap(),
-        failures: Arc::new(Failures::of("nowhere".to_owned())),
-        closed: CancellationToken::new(),
-    };
-    let mut run = Scripts::on("shop").run(connected, request);
+    let mut run = session.run(request).await.unwrap();
     let mut outcome = None;
     while let Some(event) = run.events.recv().await {
         if let RunEvent::Finished(result) = event {
@@ -266,8 +287,9 @@ async fn a_script_cannot_catch_a_refusal() {
     assert_eq!(asked(source).await.summary, "drop a");
 }
 
-#[test]
-fn a_script_gets_a_guess_before_it_runs() {
+#[tokio::test]
+async fn a_script_gets_a_guess_before_it_runs() {
+    let session = on_server(only_plain_collections).await;
     let not_understood = BTreeSet::from([NotUnderstood]);
     let cases = [
         ("db.carts.find({ a: 1 })", Read, BTreeSet::new()),
@@ -289,7 +311,7 @@ fn a_script_gets_a_guess_before_it_runs() {
         ("db.carts['\\x64rop']()", High, not_understood),
     ];
     for (source, risk, traits) in cases {
-        let guess = prepare(source);
+        let guess = session.prepare(source).await.unwrap();
         assert!(!guess.complete);
         let [operation] = guess.operations.as_slice() else {
             panic!("{source}");

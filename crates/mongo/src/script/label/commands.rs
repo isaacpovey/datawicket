@@ -13,6 +13,8 @@ const ON_ANY_COMMAND: &str = "comment maxTimeMS readConcern writeConcern";
 #[derive(Clone, Copy)]
 enum Subject {
     Collection,
+    /// A collection of which no document is read.
+    CollectionItself,
     /// The name of a collection, or a number for the whole database.
     CollectionOrNumber,
     Anything,
@@ -51,8 +53,8 @@ const READS: [Read; 17] = [
         "collation hint limit query skip",
     ),
     read("distinct", Subject::Collection, "collation hint key query"),
-    read("listIndexes", Subject::Collection, "cursor"),
-    read("collStats", Subject::Collection, "scale"),
+    read("listIndexes", Subject::CollectionItself, "cursor"),
+    read("collStats", Subject::CollectionItself, "scale"),
     read(
         "listCollections",
         Subject::Anything,
@@ -175,11 +177,16 @@ impl Command<'_> {
         let subject = match (known.subject, self.subject) {
             (Subject::Collection | Subject::CollectionOrNumber, Bson::String(_)) => self
                 .collection()
+                .map_or_else(Label::not_understood, Label::reading),
+            (Subject::CollectionItself, Bson::String(_)) => self
+                .collection()
                 .map_or_else(Label::not_understood, Label::on),
             (Subject::CollectionOrNumber, Bson::Int32(1)) | (Subject::Anything, _) => {
                 Label::on(database(self.database))
             }
-            (Subject::Collection | Subject::CollectionOrNumber, _) => Label::not_understood(),
+            (Subject::Collection | Subject::CollectionItself | Subject::CollectionOrNumber, _) => {
+                Label::not_understood()
+            }
         };
         subject.and(self.has_only(known.fields))
     }

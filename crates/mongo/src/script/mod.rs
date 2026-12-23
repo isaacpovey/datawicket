@@ -16,8 +16,6 @@ mod results;
 mod run;
 mod schema;
 mod target;
-#[cfg(test)]
-mod tests;
 mod types;
 mod writes;
 

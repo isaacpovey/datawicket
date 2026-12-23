@@ -3,6 +3,7 @@
 mod playground;
 mod reading;
 mod stopping;
+mod views;
 mod writing;
 
 use std::{

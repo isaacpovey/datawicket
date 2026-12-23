@@ -56,6 +56,7 @@ impl Statement {
             risk,
             traits,
             objects,
+            reads: _,
         } = label(database, &call.command);
         Ok(Self {
             operation: Operation {

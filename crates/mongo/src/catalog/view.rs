@@ -1,7 +1,8 @@
 //! What the server runs when somebody reads a view.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
+use datawicket_core::catalog::ObjectRef;
 use mongodb::bson::{Bson, Document, RawDocument, RawDocumentBuf, doc};
 
 use super::{
@@ -33,6 +34,11 @@ pub(crate) enum JavaScript {
 
 type Names = BTreeSet<String>;
 
+struct Views<'a> {
+    database: &'a str,
+    names: Names,
+}
+
 /// Whether reading this makes the server run JavaScript, which it does without a time limit.
 /// Only a view takes another command to find out.
 pub(super) async fn javascript(
@@ -43,30 +49,78 @@ pub(super) async fn javascript(
     match kind {
         CollectionKind::Collection | CollectionKind::TimeSeries => Ok(JavaScript::Absent),
         CollectionKind::View => {
-            let found = if_available(in_view(reader, namespace).await)?;
+            let views = Views {
+                database: &namespace.database,
+                names: Names::from([namespace.collection.clone()]),
+            };
+            let found = if_available(in_views(reader, views).await)?;
             Ok(found.unwrap_or(JavaScript::Possible))
         }
     }
 }
 
-async fn in_view(reader: Reader<'_>, view: &Namespace) -> Result<JavaScript, CatalogError> {
-    let mut listed = vec![view.options(reader).await?];
-    let mut seen = Names::from([view.collection.clone()]);
+/// The same for everything that one command reads. It takes a command for each database to see
+/// whether there are views, and no more when there are none.
+pub(crate) async fn javascript_in_any(
+    reader: Reader<'_>,
+    read: &[ObjectRef],
+) -> Result<JavaScript, CatalogError> {
+    let mut databases = BTreeMap::<&str, Names>::new();
+    for object in read {
+        if let [database, name] = object.path.as_slice() {
+            databases.entry(database).or_default().insert(name.clone());
+        }
+    }
+    for (database, names) in databases {
+        let read = Views { database, names };
+        match if_available(in_views_among(reader, read).await)? {
+            Some(JavaScript::Absent) => {}
+            Some(JavaScript::Possible) | None => return Ok(JavaScript::Possible),
+        }
+    }
+    Ok(JavaScript::Absent)
+}
+
+async fn in_views_among(reader: Reader<'_>, read: Views<'_>) -> Result<JavaScript, CatalogError> {
+    let document = doc! {
+        "listCollections": 1,
+        "filter": { "name": { "$in": Vec::from_iter(read.names) } },
+        "nameOnly": true,
+        "authorizedCollections": true,
+    };
+    let database = read.database;
+    let listed = reader.all(Command { database, document }).await?;
+    let mut names = Names::new();
+    for listed in listed {
+        if CollectionKind::of(&listed)? == CollectionKind::View {
+            let name = listed.get_str("name").or(Err(CatalogError::Malformed))?;
+            names.insert(name.to_owned());
+        }
+    }
+    match names.is_empty() {
+        true => Ok(JavaScript::Absent),
+        false => in_views(reader, Views { database, names }).await,
+    }
+}
+
+async fn in_views(reader: Reader<'_>, views: Views<'_>) -> Result<JavaScript, CatalogError> {
+    let Views { database, names } = views;
+    let mut new = Vec::from_iter(names);
+    let mut seen = Names::new();
     let mut bytes = 0;
-    for _ in 0..MAX_LEVELS {
+    for _ in 0..=MAX_LEVELS {
+        seen.extend(new.iter().cloned());
+        let document = doc! { "listCollections": 1, "filter": { "name": { "$in": new } } };
+        let listed = reader.all(Command { database, document }).await?;
         bytes += listed.iter().map(|it| it.as_bytes().len()).sum::<usize>();
         let all_read = (bytes <= MAX_BYTES).then(|| all_read_by(&listed)).flatten();
         let Some(read) = all_read else {
             return Ok(JavaScript::Possible);
         };
-        let new = Vec::from_iter(&read - &seen);
+        new = Vec::from_iter(&read - &seen);
         if new.is_empty() {
             return Ok(JavaScript::Absent);
         }
-        seen.extend(read);
-        let document = doc! { "listCollections": 1, "filter": { "name": { "$in": new } } };
-        let database = &view.database;
-        listed = reader.all(Command { database, document }).await?;
     }
     Ok(JavaScript::Possible)
 }

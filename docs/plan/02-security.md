@@ -160,6 +160,7 @@ What a label cannot tell:
 - A filter that names a field can still match everything, as in `{ _id: { $exists: true } }`. We do not find those.
 - A collection with `$` in its name is not understood, because the server's own ones, such as `$cmd`, have hidden meanings.
 - A script cannot set `comment`, or ask for a write without an answer (`w: 0`).
+- The server runs a view's own pipeline for whoever reads it. So before each operation that reads documents, we ask which of the collections it names are views, and what their pipelines hold. With JavaScript, or when a pipeline cannot be read, the operation is at least a Change with `HiddenEffects`. This is asked anew for each operation, because the answer can change, and takes one round trip for each database when there are no views. Those are fixed commands. Someone can still replace a collection between the question and the read.
 - The gate sees an operation when it starts. More of a cursor's documents are fetched without asking again.
 - When a script ends, everything it still does on the server is stopped with `$currentOp` and `killOp`. These are fixed commands: they find the work by a comment that is unique to the run.
 

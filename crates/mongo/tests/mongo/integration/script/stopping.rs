@@ -41,6 +41,7 @@ const SLOW: &[&str] = &[
     "db.slow.findOneAndDelete({ $where: 'sleep(1000)' })",
     "db.runCommand({ aggregate: 'slow', pipeline: [{ $match: slow }], cursor: { batchSize: 200 } })",
     "for (const it of db.slow.find(slow).batchSize(1)) print(it)",
+    "db.slow_view.find().toArray()",
 ];
 
 impl Playground {
@@ -48,6 +49,10 @@ impl Playground {
         let playground = Self::start(version).await;
         let fill = "db.slow.insertMany(Array.from({ length: 200 }, (_, _id) => ({ _id })))";
         playground.run(fill).await.outcome.unwrap();
+        let view = format!(
+            "{FUNCTION} db.createCollection('slow_view', {{ viewOn: 'slow', pipeline: [{{ $match: slow }}] }})"
+        );
+        playground.run(&view).await.outcome.unwrap();
         Arc::new(playground)
     }
 

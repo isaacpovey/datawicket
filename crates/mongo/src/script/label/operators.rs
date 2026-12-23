@@ -92,6 +92,6 @@ impl Operators<'_> {
         };
         source
             .and_then(|source| self.target(source))
-            .map_or_else(Label::not_understood, Label::on)
+            .map_or_else(Label::not_understood, Label::reading)
     }
 }

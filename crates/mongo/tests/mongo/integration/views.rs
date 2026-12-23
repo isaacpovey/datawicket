@@ -16,7 +16,7 @@ use crate::support::{direct, target};
 on_each_version!(views_that_run_javascript);
 
 /// Everything after `also_plain` leads to `runs`.
-const VIEWS: &str = r#"
+pub const VIEWS: &str = r#"
 const run = { $function: { body: "function(total) { return total + 1 }", args: ["$total"], lang: "js" } };
 const id = { localField: "_id", foreignField: "_id", as: "same" };
 db.carts.insertMany([{ _id: 1, total: 5 }, { _id: 2, total: 7 }]);
@@ -46,7 +46,7 @@ pub fn page_of(view: ObjectRef) -> BrowseRequest {
 }
 
 /// How often the server was given JavaScript to run.
-async fn scripts_run(server: &Server) -> i64 {
+pub async fn scripts_run(server: &Server) -> i64 {
     let admin = server.driver().await.database("admin");
     let status = admin.run_command(doc! { "serverStatus": 1 }).await.unwrap();
     let inside = |document: &Document, name: &str| document.get_document(name).unwrap().clone();

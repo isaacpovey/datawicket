@@ -31,7 +31,10 @@ use super::{
     label::{Label, label},
     operations::Operations,
 };
-use crate::error::Failures;
+use crate::{
+    catalog::{Call, javascript_in_any},
+    error::Failures,
+};
 
 /// The script is stopped first, and what it runs is killed. The server's own limit is for when
 /// it cannot be told.
@@ -115,6 +118,8 @@ impl Run {
         let turn = self.turn().await?;
         let labels = request.commands.iter();
         let label = Label::of_all(labels.map(|command| label(&request.database, command)));
+        let views = self.views(&label).await?;
+        let label = label.and(views);
         let risk = label.risk;
         let operation = Operation {
             summary: request.summary,
@@ -139,6 +144,14 @@ impl Run {
             },
             turn,
         })
+    }
+
+    /// What the views that a command reads add to its label. The server runs their pipelines.
+    async fn views(&self, label: &Label) -> Result<Label, HostError> {
+        let call = Call::on(self.client.clone());
+        let found = javascript_in_any(call.reader(), &label.reads).await;
+        let found = found.map_err(|error| stop(error.explain(&self.failures)))?;
+        Ok(Label::of_reading(found))
     }
 
     pub(super) async fn turn(&self) -> Result<OwnedSemaphorePermit, HostError> {
