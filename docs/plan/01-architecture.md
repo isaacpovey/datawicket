@@ -113,11 +113,15 @@ The UI holds entities that receive runtime events through a channel and a `cx.sp
 | `history` | id, connection_id, agent_id (null for you), source, started_at, took_ms, rows, outcome |
 | `approvals` | id, agent_id, connection_id, source, reason, risk, asked_at, decided_at, decision |
 | `saved_queries` | id, connection_id (nullable), name, source, updated_at |
-| `tabs` | id, position, connection_id, kind, text, state (JSON) |
+| `tabs` | id, position, connection_id (nullable), kind, text, state (JSON) |
 | `catalogs` | connection_id, objects (JSON, names and types only), fetched_at |
 | `settings` | key, value (JSON) |
 
 - `seal` is explained in `02-security.md`. The `agents` seal also covers its rows in `agent_connections`.
+- `position` is shared by the folders and connections inside the same folder.
+- Deleting a connection deletes its levels, grants and catalog, and takes it from every agent. Its tabs and saved queries stay, with no connection.
+- `history` and `approvals` keep the ids of deleted connections and agents, so a query an agent ran never looks like one of yours.
+- Opening the store deletes all `temporary_grants`, so none survives a crash.
 - `approvals` is a record of finished decisions. Pending requests live only in memory, so nothing on disk can approve one.
 - Query results are never written to disk.
 - Migrations are numbered SQL files applied in order with `PRAGMA user_version`.
@@ -136,7 +140,7 @@ Compiled together on macOS 27 with cargo 1.100:
 | pg_query | 18.1.0 | Postgres's own parser |
 | rmcp | 3.17.0 | features `server`, `transport-async-rw` |
 | russh | 0.67.1 | |
-| rusqlite | 0.44.0 | feature `bundled` |
+| rusqlite | 0.44.0 | features `bundled`, `fallible_uint`, `time` |
 | aws-config, aws-sdk-rds | 1.15.0, 1.171.0 | |
 | keyring, security-framework | 4.2.0, 3.7.0 | |
 | tray-icon | 0.28.0 | |
