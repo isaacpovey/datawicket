@@ -13,7 +13,7 @@ use crate::{
     identity::{BRIDGE_NAME, Peer, TrustedBridge, own_team},
     platform::macos::AuditToken,
     socket::{listen, socket_folder},
-    stream::AgentStream,
+    stream::{AgentStream, StreamParts},
 };
 
 /// Each connection holds two open files, and macOS gives an app 256 unless it asks for more.
@@ -28,7 +28,7 @@ pub struct LinkServer {
     slots: Arc<Semaphore>,
 }
 
-/// Lets tests and examples use a socket and a bridge of their own.
+/// Lets tests use a socket and a bridge of their own.
 #[cfg(debug_assertions)]
 #[derive(Debug)]
 pub struct DevelopmentLink<'a> {
@@ -109,11 +109,11 @@ impl NewConnection {
             .or(Err(IdentityError::TookTooLong))???;
         Ok(AgentConnection {
             caller: agent.caller,
-            stream: AgentStream {
+            stream: AgentStream::new(StreamParts {
                 socket,
-                agent: agent.watch.into_async()?,
-                _slot: slot,
-            },
+                watch: agent.watch,
+                slot,
+            })?,
         })
     }
 }

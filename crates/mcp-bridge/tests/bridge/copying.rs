@@ -1,9 +1,12 @@
-use std::io::{Read, Write};
+use std::{
+    io::{Read, Write},
+    time::Duration,
+};
 
 use datawicket_link::AgentStream;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    time::timeout,
+    time::{sleep, timeout},
 };
 
 use crate::support::{App, BRIDGE, LONGEST_WAIT};
@@ -112,4 +115,24 @@ async fn the_connection_ends_when_the_agent_runs_another_program() {
     app.write("agent.pl.go", "");
     assert!(has_ended(&mut agent.stream).await);
     assert!(agent.stream.write_all(b"late").await.is_err());
+}
+
+#[tokio::test]
+async fn a_blocked_write_ends_with_the_agent() {
+    let app = App::start();
+    let script = app.write("agent.pl", "system $ENV{BRIDGE};");
+    let mut perl = app.run_perl(&script);
+    let mut agent = app.identify_next().await.unwrap();
+
+    // Nobody reads what the bridge passes on, so this fills every buffer on the way and waits.
+    let writing = tokio::spawn(async move {
+        let written = agent.stream.write_all(&[0; 16 * 1024 * 1024]).await;
+        (written, agent)
+    });
+    sleep(Duration::from_millis(300)).await;
+    assert!(!writing.is_finished());
+
+    perl.0.kill().unwrap();
+    let (written, _agent) = timeout(LONGEST_WAIT, writing).await.unwrap().unwrap();
+    assert!(written.is_err());
 }
