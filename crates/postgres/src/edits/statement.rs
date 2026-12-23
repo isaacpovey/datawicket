@@ -6,9 +6,9 @@ use datawicket_core::{
 use pg_query::{
     Node, NodeEnum,
     protobuf::{
-        AExpr, AExprKind, BoolExpr, BoolExprType, CollateClause, DeleteStmt, InsertStmt,
-        LimitOption, List, OverridingKind, ParamRef, RangeVar, ResTarget, SelectStmt, SetOperation,
-        UpdateStmt,
+        AExpr, AExprKind, BoolExpr, BoolExprType, CoalesceExpr, CollateClause, DeleteStmt,
+        InsertStmt, LimitOption, List, NullTest, NullTestType, OverridingKind, ParamRef, RangeVar,
+        ResTarget, SelectStmt, SetOperation, TypeCast, TypeName, UpdateStmt,
     },
 };
 
@@ -23,7 +23,9 @@ use crate::{
 pub(super) trait Values {
     fn value(&mut self, of: Field<'_>) -> Result<Node, PostgresError>;
 
-    /// True while the column still holds the value that was read from it.
+    /// True while the column still holds exactly the value that was read from it. `=` is not
+    /// enough. It calls `1.0` and `1.00` equal, and `'a'` and `'A'` in a `citext`. Types such as
+    /// `json` have none, and anyone can put another one first in the search path.
     fn is_unchanged(&mut self, field: Field<'_>) -> Result<Node, PostgresError>;
 }
 
@@ -42,9 +44,39 @@ impl Values for Literals {
         Ok(text.map_or_else(tree::null, |text| tree::text(&text)))
     }
 
+    /// Compares the text where equal values can have different ones.
     fn is_unchanged(&mut self, field: Field<'_>) -> Result<Node, PostgresError> {
-        let value = self.value(field)?;
-        Ok(is_not_distinct(tree::own_column(field.column), value))
+        let column = || tree::own_column(field.column);
+        let read = self.value(field)?;
+        Ok(match field.value {
+            Value::Null => is_null(BY_SEARCH_PATH.text(column())),
+            Value::Bool(_)
+            | Value::Int32(_)
+            | Value::Int64(_)
+            | Value::Bytes(_)
+            | Value::Uuid(_)
+            | Value::Date(_)
+            | Value::Time(_)
+            | Value::Timestamp(_)
+            | Value::TimestampTz(_) => BY_SEARCH_PATH.equal((column(), read)),
+            Value::Decimal(_) | Value::Json(_) => {
+                BY_SEARCH_PATH.equal((BY_SEARCH_PATH.exact_text(column()), read))
+            }
+            // A `char(4)` loses its spaces when it becomes text.
+            Value::Text(text) if !text.ends_with(' ') => {
+                BY_SEARCH_PATH.equal((BY_SEARCH_PATH.exact_text(column()), read))
+            }
+            // Nothing here knows the type of the column, but `coalesce` gives it to the literal.
+            Value::Text(_)
+            | Value::Double(_)
+            | Value::Array(_)
+            | Value::Tagged { .. }
+            | Value::ObjectId(_)
+            | Value::Document(_) => {
+                let read = BY_SEARCH_PATH.text(coalesce(vec![read, column()]));
+                BY_SEARCH_PATH.equal((BY_SEARCH_PATH.exact_text(column()), read))
+            }
+        })
     }
 }
 
@@ -70,26 +102,84 @@ impl Values for Parameters<'_> {
             number,
             location: 0,
         }));
-        tree::cast(tree::cast(parameter, TEXT)?, &column.base_type_name)
+        tree::cast(BUILT_IN.text(parameter), &column.base_type_name)
     }
 
-    /// Compares the text of both. `=` would call `1.0` and `1.00` equal, and `'a'` and `'A'`
-    /// in a `citext`, and types such as `json` have none.
     fn is_unchanged(&mut self, field: Field<'_>) -> Result<Node, PostgresError> {
-        let before = tree::cast(self.value(field)?, TEXT)?;
-        let now = tree::cast(tree::own_column(field.column), TEXT)?;
-        Ok(is_not_distinct(byte_order(now), before))
+        let now = tree::own_column(field.column);
+        if *field.value == Value::Null {
+            return Ok(is_null(BUILT_IN.text(now)));
+        }
+        let read = BUILT_IN.text(self.value(field)?);
+        Ok(BUILT_IN.equal((BUILT_IN.exact_text(now), read)))
     }
 }
 
-const TEXT: &str = "pg_catalog.text";
+/// Where the names come from that a statement uses to compare.
+struct Comparison {
+    schema: Option<&'static str>,
+}
 
-/// A column may have a collation in which different texts are equal.
-fn byte_order(text: Node) -> Node {
-    node(NodeEnum::CollateClause(Box::new(CollateClause {
-        arg: Some(Box::new(text)),
-        collname: vec![tree::name("pg_catalog"), tree::name("C")],
-        location: 0,
+/// For showing, and for the `=` of a type from an extension.
+const BY_SEARCH_PATH: Comparison = Comparison { schema: None };
+/// Nothing in the search path can come before these.
+const BUILT_IN: Comparison = Comparison {
+    schema: Some("pg_catalog"),
+};
+
+impl Comparison {
+    fn name(&self, name: &str) -> Vec<Node> {
+        self.schema
+            .into_iter()
+            .chain([name])
+            .map(tree::name)
+            .collect()
+    }
+
+    fn text(&self, value: Node) -> Node {
+        node(NodeEnum::TypeCast(Box::new(TypeCast {
+            arg: Some(Box::new(value)),
+            type_name: Some(TypeName {
+                names: self.name("text"),
+                typemod: -1,
+                ..TypeName::default()
+            }),
+            location: 0,
+        })))
+    }
+
+    /// The text byte by byte. A column may have a collation in which different texts are equal.
+    fn exact_text(&self, value: Node) -> Node {
+        node(NodeEnum::CollateClause(Box::new(CollateClause {
+            arg: Some(Box::new(self.text(value))),
+            collname: self.name("C"),
+            location: 0,
+        })))
+    }
+
+    fn equal(&self, (left, right): (Node, Node)) -> Node {
+        node(NodeEnum::AExpr(Box::new(AExpr {
+            kind: AExprKind::AexprOp.into(),
+            name: self.name("="),
+            lexpr: Some(Box::new(left)),
+            rexpr: Some(Box::new(right)),
+            ..AExpr::default()
+        })))
+    }
+}
+
+fn is_null(value: Node) -> Node {
+    node(NodeEnum::NullTest(Box::new(NullTest {
+        arg: Some(Box::new(value)),
+        nulltesttype: NullTestType::IsNull.into(),
+        ..NullTest::default()
+    })))
+}
+
+fn coalesce(args: Vec<Node>) -> Node {
+    node(NodeEnum::CoalesceExpr(Box::new(CoalesceExpr {
+        args,
+        ..CoalesceExpr::default()
     })))
 }
 
@@ -206,12 +296,15 @@ fn filter(
                 "editing a row whose key is null",
             ));
         }
-        let value = values.value(Field { column, value })?;
-        conditions.push(compare((
-            AExprKind::AexprOp,
-            tree::own_column(column),
-            value,
-        )));
+        let field = Field { column, value };
+        let by_value = BY_SEARCH_PATH.equal((tree::own_column(column), values.value(field)?));
+        let exactly = values.is_unchanged(field)?;
+        // An index only knows the `=` of its own type, which may be in any schema.
+        let is_enough = by_value == exactly;
+        conditions.push(by_value);
+        if !is_enough {
+            conditions.push(exactly);
+        }
     }
     for change in fields {
         let column = column(change)?;
@@ -228,18 +321,4 @@ fn filter(
             ..BoolExpr::default()
         }))),
     })
-}
-
-fn is_not_distinct(left: Node, right: Node) -> Node {
-    compare((AExprKind::AexprNotDistinct, left, right))
-}
-
-fn compare((kind, left, right): (AExprKind, Node, Node)) -> Node {
-    node(NodeEnum::AExpr(Box::new(AExpr {
-        kind: kind.into(),
-        name: vec![tree::name("=")],
-        lexpr: Some(Box::new(left)),
-        rexpr: Some(Box::new(right)),
-        ..AExpr::default()
-    })))
 }

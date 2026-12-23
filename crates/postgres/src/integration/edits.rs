@@ -21,7 +21,6 @@ on_each_version!(
     an_edit_waits_for_the_other_one,
     all_or_nothing,
     nulls,
-    one_key_in_two_tables,
     a_dropped_change_is_a_conflict,
     rows_without_a_key,
     keys_that_are_not_primary,
@@ -31,7 +30,7 @@ on_each_version!(
     values_the_column_refuses,
 );
 
-const ORDERS: &str = "
+pub const ORDERS: &str = "
     create table orders (id int primary key, status text, total numeric(12, 2));
     insert into orders values (1, 'open', 10), (2, 'open', 20), (3, 'open', 30)";
 
@@ -73,7 +72,7 @@ pub fn field((column, before, after): (&str, Value, Value)) -> FieldChange {
 }
 
 /// Changes `orders.status` where it was `open`.
-fn close(order: i32) -> RowEdit {
+pub fn close(order: i32) -> RowEdit {
     let status = field(("status", text("open"), text("closed")));
     edit(
         "orders",
@@ -84,7 +83,7 @@ fn close(order: i32) -> RowEdit {
     )
 }
 
-fn delete(name: &str, key: Vec<(String, Value)>) -> RowEdit {
+pub fn delete(name: &str, key: Vec<(String, Value)>) -> RowEdit {
     edit(name, RowChange::Delete { key })
 }
 
@@ -105,13 +104,13 @@ impl Console {
         outcome.rows
     }
 
-    async fn statuses(&self) -> Vec<Value> {
+    pub async fn statuses(&self) -> Vec<Value> {
         let rows = self.rows("select status from orders order by id").await;
         rows.into_iter().flatten().collect()
     }
 }
 
-fn is_unsupported(result: &Result<(), EngineError>) -> bool {
+pub fn is_unsupported(result: &Result<(), EngineError>) -> bool {
     matches!(result, Err(EngineError::Unsupported(_)))
 }
 
@@ -207,19 +206,6 @@ async fn nulls(server: Server) {
     assert_eq!(null, Err(EngineError::EditConflict));
     assert_eq!(console.save(to(text(""), Value::Null)).await, Ok(()));
     assert_eq!(console.statuses().await, [Value::Null]);
-}
-
-async fn one_key_in_two_tables(server: Server) {
-    let console = Console::open(&server).await;
-    console.setup(ORDERS).await;
-    console
-        .setup("create table old_orders () inherits (orders); insert into old_orders values (1, 'open')")
-        .await;
-    let result = console.save(vec![close(1)]).await;
-    assert_eq!(result, Err(EngineError::EditConflict));
-    let result = console.save(vec![delete("orders", id(1))]).await;
-    assert_eq!(result, Err(EngineError::EditConflict));
-    assert_eq!(console.statuses().await, vec![text("open"); 4]);
 }
 
 async fn a_dropped_change_is_a_conflict(server: Server) {

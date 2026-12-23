@@ -1,3 +1,5 @@
+use std::slice::from_ref;
+
 use datawicket_core::{edit::RowChange, engine::EngineError, value::Value};
 
 use super::{
@@ -69,6 +71,11 @@ async fn every_type_can_be_edited(server: Server) {
         let change = |fields| edit("edited", RowChange::Update { key: id(1), fields });
         let change = change(vec![field(("value", before.clone(), after.clone()))]);
 
+        let planned = console.session.plan_edits(from_ref(&change)).unwrap();
+        let copied = format!("begin; {}; rollback", planned[0].source);
+        let affected = console.run(&copied).await.affected;
+        assert_eq!(affected[1], Some(1), "{declared}");
+
         assert_eq!(
             console.save(vec![change.clone()]).await,
             Ok(()),
@@ -112,6 +119,9 @@ async fn old_values_are_compared_exactly(server: Server) {
             .await;
         let fields = vec![field(("value", read, Value::Null))];
         let change = edit("edited", RowChange::Update { key: id(1), fields });
+        let planned = console.session.plan_edits(from_ref(&change)).unwrap();
+        let copied = console.run(&planned[0].source).await;
+        assert_eq!(copied.affected, [Some(0)], "{declared}");
         let result = console.save(vec![change]).await;
         assert_eq!(result, Err(EngineError::EditConflict), "{declared}");
         console.setup("drop table edited").await;
