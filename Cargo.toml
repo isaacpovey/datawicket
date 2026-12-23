@@ -70,6 +70,9 @@ tokio-postgres-rustls = "0.14.0"
 tokio-rustls = { version = "0.26.6", default-features = false }
 tokio-util = "0.7"
 tray-icon = "0.28.0"
+tree-sitter = "0.27.2"
+# Stays on the version gpui-component uses: two copies would define the same C symbols
+tree-sitter-javascript = "0.23.1"
 uuid = { version = "1", features = ["v7", "serde"] }
 
 [workspace.lints.cargo]
