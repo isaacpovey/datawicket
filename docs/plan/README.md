@@ -90,12 +90,13 @@ First usable build: after wave 3 it replaces dbflux for daily use, without agent
 
 ## Not checked
 
-- Notifications. GPUI has the API, but macOS only delivers them from a signed app bundle. T08 checks this first.
+- That a notification banner appears once a person has pressed Allow. Everything up to that prompt works, see "Notifications" in `02-security.md`.
+- The PostgreSQL trademark policy allows the name freely but asks for permission for most uses of the elephant logo. A person must ask before the first release.
 - A real RDS or Atlas sign-in from this code. T28 does it.
 - Whether the name is free as a trademark.
 
 ## Needed from a person
 
-- An Apple Developer ID certificate, before T27. Development works without it.
+- An Apple Developer ID certificate, before T27. Development works without it, notifications included.
 - A read-only RDS user and Atlas user reachable with AWS IAM, before T28.
 - `session-manager-plugin` installed on any machine that tests SSM.
