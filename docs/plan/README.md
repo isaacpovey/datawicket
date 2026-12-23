@@ -14,7 +14,7 @@ The name DataWicket appears in crate names, one `APP_NAME` const and `packaging/
 | [03-ui.md](03-ui.md) | Screens, tokens, keyboard, states |
 | [AGENTS.md](../../AGENTS.md) | Code, security and test rules |
 | [05-porting-map.md](05-porting-map.md) | What to take from dbflux, from which file, and what to leave |
-| [contracts/](contracts/) | The shared Rust types and access rules. They compile and their tests pass |
+| [crates/core](../../crates/core), [crates/access](../../crates/access) | The shared Rust types and access rules |
 | [spikes/](spikes/) | Two working proofs: agent identity, app with no windows |
 | [mockups/](mockups/) | The 12 screens |
 | [icon/](icon/) | App icon and menu bar icon |
@@ -31,7 +31,7 @@ Each file in `tasks/` is one unit of work for one agent and one PR. Its status l
 
 Rules for the agent:
 
-- `contracts/` is the source of truth for shared types. If a task needs a change there, make it a separate small PR first, because other tasks depend on it.
+- `crates/core` and `crates/access` are the source of truth for shared types. If a task needs a change there, make it a separate small PR first, because other tasks depend on it.
 - Only touch the crates the task names. Two tasks in the same wave never own the same crate.
 - If something in the plan is wrong, fix the plan file in the same PR and say so in the description.
 - Do not add features, fallbacks or settings the task does not list. Write the idea in the PR description instead.
@@ -86,7 +86,7 @@ First usable build: after wave 3 it replaces dbflux for daily use, without agent
 - All main dependencies compile together at the versions in `01-architecture.md` (`cargo check`, 75 s, macOS 27).
 - A GPUI app keeps running with no windows, shows a menu bar item, and opens and closes a window when a socket message arrives. Idle: 0% CPU, 89 MB in a debug build.
 - The app can read who is on the other end of its Unix socket, walk up to the agent, and confirm it is Claude Code signed by Anthropic. 9 to 31 ms.
-- `contracts/` passes clippy with the plan's lint rules, and its five tests.
+- `crates/core` and `crates/access` pass clippy with the plan's lint rules, and their five tests.
 
 ## Not checked
 

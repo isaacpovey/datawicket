@@ -49,7 +49,7 @@ Rules:
 
 ## Core types
 
-They live in [`contracts/`](contracts/). T01 copies them to `crates/core` and `crates/access` unchanged. The main ones:
+They live in [`crates/core`](../../crates/core) and [`crates/access`](../../crates/access). The main ones:
 
 | Type | Purpose |
 |---|---|

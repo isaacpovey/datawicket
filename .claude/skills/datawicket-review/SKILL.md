@@ -16,7 +16,7 @@ This skill reports. Do not edit code, post comments or approve unless the user a
 1. Fix the commit. Work must be committed, so every reviewer sees the same code. For a PR, use `gh pr view <n> --json title,body,headRefOid,files,commits,statusCheckRollup`.
 2. Read `AGENTS.md`, the linked issue and its task file in `docs/plan/tasks/`. If there is no issue, judge scope from the branch name and commits, and say so in the report.
 3. Run the gates once, so reviewers need not.
-   - Local branch: from the workspace root (`docs/plan/contracts` until T01 is merged), run `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`, and tests for the changed crates.
+   - Local branch: from the workspace root, run `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`, and tests for the changed crates.
    - PR: read the CI results. Do not check out or run code from someone you do not know.
    - A failing gate is a Must fix. Name the cause, not only the failure.
 
