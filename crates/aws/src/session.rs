@@ -6,7 +6,7 @@ use tokio::{process::Command, time::timeout};
 use crate::{
     chain::key_chain,
     error::{AwsError, ProfileFault},
-    keys::KeysError,
+    keys::{FreshKeys, KeysError},
     profiles::AwsProfiles,
     tool::find_tool,
 };
@@ -33,7 +33,7 @@ impl AwsSession {
     /// Gets keys from the profile, which for SSO and roles means asking AWS.
     pub async fn check(&self, profile: &str) -> SessionState {
         match self.profiles.fresh_keys(profile).await {
-            Ok(keys) => SessionState::Valid {
+            Ok(FreshKeys { keys, .. }) => SessionState::Valid {
                 expires_at: keys.expiry().map(Into::into),
             },
             Err(KeysError::SessionExpired) => SessionState::Expired,
@@ -56,6 +56,7 @@ impl AwsSession {
         };
         let mut login = Command::new(aws)
             .args(["sso", "login", "--profile", &sso_profile])
+            .envs(self.profiles.command_variables())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

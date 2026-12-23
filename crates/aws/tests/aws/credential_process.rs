@@ -54,9 +54,9 @@ fn takes_keys_from_a_command_without_a_shell() {
 }
 
 #[test]
-fn a_failing_command_leaves_nothing_of_its_output() {
+fn a_command_without_usable_keys_leaves_nothing_of_its_output() {
     in_own_process(
-        "credential_process::a_failing_command_leaves_nothing_of_its_output",
+        "credential_process::a_command_without_usable_keys_leaves_nothing_of_its_output",
         &[],
         async |home| {
             for script in [
@@ -67,6 +67,7 @@ fn a_failing_command_leaves_nothing_of_its_output() {
                     "echo '{}'",
                     KEYS.replace("\"Version\": 1", "\"Version\": 2")
                 ),
+                format!("echo '{}'", KEYS.replace("2100", "2020")),
                 format!("trap '' PIPE; echo '{KEYS}'; while :; do echo '   '; done"),
             ] {
                 write_program(&home.join("bin/keys"), &script);

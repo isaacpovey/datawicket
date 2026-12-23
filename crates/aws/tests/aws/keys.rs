@@ -1,3 +1,5 @@
+use std::fs;
+
 use datawicket_aws::{AwsProfiles, ProfileFault, SessionState};
 use secrecy::ExposeSecret;
 
@@ -128,6 +130,18 @@ fn keys_in_a_source_profile_win_over_its_role() {
             assert!(requests[0].contains("role%2FReader"));
         },
     );
+}
+
+#[tokio::test]
+async fn keys_are_read_again_on_every_call() {
+    let config =
+        |id| format!("[profile shop]\naws_access_key_id = {id}\naws_secret_access_key = x");
+    let files = TestFiles::new(&config("FIRST"), "");
+    let before = files.profiles.profile_keys("shop").await.unwrap();
+    fs::write(&files.config, config("SECOND")).unwrap();
+    let after = files.profiles.profile_keys("shop").await.unwrap();
+    assert_eq!(before.access_key_id, "FIRST");
+    assert_eq!(after.access_key_id, "SECOND");
 }
 
 #[tokio::test]

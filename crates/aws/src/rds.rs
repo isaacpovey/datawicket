@@ -7,10 +7,7 @@ use aws_sdk_rds::auth_token::{AuthTokenGenerator, Config};
 use aws_smithy_async::time::SystemTimeSource;
 use secrecy::SecretString;
 
-use crate::{
-    error::AwsError,
-    profiles::{AwsProfiles, setting},
-};
+use crate::{error::AwsError, keys::FreshKeys, profiles::AwsProfiles};
 
 /// `host` and `port` are the database's own, even when the socket goes to a tunnel.
 #[derive(Debug, Clone, Copy)]
@@ -30,35 +27,21 @@ pub struct RdsTokens {
 
 impl RdsTokens {
     pub async fn sign(&self, request: TokenRequest<'_>) -> Result<SecretString, AwsError> {
-        let keys = self
+        let FreshKeys {
+            keys,
+            region: profile_region,
+        } = self
             .profiles
             .fresh_keys(request.profile)
             .await
             .map_err(|error| error.for_profile(request.profile))?;
-        let region = match request.region {
-            Some(region) => Some(region.to_owned()),
-            None => match region_of(request.host) {
-                Some(region) => Some(region),
-                None => self.profile_region(request.profile).await?,
-            },
-        };
-        let region = region.ok_or(AwsError::MissingRegion)?;
+        let region = request
+            .region
+            .map(str::to_owned)
+            .or_else(|| region_of(request.host))
+            .or(profile_region)
+            .ok_or(AwsError::MissingRegion)?;
         sign_with(request, SigningKeys { keys, region }).await
-    }
-
-    async fn profile_region(&self, name: &str) -> Result<Option<String>, AwsError> {
-        let profiles = self
-            .profiles
-            .load()
-            .await
-            .map_err(|fault| AwsError::Broken {
-                profile: name.to_owned(),
-                fault,
-            })?;
-        Ok(profiles
-            .get_profile(name)
-            .and_then(|profile| setting(profile, "region"))
-            .map(str::to_owned))
     }
 }
 

@@ -50,10 +50,16 @@ impl KeysError {
     }
 }
 
+pub(crate) struct FreshKeys {
+    pub keys: Credentials,
+    /// Of the profile, from the same read of the files as its keys.
+    pub region: Option<String>,
+}
+
 impl AwsProfiles {
     /// Asks the profile again on every call, and never uses keys from the environment instead.
     pub async fn profile_keys(&self, profile: &str) -> Result<AwsKeys, AwsError> {
-        let keys = self
+        let FreshKeys { keys, .. } = self
             .fresh_keys(profile)
             .await
             .map_err(|error| error.for_profile(profile))?;
@@ -65,22 +71,24 @@ impl AwsProfiles {
         })
     }
 
-    pub(crate) async fn fresh_keys(&self, profile: &str) -> Result<Credentials, KeysError> {
+    pub(crate) async fn fresh_keys(&self, profile: &str) -> Result<FreshKeys, KeysError> {
         timeout(KEYS_TIME_LIMIT, Box::pin(self.resolve_keys(profile)))
             .await
             .unwrap_or(Err(ProfileFault::TimedOut.into()))
     }
 
-    async fn resolve_keys(&self, name: &str) -> Result<Credentials, KeysError> {
+    async fn resolve_keys(&self, name: &str) -> Result<FreshKeys, KeysError> {
         let profiles = self.load().await?;
         let chain = key_chain(&profiles, name)?;
         let region = profiles
             .get_profile(name)
             .and_then(|profile| setting(profile, "region"))
-            .unwrap_or(DEFAULT_STS_REGION);
+            .map(str::to_owned);
         let asked = SdkProfile {
             name,
-            region: Region::new(region.to_owned()),
+            region: region
+                .clone()
+                .map_or(Region::from_static(DEFAULT_STS_REGION), Region::new),
         };
         let mut keys = match chain.source {
             KeySource::Keys(keys) => keys,
@@ -96,7 +104,7 @@ impl AwsProfiles {
             }
         };
         if chain.roles.is_empty() {
-            return Ok(keys);
+            return Ok(FreshKeys { keys, region });
         }
         let config = self.sdk_config(asked).await;
         for role in chain.roles.into_iter().rev() {
@@ -107,7 +115,7 @@ impl AwsProfiles {
             })
             .await?;
         }
-        Ok(keys)
+        Ok(FreshKeys { keys, region })
     }
 
     async fn sdk_keys(&self, profile: SdkProfile<'_>) -> Result<Credentials, CredentialsError> {

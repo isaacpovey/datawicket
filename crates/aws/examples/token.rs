@@ -1,22 +1,33 @@
 //! Prints whether an AWS profile is signed in, and the length of an RDS token made with it.
 //! Usage: `cargo run -p datawicket-aws --example token -- <profile>`
 
-use std::{env, error::Error, io::Write};
+use std::{
+    env,
+    io::{self, Write},
+};
 
-use datawicket_aws::{AwsProfiles, AwsSession, RdsTokens, SessionState, TokenRequest};
+use datawicket_aws::{AwsError, AwsProfiles, AwsSession, RdsTokens, SessionState, TokenRequest};
 use secrecy::ExposeSecret;
 
+#[derive(Debug, thiserror::Error)]
+enum TokenError {
+    #[error("give the name of an AWS profile")]
+    NoProfile,
+    #[error(transparent)]
+    Aws(#[from] AwsError),
+    #[error("cannot print")]
+    Print(#[from] io::Error),
+}
+
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<(), Box<dyn Error>> {
-    let profile = env::args()
-        .nth(1)
-        .ok_or("give the name of an AWS profile")?;
+async fn main() -> Result<(), TokenError> {
+    let profile = env::args().nth(1).ok_or(TokenError::NoProfile)?;
     let profiles = AwsProfiles::default();
     let session = AwsSession {
         profiles: profiles.clone(),
     };
     let state = session.check(&profile).await;
-    let mut out = std::io::stdout();
+    let mut out = io::stdout();
     writeln!(out, "session: {state:?}")?;
     if let SessionState::Valid { .. } = state {
         let token = RdsTokens { profiles }

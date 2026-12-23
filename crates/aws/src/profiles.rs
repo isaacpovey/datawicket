@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use aws_config::profile::{self, Profile, ProfileSet};
 use aws_runtime::env_config::file::{EnvConfigFileKind, EnvConfigFiles};
@@ -24,6 +24,7 @@ pub enum ProfileKind {
     Unsupported,
 }
 
+#[derive(Debug, Clone)]
 pub struct AwsFiles {
     pub config: PathBuf,
     pub credentials: PathBuf,
@@ -33,6 +34,8 @@ pub struct AwsFiles {
 #[derive(Debug, Clone, Default)]
 pub struct AwsProfiles {
     pub(crate) files: EnvConfigFiles,
+    /// `None` for the files the `aws` command reads by itself.
+    chosen: Option<AwsFiles>,
 }
 
 impl AwsProfiles {
@@ -40,10 +43,21 @@ impl AwsProfiles {
     pub fn in_files(files: AwsFiles) -> Self {
         Self {
             files: EnvConfigFiles::builder()
-                .with_file(EnvConfigFileKind::Config, files.config)
-                .with_file(EnvConfigFileKind::Credentials, files.credentials)
+                .with_file(EnvConfigFileKind::Config, &files.config)
+                .with_file(EnvConfigFileKind::Credentials, &files.credentials)
                 .build(),
+            chosen: Some(files),
         }
+    }
+
+    /// Makes the `aws` command read the same files.
+    pub(crate) fn command_variables(&self) -> impl Iterator<Item = (&'static str, &Path)> {
+        self.chosen.iter().flat_map(|files| {
+            [
+                ("AWS_CONFIG_FILE", files.config.as_path()),
+                ("AWS_SHARED_CREDENTIALS_FILE", files.credentials.as_path()),
+            ]
+        })
     }
 
     pub async fn list(&self) -> Result<Vec<AwsProfile>, ProfileFault> {

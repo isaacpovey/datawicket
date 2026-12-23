@@ -48,16 +48,21 @@ pub(crate) async fn run_credential_process(command: &str) -> Result<Credentials,
         return Err(ProfileFault::Process);
     }
     match process.wait().await {
-        Ok(status) if status.success() => parse_keys(&output).ok_or(ProfileFault::Process),
+        Ok(status) if status.success() => {
+            usable_keys(&output, OffsetDateTime::now_utc()).ok_or(ProfileFault::Process)
+        }
         _ => Err(ProfileFault::Process),
     }
 }
 
 /// The parser's error can quote the output, so it is dropped here.
-fn parse_keys(output: &SecretBox<Vec<u8>>) -> Option<Credentials> {
-    let keys: ProcessKeys = serde_json::from_slice(output.expose_secret())
-        .ok()
-        .filter(|keys: &ProcessKeys| keys.version == 1)?;
+fn usable_keys(output: &SecretBox<Vec<u8>>, now: OffsetDateTime) -> Option<Credentials> {
+    let keys: ProcessKeys =
+        serde_json::from_slice(output.expose_secret())
+            .ok()
+            .filter(|keys: &ProcessKeys| {
+                keys.version == 1 && keys.expiration.is_none_or(|end| end > now)
+            })?;
     Some(Credentials::new(
         keys.access_key_id,
         keys.secret_access_key.expose_secret(),

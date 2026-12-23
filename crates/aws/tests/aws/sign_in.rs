@@ -4,7 +4,7 @@ use datawicket_aws::{AwsError, AwsProfiles, AwsSession, ProfileFault};
 
 use crate::{
     own_process::in_own_process,
-    support::{HANGS, started_process, wait_until_gone, write_config, write_program},
+    support::{HANGS, TestFiles, started_process, wait_until_gone, write_config, write_program},
 };
 
 const CONFIG: &str = "
@@ -42,6 +42,27 @@ fn signs_in_to_the_profile_that_has_the_sso_settings() {
             assert_eq!(
                 fs::read_to_string(home.join("arguments")).unwrap(),
                 "sso login --profile shop\nsso login --profile shop\n"
+            );
+        },
+    );
+}
+
+#[test]
+fn the_command_reads_the_same_files() {
+    in_own_process(
+        "sign_in::the_command_reads_the_same_files",
+        &[],
+        async |home| {
+            write_config(home, "[profile shop]\nregion = us-east-1");
+            write_program(
+                &home.join("bin/aws"),
+                "cat \"$AWS_CONFIG_FILE\" \"$AWS_SHARED_CREDENTIALS_FILE\" > \"$HOME/read\"",
+            );
+            let files = TestFiles::new(CONFIG, "[other]\n");
+            files.session().sign_in("shop").await.unwrap();
+            assert_eq!(
+                fs::read_to_string(home.join("read")).unwrap(),
+                format!("{CONFIG}[other]\n")
             );
         },
     );
