@@ -32,7 +32,7 @@ use tokio_util::{
 
 pub use self::{
     config::SshConfig,
-    known_hosts::{HostKey, read as read_known_hosts, trust},
+    known_hosts::{HostKey, KnownHosts},
     plan::{Destination, Hop, Plan, Planner},
     sign_in::{SshKeys, UnlockKey},
 };
@@ -138,6 +138,7 @@ async fn start_session(
     let ended = CancellationToken::new();
     let check = HostKeyCheck {
         host: hop.address.clone(),
+        recorded_name: hop.recorded_name.clone(),
         recorded: hop.recorded.clone(),
         _ended: ended.clone().drop_guard(),
     };
@@ -172,6 +173,7 @@ async fn open_channel(session: &Session, to: &HostPort) -> Result<Channel<Msg>, 
 /// russh drops this when the session ends, which is what `ended` reports.
 struct HostKeyCheck {
     host: HostPort,
+    recorded_name: String,
     recorded: RecordedKeys,
     _ended: DropGuard,
 }
@@ -189,6 +191,7 @@ impl client::Handler for HostKeyCheck {
         };
         self.recorded.verify(HostKey {
             host: self.host.clone(),
+            recorded_name: self.recorded_name.clone(),
             key: key.clone(),
         })?;
         Ok(true)

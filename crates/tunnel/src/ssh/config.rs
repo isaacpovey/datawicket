@@ -15,6 +15,10 @@ use crate::{ConfigError, file::read_text};
 
 const MAX_BYTES: u64 = 1024 * 1024;
 const MAX_INCLUDE_DEPTH: usize = 16;
+/// Room for any real path or list of jump hosts.
+const MAX_VALUE_BYTES: usize = 4096;
+/// As in OpenSSH.
+const MAX_KNOWN_HOSTS_FILES: usize = 32;
 
 /// `*` skips hidden files such as `.DS_Store`, as it does for OpenSSH.
 const INCLUDE_MATCHING: MatchOptions = MatchOptions {
@@ -35,6 +39,8 @@ pub struct HostSettings {
     pub port: Option<u16>,
     pub identity_file: Option<String>,
     pub proxy: Option<Proxy>,
+    pub host_key_alias: Option<String>,
+    pub known_hosts_files: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,11 +51,17 @@ pub enum Proxy {
 }
 
 impl SshConfig {
-    pub fn lookup(&self, alias: &str) -> Result<HostSettings, ConfigError> {
+    /// What was asked for counts as found first, so `Match user` sees it too.
+    pub fn lookup(&self, wanted: &Destination) -> Result<HostSettings, ConfigError> {
+        let asked_for = HostSettings {
+            user: wanted.user.clone(),
+            port: wanted.port,
+            ..HostSettings::default()
+        };
         let mut lookup = Lookup {
             config: self,
-            alias,
-            found: HostSettings::default(),
+            alias: &wanted.host,
+            found: asked_for.clone(),
             bytes_left: MAX_BYTES,
         };
         let path = self.home.join(".ssh/config");
@@ -63,9 +75,7 @@ impl SshConfig {
             Err(ConfigError::Unreadable {
                 path: missing,
                 source,
-            }) if missing == path && source.kind() == io::ErrorKind::NotFound => {
-                Ok(HostSettings::default())
-            }
+            }) if missing == path && source.kind() == io::ErrorKind::NotFound => Ok(asked_for),
             read => read.map(|()| lookup.found),
         }
     }
@@ -163,7 +173,14 @@ impl Lookup<'_> {
                 }
             };
             let patterns = words.next().ok_or(Fault::Malformed)?;
-            if !list_matches(patterns.split(','), subject) {
+            let matches = match criterion.as_str() {
+                "host" | "originalhost" => list_matches(
+                    patterns.to_ascii_lowercase().split(','),
+                    &subject.to_ascii_lowercase(),
+                ),
+                _ => list_matches(patterns.split(','), subject),
+            };
+            if !matches {
                 block = Block::Skipped;
             }
         }
@@ -208,10 +225,16 @@ impl Lookup<'_> {
         let found = &mut self.found;
         let value = setting.value;
         match setting.keyword.as_str() {
-            "hostname" => fill(&mut found.host_name, block, || word(value)),
+            "hostname" => fill(&mut found.host_name, block, || {
+                expand_tokens(&word(value)?, &[('h', self.alias)])
+            }),
             "user" => fill(&mut found.user, block, || word(value)),
             "port" => fill(&mut found.port, block, || port(&word(value)?)),
             "identityfile" => fill(&mut found.identity_file, block, || word(value)),
+            "hostkeyalias" => fill(&mut found.host_key_alias, block, || word(value)),
+            "userknownhostsfile" => fill(&mut found.known_hosts_files, block, || {
+                known_hosts_files(value)
+            }),
             "proxyjump" => fill(&mut found.proxy, block, || proxy_jump(&word(value)?)),
             "proxycommand" => fill(&mut found.proxy, block, || Some(proxy_command(value))),
             _ => Ok(()),
@@ -295,8 +318,17 @@ fn words(value: &str) -> Option<Vec<String>> {
 
 fn word(value: &str) -> Option<String> {
     match words(value)?.as_slice() {
-        [word] if !word.is_empty() => Some(word.clone()),
+        [word] if !word.is_empty() && word.len() <= MAX_VALUE_BYTES => Some(word.clone()),
         _ => None,
+    }
+}
+
+fn known_hosts_files(value: &str) -> Option<Vec<String>> {
+    let files = words(value)?;
+    match files.as_slice() {
+        [only] if only.eq_ignore_ascii_case("none") => Some(Vec::new()),
+        [] => None,
+        _ => Some(files).filter(|files| files.len() <= MAX_KNOWN_HOSTS_FILES),
     }
 }
 
@@ -327,8 +359,12 @@ pub fn expand_home(path: &str, home: &Path) -> PathBuf {
     }
 }
 
-/// `None` for a `%` token that is not in the list.
+/// `None` for a `%` token that is not in the list, a `${variable}`, or a result
+/// that is too long.
 pub fn expand_tokens(text: &str, tokens: &[(char, &str)]) -> Option<String> {
+    if text.contains("${") {
+        return None;
+    }
     let mut pieces = text.split('%');
     let mut expanded = pieces.next()?.to_owned();
     while let Some(piece) = pieces.next() {
@@ -344,6 +380,9 @@ pub fn expand_tokens(text: &str, tokens: &[(char, &str)]) -> Option<String> {
                 expanded.push('%');
                 expanded.push_str(pieces.next()?);
             }
+        }
+        if expanded.len() > MAX_VALUE_BYTES {
+            return None;
         }
     }
     Some(expanded)

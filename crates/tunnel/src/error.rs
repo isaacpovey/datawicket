@@ -58,8 +58,8 @@ pub enum ConfigError {
     Conditional { path: PathBuf, line: usize },
     #[error("{host} uses ProxyCommand, which DataWicket does not run")]
     ProxyCommand { host: String },
-    #[error("the SSH config of {host} uses a % token DataWicket does not know")]
-    UnknownToken { host: String },
+    #[error("the SSH config of {host} has a path DataWicket cannot work out")]
+    UnusablePath { host: String },
     #[error("the SSH host name is not valid")]
     InvalidHost,
     #[error("the route goes through too many SSH hosts")]

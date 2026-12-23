@@ -73,3 +73,43 @@ async fn hashed_host_names_are_recognised() {
         Some(TunnelError::HostKeyChanged { .. })
     ));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_key_alias_replaces_the_address() {
+    let server = Server::start().await;
+    let route = || server.route(Some(&server.user_key));
+    let other = KeyFile::generate("ed25519");
+    let client = Client::new(&server.known_as(&other));
+    client.write_config("HostKeyAlias shop");
+
+    let key = asked_about(client.open(route()).await.err().unwrap());
+    client.tunnels.trust_host(key).await.unwrap();
+    assert_echoes(&client.open(route()).await.unwrap()).await;
+    let recorded = std::fs::read_to_string(client.known_hosts()).unwrap();
+    assert!(recorded.lines().any(|line| line.starts_with("shop ")));
+
+    let changed = Client::new(&format!("shop {}", other.public()));
+    changed.write_config("HostKeyAlias shop");
+    let refused = changed.open(route()).await.err().unwrap();
+    assert!(matches!(refused, TunnelError::HostKeyChanged { .. }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_key_in_another_known_hosts_file_is_refused() {
+    let server = Server::start().await;
+    let route = || server.route(Some(&server.user_key));
+    let client = Client::new("");
+    client.write_config("UserKnownHostsFile /dev/null ~/.ssh/shop");
+    let shop = client.home.path().join(".ssh/shop");
+    let key = asked_about(client.open(route()).await.err().unwrap());
+
+    let other = KeyFile::generate("ed25519");
+    std::fs::write(&shop, server.known_as(&other)).unwrap();
+    let refused = client.open(route()).await.err().unwrap();
+    assert!(matches!(refused, TunnelError::HostKeyChanged { .. }));
+
+    std::fs::remove_file(&shop).unwrap();
+    client.tunnels.trust_host(key).await.unwrap();
+    assert!(!shop.exists());
+    assert_echoes(&client.open(route()).await.unwrap()).await;
+}

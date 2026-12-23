@@ -5,7 +5,7 @@ use tempfile::TempDir;
 use super::*;
 
 /// A home folder whose files are given as `(path under .ssh, text)`.
-fn plan(files: &[(&str, &str)], to: Destination) -> Result<Vec<Hop>, ConfigError> {
+fn plan(files: &[(&str, &str)], to: Destination) -> Result<Vec<Hop>, TunnelError> {
     let home = TempDir::new().unwrap();
     for (name, text) in files {
         let path = home.path().join(".ssh").join(name);
@@ -18,7 +18,7 @@ fn plan(files: &[(&str, &str)], to: Destination) -> Result<Vec<Hop>, ConfigError
     };
     let planner = Planner {
         config: &config,
-        known_hosts: "",
+        known_hosts: &KnownHosts::new(home.path().join(".ssh/known_hosts")),
     };
     let Plan { first, rest } = planner.plan(to)?;
     Ok([vec![first], rest].concat())
@@ -40,7 +40,14 @@ fn addresses(config: &str, host: &str) -> Vec<String> {
 }
 
 fn failure(config: &str) -> ConfigError {
-    plan(&[("config", config)], to("db")).unwrap_err()
+    config_error(plan(&[("config", config)], to("db")))
+}
+
+fn config_error(planned: Result<Vec<Hop>, TunnelError>) -> ConfigError {
+    match planned {
+        Err(TunnelError::Config(error)) => error,
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]
@@ -67,6 +74,11 @@ fn reads_what_openssh_would() {
             "HostName real\nMatch originalhost db localuser local\nPort 2",
             "local@real:2",
         ),
+        (
+            "HostName %h.shop.example\nMatch host db.shop.example\nPort 2",
+            "local@db.shop.example:2",
+        ),
+        ("Match host DB originalhost DB\nPort 2", "local@db:2"),
         ("Match host other exec \"exit 0\"\nPort 2", "local@db:22"),
         ("Port 2\nMatch exec \"exit 0\"\nPort 3", "local@db:2"),
         (
@@ -122,6 +134,12 @@ fn refuses_malformed_lines() {
         "ProxyJump a:x",
         "Match host",
         "Include config",
+        "HostName %d",
+        "HostKeyAlias a b",
+        "UserKnownHostsFile",
+        &format!("UserKnownHostsFile {}", "/a ".repeat(33)),
+        &format!("HostName {}", "a".repeat(5_000)),
+        &format!("HostName {}", "%h".repeat(2_049)),
     ];
     for config in malformed {
         let error = failure(config);
@@ -138,6 +156,8 @@ fn refuses_settings_under_conditions_it_does_not_check() {
         "Match exec \"exit 0\"\nProxyJump a",
         "Match final\nHostName other",
         "Match !host db\nPort 2",
+        "Match exec \"exit 0\"\nHostKeyAlias a",
+        "Match exec \"exit 0\"\nUserKnownHostsFile /a",
     ];
     for config in conditional {
         let error = failure(config);
@@ -150,9 +170,17 @@ fn refuses_settings_under_conditions_it_does_not_check() {
 
 #[test]
 fn refuses_host_names_that_known_hosts_would_read_as_something_else() {
-    let hosts = ["\"a b\"", "a,b", "*", "|1|x", "[a]", "@revoked", "#a", "é"];
+    let too_long = "a".repeat(254);
+    let hosts = [
+        "a b", "a,b", "*", "|1|x", "[a]", "@revoked", "#a", "é", &too_long,
+    ];
     for host in hosts {
-        let error = plan(&[], to(host)).unwrap_err();
+        let error = config_error(plan(&[], to(host)));
+        assert!(
+            matches!(error, ConfigError::InvalidHost),
+            "{host}: {error:?}"
+        );
+        let error = failure(&format!("HostKeyAlias \"{host}\""));
         assert!(
             matches!(error, ConfigError::InvalidHost),
             "{host}: {error:?}"
@@ -167,8 +195,8 @@ fn refuses_routes_it_cannot_follow() {
         ConfigError::ProxyCommand { .. }
     ));
     assert!(matches!(
-        failure("IdentityFile ~/%k"),
-        ConfigError::UnknownToken { .. }
+        failure("HostName %h.shop.example\nMatch host db.shop.example\nProxyCommand nc"),
+        ConfigError::ProxyCommand { .. }
     ));
     assert!(matches!(failure("ProxyJump db"), ConfigError::TooManyJumps));
     assert!(matches!(
@@ -179,6 +207,97 @@ fn refuses_routes_it_cannot_follow() {
         failure(&"#".repeat(2 * 1024 * 1024)),
         ConfigError::Unreadable { .. }
     ));
+}
+
+#[test]
+fn refuses_paths_it_cannot_work_out() {
+    let host = "h".repeat(253);
+    let long = format!("HostName {host}\nIdentityFile /{}", "%h".repeat(17));
+    let configs = [
+        "IdentityFile ~/%C",
+        "IdentityFile ${HOME}/key",
+        &long,
+        "UserKnownHostsFile ~/%C",
+        "UserKnownHostsFile ${HOME}/hosts",
+        "UserKnownHostsFile ~someone/hosts",
+        "UserKnownHostsFile hosts",
+    ];
+    for config in configs {
+        let error = failure(config);
+        assert!(
+            matches!(error, ConfigError::UnusablePath { .. }),
+            "{config}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn match_user_means_the_user_asked_for() {
+    let users_and_ports = |config: &str, user: &str| {
+        let wanted = Destination {
+            user: Some(user.to_owned()),
+            ..to("db")
+        };
+        plan(&[("config", config)], wanted)
+            .unwrap()
+            .into_iter()
+            .map(|hop| format!("{}@{}:{}", hop.user, hop.address.host, hop.address.port))
+            .collect::<Vec<_>>()
+    };
+
+    let for_ops = "User other\nMatch user ops\nProxyJump bastion\nMatch user other\nPort 2";
+    assert_eq!(
+        users_and_ports(for_ops, "ops"),
+        ["other@bastion:2", "ops@db:22"]
+    );
+    let from_jumps = "Host db\nProxyJump ops@a,web@b,ops@c\nMatch user ops\nPort 2";
+    assert_eq!(
+        users_and_ports(from_jumps, "web"),
+        ["ops@a:2", "web@b:22", "ops@c:2", "web@db:22"]
+    );
+}
+
+#[test]
+fn looks_for_the_host_key_where_openssh_would() {
+    let cases = [
+        ("Port 2", "known_hosts", "[db]:2", true),
+        ("HostName real", "known_hosts", "real", true),
+        ("HostName real", "known_hosts", "db", false),
+        ("Port 2\nHostKeyAlias Shop", "known_hosts", "shop", true),
+        (
+            "Port 2\nHostKeyAlias shop",
+            "known_hosts",
+            "[shop]:2",
+            false,
+        ),
+        ("Port 2\nHostKeyAlias shop", "known_hosts", "[db]:2", false),
+        ("UserKnownHostsFile ~/.ssh/b", "known_hosts", "db", true),
+        ("UserKnownHostsFile none", "known_hosts", "db", true),
+        (
+            "UserKnownHostsFile /dev/null ~/.ssh/missing \"%d/.ssh/b\"",
+            "b",
+            "db",
+            true,
+        ),
+        (
+            "HostName real\nUserKnownHostsFile ~/.ssh/%k",
+            "db",
+            "real",
+            true,
+        ),
+        (
+            "HostKeyAlias shop\nUserKnownHostsFile ~/.ssh/%k",
+            "shop",
+            "shop",
+            true,
+        ),
+    ];
+    for (config, file, name, expected) in cases {
+        let line = format!("{name} ssh-ed25519 AAAA");
+        let hops = plan(&[("config", config), (file, &line)], to("db")).unwrap();
+        let is_recorded = hops[0].recorded != RecordedKeys::default();
+        assert_eq!(is_recorded, expected, "{config}, {name} in {file}");
+    }
 }
 
 #[test]

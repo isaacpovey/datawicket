@@ -5,7 +5,8 @@ use std::{
     fs::{DirBuilder, OpenOptions},
     io::{self, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
-    path::Path,
+    path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
 };
 
 use aws_lc_rs::hmac;
@@ -24,6 +25,8 @@ const MAX_BYTES: u64 = 8 * 1024 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostKey {
     pub(super) host: HostPort,
+    /// Not the address when the SSH config has a `HostKeyAlias`.
+    pub(super) recorded_name: String,
     pub(super) key: PublicKey,
 }
 
@@ -53,24 +56,21 @@ struct RecordedKey {
 }
 
 impl RecordedKeys {
-    pub fn find(known_hosts: &str, host: &HostPort) -> Self {
-        let name = recorded_name(host).to_ascii_lowercase();
-        let lines = || {
-            known_hosts
-                .lines()
-                .filter_map(Line::parse)
-                .filter(|line| line.covers(&name))
-        };
-        Self {
-            trusted: lines()
-                .filter(|line| line.marker.is_none())
-                .map(|line| line.key)
-                .collect(),
-            revoked: lines()
-                .filter(|line| line.marker == Some("@revoked"))
-                .map(|line| line.key)
-                .collect(),
+    pub fn find(known_hosts: &str, name: &str) -> Self {
+        let name = name.to_ascii_lowercase();
+        let covering = known_hosts
+            .lines()
+            .filter_map(Line::parse)
+            .filter(|line| line.covers(&name));
+        let mut found = Self::default();
+        for line in covering {
+            match line.marker {
+                None => found.trusted.push(line.key),
+                Some("@revoked") => found.revoked.push(line.key),
+                Some(_) => {}
+            }
         }
+        found
     }
 
     /// Any key on record that is not the one shown means the key changed,
@@ -142,38 +142,79 @@ impl<'a> Line<'a> {
     }
 }
 
-fn recorded_name(host: &HostPort) -> String {
+pub fn recorded_name(host: &HostPort) -> String {
     match host.port {
         SSH_PORT => host.host.clone(),
         port => format!("[{}]:{port}", host.host),
     }
 }
 
-pub fn read(path: &Path) -> Result<String, TunnelError> {
-    match read_text(path, MAX_BYTES) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
-        read => read.map_err(|source| unusable(path, source)),
+pub struct KnownHosts {
+    path: PathBuf,
+    appending: Mutex<()>,
+}
+
+impl KnownHosts {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            appending: Mutex::default(),
+        }
+    }
+
+    fn read(&self) -> Result<String, TunnelError> {
+        match read_text(&self.path, MAX_BYTES) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+            read => read.map_err(|source| unusable(&self.path, source)),
+        }
+    }
+
+    /// Also reads the files that `UserKnownHostsFile` names. Those may be
+    /// missing, or `/dev/null`.
+    pub fn read_with(&self, others: &[PathBuf]) -> Result<String, TunnelError> {
+        others.iter().try_fold(self.read()?, |known_hosts, path| {
+            let bytes_left =
+                MAX_BYTES.saturating_sub(u64::try_from(known_hosts.len()).unwrap_or(u64::MAX));
+            match read_text(path, bytes_left) {
+                Ok(more) => Ok(format!("{known_hosts}\n{more}")),
+                Err(error) if is_no_file(&error) => Ok(known_hosts),
+                Err(source) => Err(unusable(path, source)),
+            }
+        })
+    }
+
+    /// Checks the file again, so trusting a key can never replace another one.
+    pub fn trust(&self, key: HostKey) -> Result<(), TunnelError> {
+        // Nothing is left half done when a thread panics while holding this.
+        let _one_at_a_time = self
+            .appending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let recorded = self.read()?;
+        match RecordedKeys::find(&recorded, &key.recorded_name).verify(key) {
+            Err(TunnelError::UnknownHost(key)) => self.append(&recorded, &key),
+            already_decided => already_decided,
+        }
+    }
+
+    fn append(&self, recorded: &str, key: &HostKey) -> Result<(), TunnelError> {
+        let public_key = key.key.to_openssh().map_err(russh::Error::from)?;
+        let separator = if recorded.is_empty() || recorded.ends_with('\n') {
+            ""
+        } else {
+            "\n"
+        };
+        let line = format!("{separator}{} {public_key}\n", key.recorded_name);
+        write_line(&self.path, &line).map_err(|source| unusable(&self.path, source))
     }
 }
 
-/// Checks the file again, so trusting a key can never replace another one.
-pub fn trust(path: &Path, key: HostKey) -> Result<(), TunnelError> {
-    let recorded = read(path)?;
-    match RecordedKeys::find(&recorded, &key.host).verify(key) {
-        Err(TunnelError::UnknownHost(key)) => append(path, &recorded, &key),
-        already_decided => already_decided,
-    }
-}
-
-fn append(path: &Path, recorded: &str, key: &HostKey) -> Result<(), TunnelError> {
-    let public_key = key.key.to_openssh().map_err(russh::Error::from)?;
-    let separator = if recorded.is_empty() || recorded.ends_with('\n') {
-        ""
-    } else {
-        "\n"
-    };
-    let line = format!("{separator}{} {public_key}\n", recorded_name(&key.host));
-    write_line(path, &line).map_err(|source| unusable(path, source))
+/// `read_text` calls anything but a regular file invalid input.
+fn is_no_file(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory | io::ErrorKind::InvalidInput
+    )
 }
 
 fn write_line(path: &Path, line: &str) -> io::Result<()> {

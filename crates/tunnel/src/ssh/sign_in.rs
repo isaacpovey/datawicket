@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    str::from_utf8,
     sync::Arc,
 };
 
@@ -13,11 +14,11 @@ use secrecy::{ExposeSecret, SecretString};
 use tokio::{sync::Mutex, task::spawn_blocking};
 
 use super::{Session, plan::Hop};
-use crate::{TunnelError, file::read_text};
+use crate::{TunnelError, file::read_secret};
 
 /// OpenSSH servers hang up after six tries by default. This leaves one for the key file.
 const AGENT_TRIES: usize = 5;
-const MAX_KEY_BYTES: u64 = 64 * 1024;
+const MAX_KEY_BYTES: usize = 64 * 1024;
 
 pub struct SshKeys {
     agent: Option<PathBuf>,
@@ -126,16 +127,19 @@ async fn load(path: PathBuf, passphrase: Option<SecretString>) -> Result<Private
 }
 
 fn read_key(key: PathBuf, passphrase: Option<&SecretString>) -> Result<PrivateKey, TunnelError> {
-    let Ok(text) = read_text(&key, MAX_KEY_BYTES) else {
+    let Ok(bytes) = read_secret(&key, MAX_KEY_BYTES) else {
         return Err(TunnelError::UnreadableKey { key });
     };
-    match (decode_secret_key(&text, None), passphrase) {
+    let Ok(text) = from_utf8(bytes.expose_secret()) else {
+        return Err(TunnelError::UnreadableKey { key });
+    };
+    match (decode_secret_key(text, None), passphrase) {
         (Ok(opened), _) => Ok(opened),
         (Err(russh::keys::Error::KeyIsEncrypted), None) => {
             Err(TunnelError::KeyNeedsPassphrase { key })
         }
         (Err(russh::keys::Error::KeyIsEncrypted), Some(passphrase)) => {
-            decode_secret_key(&text, Some(passphrase.expose_secret()))
+            decode_secret_key(text, Some(passphrase.expose_secret()))
                 .or(Err(TunnelError::WrongPassphrase { key }))
         }
         (Err(_), _) => Err(TunnelError::UnreadableKey { key }),

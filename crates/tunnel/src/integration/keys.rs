@@ -6,7 +6,10 @@ use std::{
 
 use russh::keys::{agent::client::AgentClient, load_secret_key};
 use tempfile::TempDir;
-use tokio::{process::Child, time::sleep};
+use tokio::{
+    process::Child,
+    time::{sleep, timeout},
+};
 
 /// A key pair on disk, made by OpenSSH.
 pub struct KeyFile {
@@ -75,9 +78,12 @@ impl Agent {
             .kill_on_drop(true)
             .spawn()
             .unwrap();
-        while !socket.exists() {
-            sleep(Duration::from_millis(10)).await;
-        }
+        let listening = async {
+            while !socket.exists() {
+                sleep(Duration::from_millis(10)).await;
+            }
+        };
+        timeout(Duration::from_secs(10), listening).await.unwrap();
         let mut client = AgentClient::connect_uds(&socket).await.unwrap();
         for key in keys {
             let key = load_secret_key(&key.path, None).unwrap();

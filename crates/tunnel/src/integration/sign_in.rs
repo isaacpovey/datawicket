@@ -21,6 +21,19 @@ async fn signs_in_with_an_agent_key() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn leaves_the_key_file_alone_when_the_agent_will_do() {
+    let server = Server::start().await;
+    let agent = Agent::holding(&[&server.user_key]).await;
+    let known = server.known_as(&server.first_host_key);
+    let client = Client::with_agent(&known, Some(agent.socket.clone()));
+    let locked = KeyFile::generate_protected("ed25519", "correct horse");
+
+    let tunnel = client.open(server.route(Some(&locked))).await.unwrap();
+
+    assert_echoes(&tunnel).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn tries_the_key_file_after_an_agent_with_many_keys() {
     let server = Server::start().await;
     let others: Vec<_> = (0..8).map(|_| KeyFile::generate("ed25519")).collect();

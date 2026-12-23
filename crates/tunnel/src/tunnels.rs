@@ -1,4 +1,4 @@
-use std::{net::SocketAddr, path::PathBuf, time::Duration};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
 use datawicket_core::connection::{HostPort, Route};
 use tokio::{task::spawn_blocking, time::timeout};
@@ -6,7 +6,7 @@ use tokio::{task::spawn_blocking, time::timeout};
 use crate::{
     TunnelError,
     ssh::{
-        self, Destination, HostKey, OpenSsh, Plan, Planner, SshConfig, SshKeys, SshTunnel,
+        Destination, HostKey, KnownHosts, OpenSsh, Plan, Planner, SshConfig, SshKeys, SshTunnel,
         UnlockKey,
     },
     ssm::{AwsTools, OpenSsm, SsmTunnel},
@@ -27,6 +27,7 @@ pub struct TunnelSettings {
 /// Made once per app run. It remembers the passphrases of SSH keys.
 pub struct Tunnels {
     settings: TunnelSettings,
+    known_hosts: Arc<KnownHosts>,
     keys: SshKeys,
 }
 
@@ -47,8 +48,11 @@ enum Link {
 
 impl Tunnels {
     pub fn new(settings: TunnelSettings) -> Self {
-        let keys = SshKeys::new(settings.ssh_agent.clone());
-        Self { settings, keys }
+        Self {
+            known_hosts: Arc::new(KnownHosts::new(settings.home.join(".ssh/known_hosts"))),
+            keys: SshKeys::new(settings.ssh_agent.clone()),
+            settings,
+        }
     }
 
     /// `None` when the route needs no tunnel.
@@ -96,8 +100,8 @@ impl Tunnels {
     /// Adds a key the person accepted to `known_hosts`. Refused if the host
     /// has a different key there by now.
     pub async fn trust_host(&self, key: HostKey) -> Result<(), TunnelError> {
-        let known_hosts = self.known_hosts();
-        spawn_blocking(move || ssh::trust(&known_hosts, key)).await?
+        let known_hosts = Arc::clone(&self.known_hosts);
+        spawn_blocking(move || known_hosts.trust(key)).await?
     }
 
     /// Checks the passphrase and keeps it until the app quits.
@@ -115,7 +119,7 @@ impl Tunnels {
     }
 
     async fn plan(&self, to: Destination) -> Result<Plan, TunnelError> {
-        let known_hosts = self.known_hosts();
+        let known_hosts = Arc::clone(&self.known_hosts);
         let config = SshConfig {
             home: self.settings.home.clone(),
             local_user: self.settings.local_user.clone(),
@@ -123,15 +127,11 @@ impl Tunnels {
         spawn_blocking(move || {
             let planner = Planner {
                 config: &config,
-                known_hosts: &ssh::read_known_hosts(&known_hosts)?,
+                known_hosts: &known_hosts,
             };
-            Ok(planner.plan(to)?)
+            planner.plan(to)
         })
         .await?
-    }
-
-    fn known_hosts(&self) -> PathBuf {
-        self.settings.home.join(".ssh/known_hosts")
     }
 }
 
@@ -149,5 +149,32 @@ impl Tunnel {
             Link::Ssh(tunnel) => tunnel.closed().await,
             Link::Ssm(tunnel) => tunnel.closed().await,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_direct_route_needs_no_tunnel() {
+        let tunnels = Tunnels::new(TunnelSettings {
+            home: PathBuf::new(),
+            local_user: String::new(),
+            ssh_agent: None,
+            aws_tools: AwsTools {
+                aws: PathBuf::new(),
+                session_manager_plugin: PathBuf::new(),
+            },
+        });
+        let request = OpenTunnel {
+            route: Route::Direct,
+            target: HostPort {
+                host: "db.shop.example".to_owned(),
+                port: 5432,
+            },
+        };
+
+        assert!(tunnels.open(request).await.unwrap().is_none());
     }
 }

@@ -1,6 +1,7 @@
 use std::{
     os::unix::fs::symlink,
     path::{Path, PathBuf},
+    pin::pin,
     time::{Duration, Instant},
 };
 
@@ -8,7 +9,11 @@ use datawicket_core::connection::{HostPort, Route};
 use rustix::process::{Pid, Signal, getpgid, kill_process, test_kill_process};
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::{net::TcpListener, runtime::Runtime, time::sleep};
+use tokio::{
+    net::TcpListener,
+    runtime::Runtime,
+    time::{sleep, timeout},
+};
 
 use super::{AwsTools, says_expired};
 use crate::{OpenTunnel, Tunnel, TunnelError, TunnelSettings, Tunnels};
@@ -61,12 +66,15 @@ impl Fakes {
 
     /// Waits until the fake has written the file.
     async fn read(&self, name: &str) -> String {
-        loop {
-            match std::fs::read_to_string(self.path(name)) {
-                Ok(text) => return text,
-                Err(_) => sleep(Duration::from_millis(10)).await,
+        let written = async {
+            loop {
+                match std::fs::read_to_string(self.path(name)) {
+                    Ok(text) => return text,
+                    Err(_) => sleep(Duration::from_millis(10)).await,
+                }
             }
-        }
+        };
+        timeout(SOON, written).await.unwrap()
     }
 
     async fn plugin(&self) -> Pid {
@@ -109,18 +117,14 @@ async fn assert_stops(process: Pid) {
 #[tokio::test]
 async fn is_ready_once_the_port_accepts() {
     let fakes = Fakes::new("ready.sh");
-    let delay = Duration::from_secs(1);
-    let started = Instant::now();
-    let slow_plugin = async {
-        sleep(delay).await;
-        fakes.listen().await
-    };
+    let mut opening = pin!(fakes.open());
 
-    let (tunnel, listener) = tokio::join!(fakes.open(), slow_plugin);
+    let too_early = timeout(Duration::from_secs(1), &mut opening).await;
+    assert!(too_early.is_err());
+    let listener = fakes.listen().await;
+    let tunnel = opening.await.unwrap();
 
-    assert!(started.elapsed() >= delay);
-    let address = tunnel.unwrap().local_address();
-    assert_eq!(address, listener.local_addr().unwrap());
+    assert_eq!(tunnel.local_address(), listener.local_addr().unwrap());
 }
 
 #[tokio::test]
@@ -262,7 +266,7 @@ async fn a_plugin_left_by_aws_is_stopped_too() {
     let aws = getpgid(Some(plugin)).unwrap();
 
     kill_process(aws, Signal::KILL).unwrap();
-    tokio::time::timeout(SOON, tunnel.closed()).await.unwrap();
+    timeout(SOON, tunnel.closed()).await.unwrap();
     assert!(test_kill_process(plugin).is_ok());
     // Still a zombie, so its id cannot belong to anyone else yet.
     assert!(test_kill_process(aws).is_ok());
