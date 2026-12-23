@@ -9,7 +9,7 @@ An empty app that builds, with the shared types in place, so nine tasks can star
 ## Build
 
 - Cargo workspace with every crate from the table in `01-architecture.md`. Unwritten crates get an empty `lib.rs`.
-- Move `contracts/core` and `contracts/access` to `crates/`, and the lint table from `contracts/Cargo.toml` to the root `Cargo.toml`. Delete `docs/plan/contracts` and point the plan's links at `crates/`.
+- Move `contracts/core` and `contracts/access` to `crates/`, and the lint table from `contracts/Cargo.toml` to the root `Cargo.toml`. Delete `docs/plan/contracts`, and point the links in the plan and the review skill at the new place.
 - Every crate has `[lints] workspace = true`. The limits are in the root `clippy.toml`. Set `exclude = ["docs"]` on the workspace so the spikes still build alone.
 - Put every version from `01-architecture.md` in `[workspace.dependencies]`. Commit `Cargo.lock`.
 - `datawicket` opens an empty GPUI window titled `APP_NAME`. `datawicket-mcp` prints its version.
