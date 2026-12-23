@@ -1,6 +1,8 @@
 use std::sync::{Arc, atomic::Ordering};
 
-use super::world::{World, agent, becomes, direct, finish, person, request, through_ssh};
+use super::world::{
+    World, agent, becomes, direct, eventually, finish, person, request, through_ssh,
+};
 use crate::connections::ConnectionState;
 
 #[tokio::test]
@@ -46,14 +48,10 @@ async fn owners_share_a_tunnel_until_the_last_one_closes() {
     assert_eq!(dialled[0], dialled[1]);
 
     world.connections.close(key);
-    while world.server.open_sessions() > 1 {
-        tokio::task::yield_now().await;
-    }
+    eventually(|| world.server.open_sessions() == 1).await;
     assert_eq!(world.tunnels.open.load(Ordering::SeqCst), 1);
     world.connections.close(agent);
-    while world.tunnels.open.load(Ordering::SeqCst) > 0 {
-        tokio::task::yield_now().await;
-    }
+    eventually(|| world.tunnels.open.load(Ordering::SeqCst) == 0).await;
 }
 
 #[tokio::test]
@@ -64,12 +62,12 @@ async fn one_owner_closing_does_not_show_for_the_other() {
     world.open(key).await.unwrap();
     world.open(agent).await.unwrap();
     world.connections.close(agent);
-    becomes(&mut world.state(agent), |state| {
+    becomes(world.connections.state(agent), |state| {
         matches!(state, ConnectionState::Closed)
     })
     .await;
     assert!(matches!(
-        *world.state(person(key.connection)).borrow(),
+        *world.connections.state(person(key.connection)).borrow(),
         ConnectionState::Open
     ));
 }
@@ -78,7 +76,7 @@ async fn one_owner_closing_does_not_show_for_the_other() {
 async fn a_cut_tunnel_is_not_shared_with_whoever_comes_next() {
     let world = World::new().await;
     let connection = through_ssh();
-    let tunnels = &world.connections.parts.tunnels;
+    let tunnels = &world.connections.manager.tunnels;
     let first = tunnels.lease(&connection).await.unwrap().unwrap();
     world.tunnels.cut();
     let second = tunnels.lease(&connection).await.unwrap().unwrap();

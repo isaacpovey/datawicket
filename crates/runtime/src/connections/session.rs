@@ -1,5 +1,11 @@
 use std::sync::Arc;
 
+use super::{
+    SessionKey,
+    run::{Run, RunLog},
+    state::Ending,
+    usage::Usage,
+};
 use async_trait::async_trait;
 use datawicket_core::{
     browse::{BrowseRequest, Page},
@@ -11,17 +17,6 @@ use datawicket_core::{
     },
     operation::Operation,
 };
-use tokio::sync::mpsc;
-
-use super::{
-    SessionKey,
-    run::{Run, RunLog},
-    state::Ending,
-    usage::Usage,
-};
-
-/// The engine has a buffer of its own. This one only has to exist.
-const EVENT_BUFFER: usize = 1;
 
 /// An engine's session with an owner, a history and an end.
 pub(super) struct OwnedSession {
@@ -32,6 +27,13 @@ pub(super) struct OwnedSession {
 }
 
 impl OwnedSession {
+    /// Ends the session if the server does not answer.
+    pub(super) async fn check(&self) {
+        if self.server().await.is_err() {
+            self.usage.end(Ending::Lost);
+        }
+    }
+
     async fn using<T>(
         &self,
         work: impl Future<Output = Result<T, EngineError>> + Send,
@@ -82,16 +84,13 @@ impl Session for OwnedSession {
 
     /// Every failure arrives as `Finished`, so that it is in the history by then.
     async fn run(&self, request: RunRequest) -> Result<RunHandle, EngineError> {
-        let (reader, events) = mpsc::channel(EVENT_BUFFER);
         let run = Run {
             key: self.key,
             session: Arc::clone(&self.session),
             usage: Arc::clone(&self.usage),
             log: self.log.clone(),
         };
-        // A task of its own, because the run has to be written down even if the caller leaves.
-        tokio::spawn(run.follow(request, reader));
-        Ok(RunHandle { events })
+        Ok(run.start(request).await)
     }
 
     async fn preview(&self, operation: &Operation) -> Result<Preview, EngineError> {

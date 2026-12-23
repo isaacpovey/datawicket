@@ -39,10 +39,9 @@ pub use self::{
 use self::{
     connector::Connector,
     credentials::CredentialSources,
-    opening::Parts,
+    opening::SessionManager,
     run::RunLog,
-    slots::{Claim, Slots},
-    state::Ending,
+    slots::{Claim, Slots, Wanted},
     tunnels::{SharedTunnels, TunnelSource},
 };
 
@@ -58,13 +57,13 @@ pub struct ConnectionSetup {
 /// Made once per app run. Everything here has to be awaited on Tokio.
 #[derive(Clone)]
 pub struct Connections {
-    parts: Arc<Parts>,
+    manager: Arc<SessionManager>,
 }
 
 /// Keeps the session open while there are unsaved edits.
 #[must_use = "dropping it says the edit is over"]
 pub struct OpenEdit {
-    parts: Arc<Parts>,
+    manager: Arc<SessionManager>,
     key: SessionKey,
 }
 
@@ -75,7 +74,9 @@ impl Connections {
     }
 
     fn through(tunnels: Arc<dyn TunnelSource>, setup: ConnectionSetup) -> Self {
-        let parts = Parts {
+        let work = TaskTracker::new();
+        let quit = CancellationToken::new();
+        let manager = SessionManager {
             saved: SavedConnections::new(setup.store.clone()),
             connector: Connector {
                 engines: setup.engines,
@@ -89,13 +90,15 @@ impl Connections {
             log: RunLog {
                 history: History::new(setup.store.clone()),
                 clock: setup.clock,
+                work: work.clone(),
+                quit: quit.clone(),
             },
             store: setup.store,
-            work: TaskTracker::new(),
-            quit: CancellationToken::new(),
+            work,
+            quit,
         };
         Self {
-            parts: Arc::new(parts),
+            manager: Arc::new(manager),
         }
     }
 
@@ -107,43 +110,47 @@ impl Connections {
     ///
     /// [`EngineError::Lost`]: datawicket_core::engine::EngineError::Lost
     pub async fn open(&self, key: SessionKey) -> Result<Arc<dyn Session>, ConnectionError> {
+        let closes = self.manager.slots.closes(key);
         loop {
             // Every time, so that a session never outlives the settings it was opened with.
-            let connection = match self.parts.saved.load(key.connection).await {
+            let connection = match self.manager.saved.load(key.connection).await {
                 Ok(connection) => connection,
                 Err(error) => {
                     let error = ConnectionError::from(error);
-                    self.parts.slots.end(key, (&error).into());
+                    self.manager.slots.end(key, (&error).into());
                     return Err(error);
                 }
             };
-            match self.parts.claim(key, connection) {
+            let wanted = Wanted {
+                key,
+                connection,
+                closes,
+            };
+            match self.manager.claim(wanted) {
                 Claim::Open(session) => return Ok(session),
                 Claim::Opening(attempt) => {
                     let session = attempt.await?;
                     return Ok(session);
                 }
-                Claim::Unchecked(session) => match session.server().await {
-                    Ok(_) => return Ok(session),
-                    Err(_) => session.usage.end(Ending::Lost),
-                },
+                Claim::Unchecked(session) => session.check().await,
+                Claim::Closed => return Err(ConnectionError::ClosedWhileOpening),
             }
         }
     }
 
     /// Cancels what runs in it. Does nothing when it is not open.
     pub fn close(&self, key: SessionKey) {
-        self.parts.slots.end(key, ConnectionState::Closed);
+        self.manager.slots.close(key);
     }
 
     pub fn state(&self, key: SessionKey) -> watch::Receiver<ConnectionState> {
-        self.parts.slots.state(key)
+        self.manager.slots.state(key)
     }
 
     pub fn start_edit(&self, key: SessionKey) -> OpenEdit {
-        self.parts.slots.start_edit(key);
+        self.manager.slots.start_edit(key);
         OpenEdit {
-            parts: Arc::clone(&self.parts),
+            manager: Arc::clone(&self.manager),
             key,
         }
     }
@@ -151,27 +158,28 @@ impl Connections {
     /// Tries unsaved settings and leaves nothing open.
     pub async fn test(&self, test: ConnectionTest) -> Result<(), ConnectionError> {
         let testing = self
-            .parts
+            .manager
             .work
-            .track_future(form_test::run(&self.parts, test));
+            .track_future(form_test::run(&self.manager, test));
         tokio::select! {
             biased;
-            () = self.parts.quit.cancelled() => Err(ConnectionError::ClosedWhileOpening),
+            () = self.manager.quit.cancelled() => Err(ConnectionError::ClosedWhileOpening),
             tested = testing => tested,
         }
     }
 
-    /// Ends every session and resolves once every tunnel is gone. Call it before the app exits,
-    /// or the programs behind the tunnels stay. Nothing can be opened afterwards.
+    /// Ends every session, writes down what was running as lost without asking the server, and
+    /// resolves once every tunnel is gone. Call it before the app exits, or the programs behind
+    /// the tunnels stay. Nothing can be opened afterwards.
     pub async fn shut_down(&self) {
-        self.parts.quit.cancel();
-        self.parts.work.close();
-        self.parts.work.wait().await;
+        self.manager.quit.cancel();
+        self.manager.work.close();
+        self.manager.work.wait().await;
     }
 }
 
 impl Drop for OpenEdit {
     fn drop(&mut self) {
-        self.parts.slots.finish_edit(self.key);
+        self.manager.slots.finish_edit(self.key);
     }
 }

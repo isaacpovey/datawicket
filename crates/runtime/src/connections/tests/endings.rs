@@ -2,7 +2,7 @@ use std::sync::atomic::Ordering;
 
 use datawicket_core::engine::EngineError;
 
-use super::world::{World, agent, becomes, direct, finish, request, through_ssh};
+use super::world::{World, agent, becomes, direct, finish, outcome, request, run, through_ssh};
 use crate::connections::{ConnectionError, ConnectionState};
 
 fn is_lost(state: &ConnectionState) -> bool {
@@ -22,7 +22,7 @@ async fn a_lost_server_is_reached_again_once_and_the_statement_is_not_repeated()
         finish(&session, request("change")).await,
         Err(EngineError::Lost)
     );
-    becomes(&mut world.state(key), is_lost).await;
+    becomes(world.connections.state(key), is_lost).await;
     assert_eq!(world.server.connects(), 1);
     // Whoever kept the session cannot bring it back.
     assert_eq!(
@@ -47,6 +47,16 @@ async fn a_loss_outside_a_run_ends_the_session_too() {
     assert_eq!(session.catalog().await.unwrap_err(), EngineError::Lost);
     world.open(key).await.unwrap().catalog().await.unwrap();
     assert_eq!(world.server.connects(), 2);
+}
+
+#[tokio::test]
+async fn a_loss_before_the_engine_accepts_a_run_ends_the_session() {
+    let world = World::new().await;
+    let key = world.save(direct()).await;
+    let session = world.open(key).await.unwrap();
+    let lost = request("lost before it is accepted");
+    assert_eq!(finish(&session, lost).await, Err(EngineError::Lost));
+    becomes(world.connections.state(key), is_lost).await;
 }
 
 #[tokio::test]
@@ -76,17 +86,12 @@ async fn a_cut_tunnel_ends_the_sessions_of_everyone_and_their_runs() {
     let agent = agent(key.connection);
     let session = world.open(key).await.unwrap();
     world.open(agent).await.unwrap();
-    let mut events = session.run(request("wait")).await.unwrap().events;
-    events.recv().await.unwrap();
+    let mut events = run(&session, request("wait")).await;
 
     world.tunnels.cut();
-    let last = events.recv().await.unwrap();
-    assert!(matches!(
-        last,
-        datawicket_core::engine::RunEvent::Finished(Err(EngineError::Lost))
-    ));
-    becomes(&mut world.state(key), is_lost).await;
-    becomes(&mut world.state(agent), is_lost).await;
+    assert_eq!(outcome(&mut events).await, Err(EngineError::Lost));
+    becomes(world.connections.state(key), is_lost).await;
+    becomes(world.connections.state(agent), is_lost).await;
 
     world.open(key).await.unwrap();
     world.open(agent).await.unwrap();

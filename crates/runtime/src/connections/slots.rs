@@ -34,12 +34,13 @@ struct Slot {
     state: watch::Sender<ConnectionState>,
     current: Option<Current>,
     open_edits: usize,
+    closes: u64,
 }
 
 /// One attempt and the session it leads to. Whatever comes after it has another number, so an
 /// attempt that finishes late finds that the slot is no longer its own.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Place {
+pub(super) struct AttemptId {
     pub key: SessionKey,
     number: u64,
 }
@@ -61,7 +62,12 @@ enum Stage {
 pub(super) struct Wanted {
     pub key: SessionKey,
     pub connection: Connection,
-    /// Stops the attempt, if this starts one.
+    /// How often the slot had been closed when the caller asked.
+    pub closes: u64,
+}
+
+pub(super) struct Begun {
+    pub attempt: Attempt,
     pub stop: CancellationToken,
 }
 
@@ -70,6 +76,8 @@ pub(super) enum Claim {
     /// Open, but the Mac slept since the server last answered.
     Unchecked(Arc<OwnedSession>),
     Opening(Attempt),
+    /// Closed after the caller asked.
+    Closed,
 }
 
 /// The attempt was closed or replaced before it finished.
@@ -78,15 +86,18 @@ pub(super) struct TooLate;
 impl Slots {
     /// Joins what is there if it reaches the same server, and otherwise replaces it with what
     /// `begin` makes.
-    pub(super) fn claim(&self, wanted: Wanted, begin: impl FnOnce(Place) -> Attempt) -> Claim {
+    pub(super) fn claim(&self, wanted: Wanted, begin: impl FnOnce(AttemptId) -> Begun) -> Claim {
         let mut table = self.table();
         let number = table.attempts;
         table.attempts += 1;
         let slot = table.slots.entry(wanted.key).or_default();
+        if slot.closes != wanted.closes {
+            return Claim::Closed;
+        }
         if let Some(claim) = slot.join(&wanted.connection) {
             return claim;
         }
-        let attempt = begin(Place {
+        let Begun { attempt, stop } = begin(AttemptId {
             key: wanted.key,
             number,
         });
@@ -95,21 +106,21 @@ impl Slots {
             connection: wanted.connection,
             stage: Stage::Opening {
                 attempt: attempt.downgrade(),
-                stop: wanted.stop,
+                stop,
             },
         }));
         Claim::Opening(attempt)
     }
 
-    pub(super) fn report(&self, place: Place, step: Step) {
-        if let Some(slot) = self.table().slot_of(place) {
+    pub(super) fn report(&self, id: AttemptId, step: Step) {
+        if let Some(slot) = self.table().slot_of(id) {
             slot.state.send_replace(ConnectionState::Opening(step));
         }
     }
 
-    pub(super) fn open(&self, place: Place, session: &Arc<OwnedSession>) -> Result<(), TooLate> {
+    pub(super) fn open(&self, id: AttemptId, session: &Arc<OwnedSession>) -> Result<(), TooLate> {
         let mut table = self.table();
-        let slot = table.slot_of(place).ok_or(TooLate)?;
+        let slot = table.slot_of(id).ok_or(TooLate)?;
         slot.current = slot.current.take().map(|current| Current {
             stage: Stage::Open(Arc::clone(session)),
             ..current
@@ -118,17 +129,17 @@ impl Slots {
         Ok(())
     }
 
-    /// Frees the place, unless something else has it by now.
-    pub(super) fn leave(&self, place: Place, state: ConnectionState) {
-        if let Some(slot) = self.table().slot_of(place) {
+    /// Frees the slot, unless something else has it by now.
+    pub(super) fn leave(&self, id: AttemptId, state: ConnectionState) {
+        if let Some(slot) = self.table().slot_of(id) {
             slot.current = None;
             slot.state.send_replace(state);
         }
     }
 
-    /// Frees the place of an attempt that led to nothing.
-    pub(super) fn abandon(&self, place: Place) {
-        if let Some(slot) = self.table().slot_of(place)
+    /// Frees the slot of an attempt that led to nothing.
+    pub(super) fn abandon(&self, id: AttemptId) {
+        if let Some(slot) = self.table().slot_of(id)
             && let Some(Current {
                 stage: Stage::Opening { .. },
                 ..
@@ -142,9 +153,20 @@ impl Slots {
     /// Ends what is open or opening.
     pub(super) fn end(&self, key: SessionKey, state: ConnectionState) {
         if let Some(slot) = self.table().slots.get_mut(&key) {
-            slot.replace(None);
-            slot.state.send_replace(state);
+            slot.end(state);
         }
+    }
+
+    /// Also counts for whoever asked to open it and is not in the slot yet.
+    pub(super) fn close(&self, key: SessionKey) {
+        if let Some(slot) = self.table().slots.get_mut(&key) {
+            slot.closes += 1;
+            slot.end(ConnectionState::Closed);
+        }
+    }
+
+    pub(super) fn closes(&self, key: SessionKey) -> u64 {
+        self.table().slots.entry(key).or_default().closes
     }
 
     pub(super) fn state(&self, key: SessionKey) -> watch::Receiver<ConnectionState> {
@@ -169,17 +191,6 @@ impl Slots {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn waiting(&self, key: SessionKey) -> usize {
-        match self.table().slots.get(&key).and_then(|slot| {
-            let current = slot.current.as_ref()?;
-            slot.join(&current.connection)
-        }) {
-            Some(Claim::Opening(attempt)) => attempt.strong_count().map_or(0, |all| all - 1),
-            Some(Claim::Open(_) | Claim::Unchecked(_)) | None => 0,
-        }
-    }
-
     /// Nothing in here can be left half changed by a panic.
     fn table(&self) -> MutexGuard<'_, Table> {
         self.table.lock().unwrap_or_else(PoisonError::into_inner)
@@ -187,12 +198,12 @@ impl Slots {
 }
 
 impl Table {
-    /// `None` once something else took the place.
-    fn slot_of(&mut self, place: Place) -> Option<&mut Slot> {
-        self.slots.get_mut(&place.key).filter(|slot| {
+    /// `None` once something else took the slot.
+    fn slot_of(&mut self, id: AttemptId) -> Option<&mut Slot> {
+        self.slots.get_mut(&id.key).filter(|slot| {
             slot.current
                 .as_ref()
-                .is_some_and(|current| current.number == place.number)
+                .is_some_and(|current| current.number == id.number)
         })
     }
 }
@@ -203,6 +214,7 @@ impl Default for Slot {
             state: watch::Sender::new(ConnectionState::Closed),
             current: None,
             open_edits: 0,
+            closes: 0,
         }
     }
 }
@@ -232,6 +244,11 @@ impl Slot {
         }
     }
 
+    fn end(&mut self, state: ConnectionState) {
+        self.replace(None);
+        self.state.send_replace(state);
+    }
+
     fn touch(&self) {
         if let Some(Current {
             stage: Stage::Open(session),
@@ -245,14 +262,22 @@ impl Slot {
 
 /// Whether a session opened with one is right for the other. A new name or folder changes nothing.
 pub(super) fn is_same_session(one: &Connection, other: &Connection) -> bool {
-    let settings = |connection: &Connection| {
-        (
-            connection.engine.clone(),
-            connection.target.clone(),
-            connection.sign_in.clone(),
-            connection.route.clone(),
-            connection.tls.clone(),
-        )
-    };
-    settings(one) == settings(other)
+    // Every field by name, so that a new one has to be sorted into one of the two groups.
+    let Connection {
+        id: _,
+        folder: _,
+        position: _,
+        name: _,
+        environment: _,
+        engine,
+        target,
+        sign_in,
+        route,
+        tls,
+    } = one;
+    *engine == other.engine
+        && *target == other.target
+        && *sign_in == other.sign_in
+        && *route == other.route
+        && *tls == other.tls
 }

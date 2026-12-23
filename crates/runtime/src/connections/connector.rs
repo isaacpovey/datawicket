@@ -13,7 +13,7 @@ use super::{
     credentials::{CheckedCredentials, CredentialSources},
 };
 
-/// The parts of opening a connection that a saved one and a test have in common.
+/// The manager of opening a connection that a saved one and a test have in common.
 pub(super) struct Connector {
     pub engines: EngineRegistry,
     pub credentials: CredentialSources,

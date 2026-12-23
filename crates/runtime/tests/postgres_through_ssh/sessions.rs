@@ -99,9 +99,9 @@ async fn query(session: &dyn Session) -> Result<(), EngineError> {
         gate: Arc::new(ConsoleGate::Writable),
         cancel: CancellationToken::new(),
     };
-    let mut events = session.run(request).await?.events;
+    let mut events = timeout(SOON, session.run(request)).await.unwrap()?.events;
     loop {
-        if let RunEvent::Finished(outcome) = events.recv().await.unwrap() {
+        if let RunEvent::Finished(outcome) = timeout(SOON, events.recv()).await.unwrap().unwrap() {
             return outcome.map(|_| ());
         }
     }
@@ -121,7 +121,10 @@ async fn the_next_query_works_after_ssh_dies(version: &str) {
     };
     app.secrets.set(password).await.unwrap();
     app.saved.create(connection).await.unwrap();
-    let first = app.connections.open(key).await.unwrap();
+    let first = timeout(SOON, app.connections.open(key))
+        .await
+        .unwrap()
+        .unwrap();
     query(first.as_ref()).await.unwrap();
 
     server.cut_off_ssh_clients().await;
@@ -135,7 +138,10 @@ async fn the_next_query_works_after_ssh_dies(version: &str) {
     drop(timeout(SOON, lost).await.unwrap().unwrap());
     assert_eq!(query(first.as_ref()).await, Err(EngineError::Lost));
 
-    let second = app.connections.open(key).await.unwrap();
+    let second = timeout(SOON, app.connections.open(key))
+        .await
+        .unwrap()
+        .unwrap();
     query(second.as_ref()).await.unwrap();
     timeout(SOON, app.connections.shut_down()).await.unwrap();
 }
@@ -145,16 +151,17 @@ async fn a_wrong_password_fails_after_the_tunnel(version: &str) {
     let app = App::start(&server).await;
     for (password, passes) in [("wrong", false), (PASSWORD, true)] {
         let (passed, mut steps) = mpsc::channel(4);
-        let outcome = app
-            .connections
-            .test(ConnectionTest {
-                connection: shop(&server),
-                password: Some(password.into()),
-                passed,
-            })
-            .await;
-        assert_eq!(steps.recv().await, Some(PassedStep::Tunnel));
-        match steps.recv().await {
+        let test = app.connections.test(ConnectionTest {
+            connection: shop(&server),
+            password: Some(password.into()),
+            passed,
+        });
+        let outcome = timeout(SOON, test).await.unwrap();
+        assert_eq!(
+            timeout(SOON, steps.recv()).await.unwrap(),
+            Some(PassedStep::Tunnel)
+        );
+        match timeout(SOON, steps.recv()).await.unwrap() {
             Some(PassedStep::SignIn(server)) => {
                 assert!(passes);
                 assert_eq!(server.signed_in_as.as_deref(), Some(USER));

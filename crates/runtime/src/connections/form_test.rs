@@ -10,7 +10,7 @@ use super::{
     ConnectionError,
     connector::{SignInTo, aws_profiles},
     credentials::Password,
-    opening::Parts,
+    opening::SessionManager,
 };
 
 /// A connection as it is in the form, saved or not.
@@ -35,14 +35,17 @@ pub enum PassedStep {
     SignIn(ServerInfo),
 }
 
-pub(super) async fn run(parts: &Parts, test: ConnectionTest) -> Result<(), ConnectionError> {
+pub(super) async fn run(
+    manager: &SessionManager,
+    test: ConnectionTest,
+) -> Result<(), ConnectionError> {
     let ConnectionTest {
         connection,
         password,
         passed,
     } = test;
     // Reporting fails only when nobody watches the steps, which does not stop the test.
-    let connector = &parts.connector;
+    let connector = &manager.connector;
     let engine = connector.engine_for(&connection)?;
     let credentials = connector
         .credentials
@@ -56,7 +59,7 @@ pub(super) async fn run(parts: &Parts, test: ConnectionTest) -> Result<(), Conne
         };
         passed.send(step).await.ok();
     }
-    let tunnel = parts.tunnels.open_own(&connection).await?;
+    let tunnel = manager.tunnels.open_own(&connection).await?;
     if tunnel.is_some() {
         passed.send(PassedStep::Tunnel).await.ok();
     }

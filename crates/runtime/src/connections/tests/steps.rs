@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 
 use super::{
     fake_engine::VERSION,
-    world::{World, direct, through_ssh},
+    world::{World, direct, soon, through_ssh},
 };
 use crate::connections::{ConnectionError, ConnectionState, ConnectionTest, PassedStep, Step};
 
@@ -23,14 +23,12 @@ async fn test(
     password: Option<&str>,
 ) -> (Vec<PassedStep>, Result<(), ConnectionError>) {
     let (passed, mut steps) = mpsc::channel(EVERY_STEP);
-    let outcome = world
-        .connections
-        .test(ConnectionTest {
-            connection,
-            password: password.map(Into::into),
-            passed,
-        })
-        .await;
+    let test = ConnectionTest {
+        connection,
+        password: password.map(Into::into),
+        passed,
+    };
+    let outcome = soon(world.connections.test(test)).await;
     let mut seen = Vec::new();
     while let Some(step) = steps.recv().await {
         seen.push(step);
@@ -159,7 +157,7 @@ async fn an_expired_aws_session_asks_for_a_sign_in_wherever_it_shows() {
     let profile = "shop".to_owned();
     let needs_sign_in = || {
         assert!(matches!(
-            &*world.state(key).borrow(),
+            &*world.connections.state(key).borrow(),
             ConnectionState::NeedsAwsSignIn { profile } if profile == "shop"
         ));
     };
@@ -188,10 +186,19 @@ async fn an_expired_aws_session_asks_for_a_sign_in_wherever_it_shows() {
 }
 
 #[tokio::test]
-async fn a_missing_region_or_profile_has_its_own_error() {
+async fn a_missing_password_region_or_profile_has_its_own_error() {
     let world = World::new().await;
+    let no_password = Connection {
+        sign_in: SignIn::Password,
+        ..direct()
+    };
+    let no_password = world.save(no_password).await;
     let no_region = world.save(with_iam("no-region")).await;
     let no_profile = world.save(with_iam("missing")).await;
+    assert!(matches!(
+        world.open(no_password).await,
+        Err(ConnectionError::NoPassword)
+    ));
     assert!(matches!(
         world.open(no_region).await,
         Err(ConnectionError::Aws(AwsError::MissingRegion))
@@ -220,6 +227,25 @@ async fn no_error_or_state_shows_a_password() {
     *world.server.refusal.lock().unwrap() = Some(EngineError::SignInRefused);
     let key = world.save(connection).await;
     let error = world.open(key).await.err().unwrap();
-    let state = world.state(key).borrow().clone();
+    let state = world.connections.state(key).borrow().clone();
     assert!(!format!("{error:?} {error} {state:?}").contains("hunter2"));
+}
+
+#[tokio::test]
+async fn a_step_is_reported_before_the_next_one_is_over() {
+    let world = World::new().await;
+    world.server.answers.send_replace(false);
+    let (passed, mut steps) = mpsc::channel(1);
+    let test = ConnectionTest {
+        connection: through_ssh(),
+        password: None,
+        passed,
+    };
+    let watch = async {
+        assert_eq!(soon(steps.recv()).await, Some(PassedStep::Tunnel));
+        world.server.answers.send_replace(true);
+        assert_eq!(soon(steps.recv()).await, Some(signed_in()));
+    };
+    let (outcome, ()) = tokio::join!(soon(world.connections.test(test)), watch);
+    outcome.unwrap();
 }

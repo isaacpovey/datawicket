@@ -2,7 +2,7 @@ use std::{sync::atomic::Ordering, time::Duration};
 
 use datawicket_core::connection::{Connection, Target};
 
-use super::world::{World, agent, finish, request, through_ssh};
+use super::world::{World, agent, eventually, finish, request, through_ssh};
 use crate::connections::{ConnectionState, SessionKey};
 
 const ROUNDS: usize = 40;
@@ -37,15 +37,18 @@ async fn nothing_is_left_behind_by_callers_in_each_others_way() {
     }
     for key in keys {
         world.open(key).await.unwrap();
-        assert!(matches!(*world.state(key).borrow(), ConnectionState::Open));
+        assert!(matches!(
+            *world.connections.state(key).borrow(),
+            ConnectionState::Open
+        ));
     }
-    settles(|| world.server.open_sessions() == keys.len()).await;
-    settles(|| world.tunnels.open.load(Ordering::SeqCst) == 1).await;
+    eventually(|| world.server.open_sessions() == keys.len()).await;
+    eventually(|| world.tunnels.open.load(Ordering::SeqCst) == 1).await;
     for key in keys {
         world.connections.close(key);
     }
-    settles(|| world.server.open_sessions() == 0).await;
-    settles(|| world.tunnels.open.load(Ordering::SeqCst) == 0).await;
+    eventually(|| world.server.open_sessions() == 0).await;
+    eventually(|| world.tunnels.open.load(Ordering::SeqCst) == 0).await;
 }
 
 async fn use_it(world: &World, key: SessionKey) {
@@ -58,15 +61,4 @@ async fn give_up(world: &World, key: SessionKey) {
     tokio::time::timeout(Duration::from_micros(200), world.open(key))
         .await
         .ok();
-}
-
-async fn settles(is_so: impl Fn() -> bool) {
-    let waiting = async {
-        while !is_so() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(10), waiting)
-        .await
-        .unwrap();
 }

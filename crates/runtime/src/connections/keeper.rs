@@ -4,13 +4,14 @@ use datawicket_core::connection::Connection;
 use tokio::time::sleep;
 
 use super::{
-    opening::Parts, session::OwnedSession, slots::Place, state::Ending, tunnels::TunnelLease,
+    opening::SessionManager, session::OwnedSession, slots::AttemptId, state::Ending,
+    tunnels::TunnelLease,
 };
 
-/// Looks after one open session until it ends. The only one who holds its tunnel.
+/// The only one who holds the session's tunnel.
 pub(super) struct Keeper {
-    pub parts: Arc<Parts>,
-    pub place: Place,
+    pub manager: Arc<SessionManager>,
+    pub id: AttemptId,
     pub connection: Connection,
     pub session: Arc<OwnedSession>,
     pub lease: Option<TunnelLease>,
@@ -22,16 +23,16 @@ impl Keeper {
         let ending = tokio::select! {
             biased;
             // The app has no time for goodbyes. The server notices when the socket closes.
-            () = self.parts.quit.cancelled() => return usage.end(Ending::Closed),
+            () = self.manager.quit.cancelled() => return usage.end(Ending::Closed),
             ending = usage.ended() => ending,
             () = self.tunnel_lost() => Ending::Lost,
-            () = self.parts.settings_replaced(&self.connection) => Ending::Closed,
+            () = self.manager.settings_replaced(&self.connection) => Ending::Closed,
             () = self.idle() => Ending::Closed,
         };
         usage.end(ending);
-        self.parts
+        self.manager
             .slots
-            .leave(self.place, usage.ended().await.into());
+            .leave(self.id, usage.ended().await.into());
         self.session.session.close().await;
     }
 
@@ -44,7 +45,7 @@ impl Keeper {
 
     async fn idle(&self) {
         loop {
-            let open_edits = self.parts.slots.open_edits(self.place.key);
+            let open_edits = self.manager.slots.open_edits(self.id.key);
             let left = self.session.usage.end_if_idle(open_edits);
             if left.is_zero() {
                 return;

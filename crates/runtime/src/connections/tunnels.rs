@@ -61,12 +61,12 @@ pub(super) struct SharedTunnels {
 }
 
 struct Leased {
-    way: Way,
+    spec: TunnelSpec,
     opening: Option<WeakShared<Opening>>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
-struct Way {
+struct TunnelSpec {
     route: Route,
     target: HostPort,
 }
@@ -90,10 +90,10 @@ impl SharedTunnels {
         &self,
         connection: &Connection,
     ) -> Result<Option<TunnelLease>, ConnectionError> {
-        let Some(way) = way_to(connection)? else {
+        let Some(spec) = spec_for(connection)? else {
             return Ok(None);
         };
-        let shared = self.join(connection.id, way);
+        let shared = self.join(connection.id, spec);
         let opened = shared.clone().await.map_err(ConnectionError::Tunnel)?;
         Ok(opened.map(|tunnel| TunnelLease {
             tunnel,
@@ -106,26 +106,26 @@ impl SharedTunnels {
         &self,
         connection: &Connection,
     ) -> Result<Option<Arc<dyn OpenedTunnel>>, ConnectionError> {
-        match way_to(connection)? {
-            Some(Way { route, target }) => {
+        match spec_for(connection)? {
+            Some(TunnelSpec { route, target }) => {
                 Ok(self.source.open(OpenTunnel { route, target }).await?)
             }
             None => Ok(None),
         }
     }
 
-    fn join(&self, connection: ConnectionId, way: Way) -> Shared<Opening> {
+    fn join(&self, connection: ConnectionId, spec: TunnelSpec) -> Shared<Opening> {
         // Nothing in here can be left half changed by a panic.
         let mut leases = self.leases.lock().unwrap_or_else(PoisonError::into_inner);
         let usable = leases
             .get(&connection)
-            .filter(|leased| leased.way == way)
+            .filter(|leased| leased.spec == spec)
             .and_then(|leased| leased.opening.as_ref()?.upgrade())
             .filter(is_usable);
         usable.unwrap_or_else(|| {
-            let opening = self.begin(way.clone());
+            let opening = self.begin(spec.clone());
             let leased = Leased {
-                way,
+                spec,
                 opening: opening.downgrade(),
             };
             leases.insert(connection, leased);
@@ -133,7 +133,7 @@ impl SharedTunnels {
         })
     }
 
-    fn begin(&self, Way { route, target }: Way) -> Shared<Opening> {
+    fn begin(&self, TunnelSpec { route, target }: TunnelSpec) -> Shared<Opening> {
         let source = Arc::clone(&self.source);
         async move { Ok(source.open(OpenTunnel { route, target }).await?) }
             .boxed()
@@ -141,10 +141,10 @@ impl SharedTunnels {
     }
 }
 
-fn way_to(connection: &Connection) -> Result<Option<Way>, ConnectionError> {
+fn spec_for(connection: &Connection) -> Result<Option<TunnelSpec>, ConnectionError> {
     match (&connection.route, connection.target.hosts.as_slice()) {
         (Route::Direct, _) => Ok(None),
-        (route, [target]) => Ok(Some(Way {
+        (route, [target]) => Ok(Some(TunnelSpec {
             route: route.clone(),
             target: target.clone(),
         })),

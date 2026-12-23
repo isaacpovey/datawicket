@@ -41,7 +41,6 @@ pub enum ConnectionState {
     Failed(ConnectionError),
 }
 
-/// Why a session is over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Ending {
     Closed,

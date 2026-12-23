@@ -23,7 +23,10 @@ use datawicket_store::{Connections as SavedConnections, OpenStore, Store};
 use datawicket_tunnel::{AwsTools, OpenTunnel, TunnelError, TunnelSettings, Tunnels};
 use tempfile::TempDir;
 use time::OffsetDateTime;
-use tokio::{sync::watch, time::Instant};
+use tokio::{
+    sync::{mpsc, watch},
+    time::{Instant, sleep, timeout},
+};
 use tokio_util::sync::CancellationToken;
 
 use super::fake_engine::{FakeEngine, FakeServer};
@@ -43,6 +46,9 @@ aws_secret_access_key = example
 aws_access_key_id = AKIDEXAMPLE
 aws_secret_access_key = example
 ";
+
+/// Far more than any wait in these tests takes, so that a regression fails instead of hanging.
+const SOON: Duration = Duration::from_secs(10);
 
 /// Everything around the connection manager, with nothing outside a temporary folder.
 pub struct World {
@@ -202,19 +208,7 @@ impl World {
     }
 
     pub async fn open(&self, key: SessionKey) -> Result<Arc<dyn Session>, ConnectionError> {
-        self.connections.open(key).await
-    }
-
-    /// Resolves once this many callers wait for one attempt to connect.
-    pub async fn sees_waiting(&self, key: SessionKey, callers: usize) {
-        self.server.sees_connects(1).await;
-        while self.connections.parts.slots.waiting(key) < callers {
-            tokio::task::yield_now().await;
-        }
-    }
-
-    pub fn state(&self, key: SessionKey) -> watch::Receiver<ConnectionState> {
-        self.connections.state(key)
+        soon(self.connections.open(key)).await
     }
 
     pub fn elapsed(&self) -> Duration {
@@ -293,12 +287,33 @@ pub fn request(source: &str) -> RunRequest {
     }
 }
 
+pub async fn soon<T>(work: impl Future<Output = T>) -> T {
+    timeout(SOON, work).await.unwrap()
+}
+
+pub async fn eventually(is_so: impl Fn() -> bool) {
+    soon(async {
+        while !is_so() {
+            sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await;
+}
+
+pub async fn run(session: &Arc<dyn Session>, request: RunRequest) -> mpsc::Receiver<RunEvent> {
+    soon(session.run(request)).await.unwrap().events
+}
+
 pub async fn finish(
     session: &Arc<dyn Session>,
     request: RunRequest,
 ) -> Result<RunSummary, EngineError> {
-    let mut events = session.run(request).await.unwrap().events;
-    while let Some(event) = events.recv().await {
+    outcome(&mut run(session, request).await).await
+}
+
+/// Reads whatever is left of a run.
+pub async fn outcome(events: &mut mpsc::Receiver<RunEvent>) -> Result<RunSummary, EngineError> {
+    while let Some(event) = soon(events.recv()).await {
         if let RunEvent::Finished(outcome) = event {
             return outcome;
         }
@@ -307,10 +322,8 @@ pub async fn finish(
 }
 
 pub async fn becomes(
-    state: &mut watch::Receiver<ConnectionState>,
+    mut state: watch::Receiver<ConnectionState>,
     expected: impl Fn(&ConnectionState) -> bool,
 ) {
-    let waiting = state.wait_for(|state| expected(state));
-    let found = tokio::time::timeout(Duration::from_secs(20 * 60), waiting).await;
-    drop(found.unwrap().unwrap());
+    drop(soon(state.wait_for(expected)).await.unwrap());
 }

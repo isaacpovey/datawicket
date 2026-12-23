@@ -5,10 +5,10 @@ use datawicket_core::{
     engine::{EngineError, Gate, Refusal, RunEvent, RunRequest},
     operation::Operation,
 };
-use datawicket_store::{History, HistoryEntry, RunOutcome};
+use datawicket_store::{Area, History, HistoryEntry, RunOutcome};
 use time::OffsetDateTime;
 
-use super::world::{World, agent, direct, finish, request};
+use super::world::{World, agent, direct, finish, request, run, soon};
 use crate::connections::{ConsoleGate, Owner};
 
 async fn entries(world: &World) -> Vec<HistoryEntry> {
@@ -30,7 +30,7 @@ async fn every_run_is_written_down_once_with_its_outcome() {
         (request("fail"), 0, RunOutcome::Failed),
         (cancelled, 0, RunOutcome::Cancelled),
         (refused, 0, RunOutcome::Refused),
-        (request("vanish"), 0, RunOutcome::Failed),
+        (request("vanish"), 0, RunOutcome::Lost),
     ] {
         let before = entries(&world).await.len();
         let source = request.source.clone();
@@ -52,12 +52,12 @@ async fn a_run_is_over_only_when_it_is_written_down() {
     let session = world.open(key).await.unwrap();
     let blocker = rusqlite::Connection::open(&world.path).unwrap();
     blocker.execute_batch("begin immediate").unwrap();
-    let mut events = session.run(request("read")).await.unwrap().events;
-    events.recv().await.unwrap();
+    let mut events = run(&session, request("read")).await;
+    soon(events.recv()).await.unwrap();
     let too_early = tokio::time::timeout(Duration::from_millis(50), events.recv());
     too_early.await.unwrap_err();
     blocker.execute_batch("commit").unwrap();
-    let last = events.recv().await;
+    let last = soon(events.recv()).await;
     assert!(matches!(last, Some(RunEvent::Finished(Ok(_)))));
 }
 
@@ -74,7 +74,7 @@ async fn a_run_in_a_lost_session_is_written_down() {
         );
         let entries = entries(&world).await;
         assert_eq!(entries.len(), runs);
-        assert_eq!(entries[0].outcome, RunOutcome::Failed);
+        assert_eq!(entries[0].outcome, RunOutcome::Lost);
     }
 }
 
@@ -104,13 +104,13 @@ async fn the_entry_says_when_and_how_long() {
     let running = request("wait");
     let cancel = running.cancel.clone();
     let (outcome, ()) = tokio::join!(finish(&session, running), async {
-        tokio::time::sleep(Duration::from_secs(90)).await;
+        tokio::time::sleep(Duration::from_secs(9)).await;
         cancel.cancel();
     });
     assert_eq!(outcome, Err(EngineError::Cancelled));
     let entry = &entries(&world).await[0];
     assert_eq!(entry.started_at, started_at);
-    assert_eq!(entry.took, Duration::from_secs(90));
+    assert_eq!(entry.took, Duration::from_secs(9));
 }
 
 #[tokio::test]
@@ -119,10 +119,10 @@ async fn a_reader_that_leaves_cancels_the_run_and_it_is_still_written_down() {
     let key = world.save(direct()).await;
     let session = world.open(key).await.unwrap();
     let mut changes = world.store.changes();
-    let mut events = session.run(request("wait")).await.unwrap().events;
-    events.recv().await.unwrap();
+    let mut events = run(&session, request("wait")).await;
+    soon(events.recv()).await.unwrap();
     drop(events);
-    while changes.recv().await.unwrap() != datawicket_store::Area::History {}
+    soon(async { while changes.recv().await.unwrap() != Area::History {} }).await;
     assert_eq!(entries(&world).await[0].outcome, RunOutcome::Cancelled);
 }
 
@@ -132,9 +132,9 @@ async fn a_run_that_could_not_be_written_down_says_so() {
     let key = world.save(direct()).await;
     let session = world.open(key).await.unwrap();
     world.execute("drop table history");
-    let mut events = session.run(request("read")).await.unwrap().events;
+    let mut events = run(&session, request("read")).await;
     let mut last_two = [None, None];
-    while let Some(event) = events.recv().await {
+    while let Some(event) = soon(events.recv()).await {
         last_two = [last_two[1].take(), Some(event)];
     }
     assert!(matches!(

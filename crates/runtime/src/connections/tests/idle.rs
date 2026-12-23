@@ -1,16 +1,22 @@
 use std::{sync::atomic::Ordering, time::Duration};
 
-use datawicket_core::{connection::TabId, engine::RunRequest};
+use datawicket_core::{
+    connection::TabId,
+    engine::{EngineError, RunRequest},
+};
 use tokio::time::sleep;
 
-use super::world::{World, direct, finish, request, through_ssh};
+use super::world::{World, direct, finish, outcome, request, run, through_ssh};
 use crate::connections::{ConnectionState, ConsoleGate, SessionKey};
 
 const MINUTE: Duration = Duration::from_secs(60);
 const SECOND: Duration = Duration::from_secs(1);
 
 fn is_open(world: &World, key: SessionKey) -> bool {
-    let open = matches!(*world.state(key).borrow(), ConnectionState::Open);
+    let open = matches!(
+        *world.connections.state(key).borrow(),
+        ConnectionState::Open
+    );
     assert_eq!(world.server.open_sessions(), usize::from(open));
     open
 }
@@ -40,11 +46,11 @@ async fn a_long_statement_keeps_the_session_open() {
     let session = world.open(key).await.unwrap();
     let running = request("wait");
     let cancel = running.cancel.clone();
-    let mut events = session.run(running).await.unwrap().events;
+    let mut events = run(&session, running).await;
     sleep(40 * MINUTE).await;
     assert!(is_open(&world, key));
     cancel.cancel();
-    while events.recv().await.is_some() {}
+    outcome(&mut events).await.unwrap_err();
     sleep(15 * MINUTE - SECOND).await;
     assert!(is_open(&world, key));
     sleep(2 * SECOND).await;
@@ -138,6 +144,21 @@ async fn a_session_that_did_not_survive_sleep_is_replaced_before_anything_is_sen
     finish(&session, request("change")).await.unwrap();
     assert_eq!(world.server.connects(), 2);
     assert_eq!(world.server.sessions()[0].sent.lock().unwrap().len(), 0);
+}
+
+/// MongoDB never says `Lost`.
+#[tokio::test]
+async fn any_failed_check_after_a_sleep_ends_the_session() {
+    let world = World::new().await;
+    let key = world.save(direct()).await;
+    world.open(key).await.unwrap();
+    let error = EngineError::Unreachable {
+        host: "db.shop.example".to_owned(),
+    };
+    *world.server.sessions()[0].check_fails_with.lock().unwrap() = Some(error);
+    world.clock.sleep(5 * MINUTE);
+    world.open(key).await.unwrap();
+    assert_eq!(world.server.connects(), 2);
 }
 
 #[tokio::test(start_paused = true)]

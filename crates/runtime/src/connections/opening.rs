@@ -10,19 +10,18 @@ use tokio::sync::broadcast::{Receiver, error::RecvError};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use super::{
-    ConnectionError, SessionKey, Step,
+    ConnectionError, Step,
     connector::{Connector, SignInTo, aws_profiles},
     credentials::Password,
     keeper::Keeper,
     run::RunLog,
     session::OwnedSession,
-    slots::{Attempt, Claim, Place, Slots, Wanted, is_same_session},
+    slots::{Attempt, AttemptId, Begun, Claim, Slots, Wanted, is_same_session},
     tunnels::{SharedTunnels, TunnelLease},
     usage::Usage,
 };
 
-/// What it takes to open a session and to look after it.
-pub(super) struct Parts {
+pub(super) struct SessionManager {
     pub store: Store,
     pub saved: SavedConnections,
     pub connector: Connector,
@@ -40,27 +39,27 @@ struct Opened {
 }
 
 pub(super) struct Opening {
-    pub parts: Arc<Parts>,
-    pub place: Place,
+    pub manager: Arc<SessionManager>,
+    pub id: AttemptId,
     pub connection: Connection,
     pub stop: CancellationToken,
 }
 
 impl Opening {
     pub(super) fn begin(self) -> Attempt {
-        let work = self.parts.work.clone();
+        let work = self.manager.work.clone();
         work.track_future(self.run()).boxed().shared()
     }
 
     async fn run(self) -> Result<Arc<OwnedSession>, ConnectionError> {
-        let _place = AbandonOnDrop {
-            parts: Arc::clone(&self.parts),
-            place: self.place,
+        let _abandon = AbandonOnDrop {
+            manager: Arc::clone(&self.manager),
+            id: self.id,
         };
         let opened = tokio::select! {
             biased;
             () = self.stop.cancelled() => Err(ConnectionError::ClosedWhileOpening),
-            () = self.parts.settings_replaced(&self.connection) => {
+            () = self.manager.settings_replaced(&self.connection) => {
                 Err(ConnectionError::ClosedWhileOpening)
             }
             opened = self.connect() => opened,
@@ -68,7 +67,7 @@ impl Opening {
         match opened {
             Ok(opened) => self.keep(opened).await,
             Err(error) => {
-                self.parts.slots.leave(self.place, (&error).into());
+                self.manager.slots.leave(self.id, (&error).into());
                 Err(error)
             }
         }
@@ -76,8 +75,8 @@ impl Opening {
 
     async fn connect(&self) -> Result<Opened, ConnectionError> {
         let connection = &self.connection;
-        let connector = &self.parts.connector;
-        let report = |step| self.parts.slots.report(self.place, step);
+        let connector = &self.manager.connector;
+        let report = |step| self.manager.slots.report(self.id, step);
         let profiles = aws_profiles(connection);
         report(first_step(connection));
         let engine = connector.engine_for(connection)?;
@@ -91,7 +90,7 @@ impl Opening {
         if connection.route.kind() != RouteKind::Direct {
             report(Step::Tunnel);
         }
-        let lease = self.parts.tunnels.lease(connection).await?;
+        let lease = self.manager.tunnels.lease(connection).await?;
         report(Step::SignIn);
         let request = SignInTo {
             engine,
@@ -99,31 +98,34 @@ impl Opening {
             dial: lease.as_ref().map(|lease| lease.tunnel.local_address()),
             credentials,
         };
-        Ok(Opened {
-            session: request.connect().await?,
-            lease,
-        })
+        let session = request.connect().await?;
+        // The news of a change may still be on its way.
+        if !self.manager.is_current(connection).await {
+            session.close().await;
+            return Err(ConnectionError::ClosedWhileOpening);
+        }
+        Ok(Opened { session, lease })
     }
 
     async fn keep(&self, opened: Opened) -> Result<Arc<OwnedSession>, ConnectionError> {
         let session = Arc::new(OwnedSession {
-            key: self.place.key,
+            key: self.id.key,
             session: opened.session,
-            usage: Arc::new(Usage::new(Arc::clone(&self.parts.log.clock))),
-            log: self.parts.log.clone(),
+            usage: Arc::new(Usage::new(Arc::clone(&self.manager.log.clock))),
+            log: self.manager.log.clone(),
         });
-        if self.parts.slots.open(self.place, &session).is_err() {
+        if self.manager.slots.open(self.id, &session).is_err() {
             session.session.close().await;
             return Err(ConnectionError::ClosedWhileOpening);
         }
         let keeper = Keeper {
-            parts: Arc::clone(&self.parts),
-            place: self.place,
+            manager: Arc::clone(&self.manager),
+            id: self.id,
             connection: self.connection.clone(),
             session: Arc::clone(&session),
             lease: opened.lease,
         };
-        self.parts.work.spawn(keeper.run());
+        self.manager.work.spawn(keeper.run());
         Ok(session)
     }
 }
@@ -138,44 +140,46 @@ fn first_step(connection: &Connection) -> Step {
 
 /// Everyone who waited may leave before the attempt is over.
 struct AbandonOnDrop {
-    parts: Arc<Parts>,
-    place: Place,
+    manager: Arc<SessionManager>,
+    id: AttemptId,
 }
 
 impl Drop for AbandonOnDrop {
     fn drop(&mut self) {
-        self.parts.slots.abandon(self.place);
+        self.manager.slots.abandon(self.id);
     }
 }
 
-impl Parts {
+impl SessionManager {
     /// Joins what the owner has open or is opening, or starts anew.
-    pub(super) fn claim(self: &Arc<Self>, key: SessionKey, connection: Connection) -> Claim {
-        let stop = self.quit.child_token();
-        let wanted = Wanted {
-            key,
-            connection: connection.clone(),
-            stop: stop.clone(),
-        };
-        self.slots.claim(wanted, |place| {
-            Opening {
-                parts: Arc::clone(self),
-                place,
+    pub(super) fn claim(self: &Arc<Self>, wanted: Wanted) -> Claim {
+        let connection = wanted.connection.clone();
+        self.slots.claim(wanted, |id| {
+            let stop = self.quit.child_token();
+            let opening = Opening {
+                manager: Arc::clone(self),
+                id,
                 connection,
+                stop: stop.clone(),
+            };
+            Begun {
+                attempt: opening.begin(),
                 stop,
             }
-            .begin()
         })
     }
 
     /// Resolves once the saved connection leads somewhere else, or can no longer be used.
     pub(super) async fn settings_replaced(&self, current: &Connection) {
         let mut changes = self.store.changes();
-        while let Ok(saved) = self.saved.load(current.id).await
-            && is_same_session(&saved, current)
-        {
+        while self.is_current(current).await {
             connections_changed(&mut changes).await;
         }
+    }
+
+    async fn is_current(&self, connection: &Connection) -> bool {
+        let saved = self.saved.load(connection.id).await;
+        saved.is_ok_and(|saved| is_same_session(&saved, connection))
     }
 }
 

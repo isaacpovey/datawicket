@@ -25,13 +25,15 @@ use datawicket_core::{
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
+use super::world::eventually;
+
 pub const VERSION: &str = "Fake 1.0";
 
 /// A database that does as it is told, and remembers what it was asked.
 pub struct FakeServer {
     pub connects: AtomicUsize,
     pub given_up: AtomicUsize,
-    /// Connecting waits while this is false.
+    /// Connecting, checking a session and accepting a run wait while this is false.
     pub answers: watch::Sender<bool>,
     pub refusal: Mutex<Option<EngineError>>,
     pub sessions: Mutex<Vec<Arc<FakeSession>>>,
@@ -40,8 +42,10 @@ pub struct FakeServer {
 }
 
 pub struct FakeSession {
+    answers: watch::Receiver<bool>,
     pub alive: AtomicBool,
     pub checks: AtomicUsize,
+    pub check_fails_with: Mutex<Option<EngineError>>,
     pub closed: CancellationToken,
     /// Everything that got past the gate.
     pub sent: Mutex<Vec<String>>,
@@ -91,15 +95,11 @@ impl FakeServer {
     }
 
     pub async fn sees_connects(&self, expected: usize) {
-        while self.connects() < expected {
-            tokio::task::yield_now().await;
-        }
+        eventually(|| self.connects() >= expected).await;
     }
 
     pub async fn sees_given_up(&self, expected: usize) {
-        while self.given_up.load(Ordering::SeqCst) < expected {
-            tokio::task::yield_now().await;
-        }
+        eventually(|| self.given_up.load(Ordering::SeqCst) >= expected).await;
     }
 }
 
@@ -172,8 +172,10 @@ impl Engine for FakeEngine {
             return Err(refusal);
         }
         let session = Arc::new(FakeSession {
+            answers: server.answers.subscribe(),
             alive: AtomicBool::new(true),
             checks: AtomicUsize::new(0),
+            check_fails_with: Mutex::default(),
             closed: CancellationToken::new(),
             sent: Mutex::default(),
         });
@@ -211,7 +213,27 @@ fn operation(source: &str) -> Operation {
     }
 }
 
+async fn send_forever(events: &mpsc::Sender<RunEvent>) {
+    while events.send(RunEvent::Rows(vec![])).await.is_ok() {}
+}
+
 impl FakeSession {
+    async fn stopped(&self, request: &RunRequest) {
+        tokio::select! {
+            () = request.cancel.cancelled() => {}
+            () = self.closed.cancelled() => {}
+        }
+    }
+
+    async fn answers(&self) -> Result<(), EngineError> {
+        let mut answers = self.answers.clone();
+        tokio::select! {
+            biased;
+            () = self.closed.cancelled() => Err(EngineError::Lost),
+            _ = answers.wait_for(|yes| *yes) => Ok(()),
+        }
+    }
+
     fn answer<T>(&self, answer: T) -> Result<T, EngineError> {
         match self.alive.load(Ordering::SeqCst) {
             true => Ok(answer),
@@ -241,12 +263,23 @@ impl FakeSession {
                 events.send(RunEvent::Rows(rows)).await.ok();
             }
             "wait" => {
+                self.stopped(request).await;
+                return Some(Err(EngineError::Cancelled));
+            }
+            "flood" => {
                 tokio::select! {
-                    () = request.cancel.cancelled() => {}
-                    () = self.closed.cancelled() => {}
+                    () = self.stopped(request) => {}
+                    () = send_forever(events) => {}
                 }
                 return Some(Err(EngineError::Cancelled));
             }
+            "flood until it is done" => {
+                tokio::select! {
+                    () = self.stopped(request) => {}
+                    () = send_forever(events) => {}
+                }
+            }
+            "deaf" => std::future::pending().await,
             "fail" => {
                 return Some(Err(EngineError::Query {
                     message: "no such table".to_owned(),
@@ -265,6 +298,10 @@ impl FakeSession {
 impl Session for Client {
     async fn server(&self) -> Result<ServerInfo, EngineError> {
         self.0.checks.fetch_add(1, Ordering::SeqCst);
+        self.0.answers().await?;
+        if let Some(error) = self.0.check_fails_with.lock().unwrap().clone() {
+            return Err(error);
+        }
         self.0.answer(ServerInfo {
             version: VERSION.to_owned(),
             signed_in_as: None,
@@ -306,6 +343,12 @@ impl Session for Client {
     }
 
     async fn run(&self, request: RunRequest) -> Result<RunHandle, EngineError> {
+        self.0.answers().await?;
+        match request.source.as_str() {
+            "unaccepted" => return unsupported(),
+            "lost before it is accepted" => return Err(EngineError::Lost),
+            _ => {}
+        }
         let (sender, events) = mpsc::channel(8);
         let session = Arc::clone(&self.0);
         tokio::spawn(async move {
