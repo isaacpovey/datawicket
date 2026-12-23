@@ -2,7 +2,7 @@ use std::{
     fs::{self, File, Permissions, TryLockError},
     io,
     os::unix::{
-        fs::{MetadataExt, PermissionsExt},
+        fs::{FileTypeExt, MetadataExt, PermissionsExt},
         net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
@@ -11,7 +11,8 @@ use std::{
 use crate::{error::LinkError, platform::macos};
 
 const SOCKET_FILE: &str = "datawicket.sock";
-const UNFINISHED_SOCKET_FILE: &str = "datawicket.sock.new";
+/// No longer than the final name, so any folder that fits one fits both.
+const UNFINISHED_SOCKET_FILE: &str = "datawicket.new";
 
 /// Connects the bridge to the app. `None` means that no app is listening.
 pub fn connect_to_app() -> io::Result<Option<UnixStream>> {
@@ -56,18 +57,24 @@ pub fn listen(folder: &Path) -> Result<UnixListener, LinkError> {
     if connect(&socket)?.is_some() {
         return Err(LinkError::AnotherCopy);
     }
-    // Moved into place once only this user can open it. A link planted under either name is
-    // replaced and not followed.
+    // Moved into place once only this user can open it. A link planted there is replaced and
+    // not followed.
     let unfinished = folder.join(UNFINISHED_SOCKET_FILE);
-    match fs::remove_file(&unfinished) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
-        Ok(()) | Err(_) => {}
-    }
+    remove_leftover_socket(&unfinished)?;
     let listener = UnixListener::bind(&unfinished)?;
     fs::set_permissions(&unfinished, Permissions::from_mode(0o600))?;
     fs::rename(&unfinished, &socket)?;
     listener.set_nonblocking(true)?;
     Ok(listener)
+}
+
+fn remove_leftover_socket(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(found) if found.file_type().is_socket() => fs::remove_file(path),
+        Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 fn open_private_folder(folder: &Path) -> Result<File, LinkError> {
