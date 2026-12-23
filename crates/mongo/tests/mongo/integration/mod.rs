@@ -1,6 +1,10 @@
 //! Tests against real servers. They need Docker, `ssh` and `ssh-keygen`.
 
 mod bastion;
+mod browse;
+mod catalog;
+mod limits;
+mod rights;
 mod server;
 mod session;
 mod shell;
