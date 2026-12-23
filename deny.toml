@@ -11,7 +11,7 @@ ignore = [
 multiple-versions = "allow"
 
 [licenses]
-# Compatible with GPL-3.0-or-later. Covers every dependency in 01-architecture.md, including those no crate uses yet
+# Every licence here must be compatible with GPL-3.0-or-later
 allow = [
     "0BSD",
     "Apache-2.0",

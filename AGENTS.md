@@ -134,9 +134,11 @@ The code says what. Comment only to say why, when the reason would surprise a go
 
 ## Before you open a PR
 
+Use the `cargo` from rustup. Homebrew's ignores `rust-toolchain.toml`.
+
 ```sh
 cargo fmt --all
-cargo clippy --workspace --all-targets
+cargo clippy --workspace --all-targets -- -D warnings
 cargo test -p <crates you changed>
 ```
 

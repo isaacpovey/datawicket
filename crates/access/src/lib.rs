@@ -1,7 +1,7 @@
 //! Decides whether an agent may run an operation. No I/O, no database types.
 //!
 //! The UI shows one table: connection by Read / Change data / High risk.
-//! New behaviour goes in as another [`AccessRule`], not as another setting.
+//! New behaviour goes in as another `AccessRule`, not as another setting.
 
 use std::collections::BTreeSet;
 
@@ -83,7 +83,7 @@ pub struct Decision {
     pub reason: Reason,
 }
 
-pub trait AccessRule: Send + Sync {
+trait AccessRule: Send + Sync {
     /// `None` passes the question to the next rule.
     fn evaluate(&self, request: &Request<'_>) -> Option<Decision>;
 }
@@ -94,19 +94,17 @@ pub struct Access {
 
 impl Default for Access {
     fn default() -> Self {
-        Self::new(vec![
-            Box::new(HiddenConnection),
-            Box::new(NeverDropDatabases),
-            Box::new(TemporaryGrants),
-        ])
+        Self {
+            rules: vec![
+                Box::new(HiddenConnection),
+                Box::new(NeverDropDatabases),
+                Box::new(TemporaryGrants),
+            ],
+        }
     }
 }
 
 impl Access {
-    pub fn new(rules: Vec<Box<dyn AccessRule>>) -> Self {
-        Self { rules }
-    }
-
     /// The first rule with an answer wins. The connection's own levels always answer last.
     pub fn decide(&self, request: &Request<'_>) -> Decision {
         self.rules

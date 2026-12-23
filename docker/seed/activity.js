@@ -21,9 +21,9 @@ const hex = (number, length) => number.toString(16).padStart(length, "0");
 const objectId = (createdAt, sequence) =>
   ObjectId(hex(Math.floor(createdAt.getTime() / 1000), 8) + "c7d9f3a1a9" + hex(sequence, 6));
 
-const insert = (name, documents) => {
+const insertDocuments = (collection, documents) => {
   for (let start = 0; start < documents.length; start += 5000) {
-    db.getCollection(name).insertMany(documents.slice(start, start + 5000));
+    db.getCollection(collection).insertMany(documents.slice(start, start + 5000));
   }
 };
 
@@ -47,7 +47,7 @@ const users = Array.from({ length: 8400 }, (_, index) => {
     createdAt,
   };
 });
-insert("users", users);
+insertDocuments("users", users);
 
 const item = () => ({
   sku: `${pick(["KT", "LM", "CH", "RG"])}-${integer(1001, 3100)}-${pick(["BLK", "WHI", "GRE", "BLU", "RED"])}`,
@@ -116,7 +116,7 @@ const mockupCarts = [
     updatedAt: DECEMBER,
   },
 ];
-insert("carts", [...mockupCarts, ...Array.from({ length: 20997 }, (_, index) => cart(index + 2))]);
+insertDocuments("carts", [...mockupCarts, ...Array.from({ length: 20997 }, (_, index) => cart(index + 2))]);
 db.carts.createIndexes([{ userId: 1 }, { status: 1, updatedAt: -1 }]);
 
 const sessions = Array.from({ length: 18000 }, (_, index) => {
@@ -129,7 +129,7 @@ const sessions = Array.from({ length: 18000 }, (_, index) => {
     ...(chance(0.9) && { endedAt: new Date(startedAt.getTime() + integer(10, 3600) * 1000) }),
   };
 });
-insert("sessions", sessions);
+insertDocuments("sessions", sessions);
 db.sessions.createIndex({ userId: 1, startedAt: -1 });
 
 const EVENT_PROPERTIES = {
@@ -138,7 +138,7 @@ const EVENT_PROPERTIES = {
   add_to_cart: () => ({ item: item() }),
 };
 
-insert(
+insertDocuments(
   "events",
   Array.from({ length: 60000 }, (_, index) => {
     const session = pick(sessions);
