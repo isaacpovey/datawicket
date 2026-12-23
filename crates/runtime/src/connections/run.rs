@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Duration};
+use std::{future::poll_fn, pin::pin, sync::Arc, time::Duration};
 
 use datawicket_core::{
     engine::{EngineError, RunEvent, RunHandle, RunRequest, RunSummary, Session},
@@ -6,7 +6,10 @@ use datawicket_core::{
 };
 use datawicket_store::{History, HistoryEntry, RunOutcome};
 use tokio::{sync::mpsc, time::Instant};
-use tokio_util::{sync::CancellationToken, task::TaskTracker};
+use tokio_util::{
+    sync::CancellationToken,
+    task::{TaskTracker, task_tracker::TaskTrackerToken},
+};
 
 use super::{
     Clock, Owner, SessionKey,
@@ -56,9 +59,7 @@ impl Run {
             cancel: relay.stop.clone(),
             ..request
         };
-        let accepted = self.hand_over(request).await;
-        // Not before, because quitting cannot wait for a caller that may never ask again.
-        let unwritten = self.log.work.token();
+        let (accepted, unwritten) = self.hand_over_tracked(request).await;
         // A task of its own, because the run has to be written down even if the caller leaves.
         tokio::spawn(async move {
             let outcome = self.follow(&mut relay, accepted).await;
@@ -95,13 +96,26 @@ impl Run {
         }
     }
 
+    /// Also returns what makes quitting wait until the run is written down. It is held during each
+    /// poll but not in between, because the caller may never poll again.
+    async fn hand_over_tracked(&self, request: RunRequest) -> (Accepted, TaskTrackerToken) {
+        let mut hand_over = pin!(self.hand_over(request));
+        poll_fn(|context| {
+            let unwritten = self.log.work.token();
+            let accepted = hand_over.as_mut().poll(context);
+            accepted.map(|accepted| (accepted, unwritten))
+        })
+        .await
+    }
+
     async fn hand_over(&self, request: RunRequest) -> Accepted {
         let using = self.usage.begin()?;
         let cancel = request.cancel.clone();
         let accepted = tokio::select! {
             biased;
-            accepted = self.session.run(request) => accepted,
+            // First, because nobody waits for a run that starts after the app began to quit.
             () = self.log.quit.cancelled() => Err(EngineError::Cancelled),
+            accepted = self.session.run(request) => accepted,
             () = cancel.cancelled() => Err(EngineError::Cancelled),
         };
         match accepted {

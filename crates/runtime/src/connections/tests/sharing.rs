@@ -13,12 +13,12 @@ use crate::connections::{
 
 /// What `open` waits for, without the time it takes to load the connection.
 fn join(world: &World, key: SessionKey, connection: &Connection) -> Attempt {
+    let manager = &world.connections.manager;
     let wanted = Wanted {
-        key,
+        asked: manager.slots.ask(key),
         connection: connection.clone(),
-        closes: 0,
     };
-    match world.connections.manager.claim(wanted) {
+    match manager.claim(wanted) {
         Claim::Opening(attempt) => attempt,
         Claim::Open(_) | Claim::Unchecked(_) | Claim::Closed => panic!("it is open"),
     }
@@ -128,6 +128,21 @@ async fn closing_counts_while_the_connection_is_still_being_loaded() {
     assert!(matches!(opened, Err(ConnectionError::ClosedWhileOpening)));
     assert_eq!(world.server.connects(), 0);
     world.open(key).await.unwrap();
+}
+
+/// The news that a connection could not be loaded may come after it was closed and opened again.
+#[tokio::test]
+async fn a_failed_load_leaves_a_newer_session_alone() {
+    let world = World::new().await;
+    let key = world.save(direct()).await;
+    let slots = &world.connections.manager.slots;
+    let before = slots.ask(key);
+    world.connections.close(key);
+    world.open(key).await.unwrap();
+    slots.end(before, ConnectionState::Closed);
+    assert!(!world.server.sessions()[0].closed.is_cancelled());
+    slots.end(slots.ask(key), ConnectionState::Closed);
+    soon(world.server.sessions()[0].closed.cancelled()).await;
 }
 
 #[tokio::test]

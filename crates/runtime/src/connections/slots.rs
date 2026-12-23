@@ -59,11 +59,17 @@ enum Stage {
     Open(Arc<OwnedSession>),
 }
 
+/// Whoever wants a session, from before anything was loaded for it.
+#[derive(Clone, Copy)]
+pub(super) struct Asked {
+    key: SessionKey,
+    /// How often the slot had been closed by then.
+    closes: u64,
+}
+
 pub(super) struct Wanted {
-    pub key: SessionKey,
+    pub asked: Asked,
     pub connection: Connection,
-    /// How often the slot had been closed when the caller asked.
-    pub closes: u64,
 }
 
 pub(super) struct Begun {
@@ -90,17 +96,15 @@ impl Slots {
         let mut table = self.table();
         let number = table.attempts;
         table.attempts += 1;
-        let slot = table.slots.entry(wanted.key).or_default();
-        if slot.closes != wanted.closes {
+        let Asked { key, closes } = wanted.asked;
+        let slot = table.slots.entry(key).or_default();
+        if slot.closes != closes {
             return Claim::Closed;
         }
         if let Some(claim) = slot.join(&wanted.connection) {
             return claim;
         }
-        let Begun { attempt, stop } = begin(AttemptId {
-            key: wanted.key,
-            number,
-        });
+        let Begun { attempt, stop } = begin(AttemptId { key, number });
         slot.replace(Some(Current {
             number,
             connection: wanted.connection,
@@ -150,9 +154,11 @@ impl Slots {
         }
     }
 
-    /// Ends what is open or opening.
-    pub(super) fn end(&self, key: SessionKey, state: ConnectionState) {
-        if let Some(slot) = self.table().slots.get_mut(&key) {
+    /// Ends what is open or opening, unless it was closed since and may be something newer.
+    pub(super) fn end(&self, asked: Asked, state: ConnectionState) {
+        if let Some(slot) = self.table().slots.get_mut(&asked.key)
+            && slot.closes == asked.closes
+        {
             slot.end(state);
         }
     }
@@ -165,8 +171,9 @@ impl Slots {
         }
     }
 
-    pub(super) fn closes(&self, key: SessionKey) -> u64 {
-        self.table().slots.entry(key).or_default().closes
+    pub(super) fn ask(&self, key: SessionKey) -> Asked {
+        let closes = self.table().slots.entry(key).or_default().closes;
+        Asked { key, closes }
     }
 
     pub(super) fn state(&self, key: SessionKey) -> watch::Receiver<ConnectionState> {

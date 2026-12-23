@@ -110,22 +110,18 @@ impl Connections {
     ///
     /// [`EngineError::Lost`]: datawicket_core::engine::EngineError::Lost
     pub async fn open(&self, key: SessionKey) -> Result<Arc<dyn Session>, ConnectionError> {
-        let closes = self.manager.slots.closes(key);
+        let asked = self.manager.slots.ask(key);
         loop {
             // Every time, so that a session never outlives the settings it was opened with.
             let connection = match self.manager.saved.load(key.connection).await {
                 Ok(connection) => connection,
                 Err(error) => {
                     let error = ConnectionError::from(error);
-                    self.manager.slots.end(key, (&error).into());
+                    self.manager.slots.end(asked, (&error).into());
                     return Err(error);
                 }
             };
-            let wanted = Wanted {
-                key,
-                connection,
-                closes,
-            };
+            let wanted = Wanted { asked, connection };
             match self.manager.claim(wanted) {
                 Claim::Open(session) => return Ok(session),
                 Claim::Opening(attempt) => {

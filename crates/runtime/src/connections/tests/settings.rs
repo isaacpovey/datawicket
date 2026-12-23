@@ -59,10 +59,10 @@ async fn a_session_with_other_settings_is_not_used() {
     let key = world.save(connection.clone()).await;
     world.open(key).await.unwrap();
     let edited = moved_to("new.shop.example", connection);
-    let claim = world.connections.manager.claim(Wanted {
-        key,
+    let manager = &world.connections.manager;
+    let claim = manager.claim(Wanted {
+        asked: manager.slots.ask(key),
         connection: edited,
-        closes: 0,
     });
     assert!(matches!(claim, Claim::Opening(_)));
 }
