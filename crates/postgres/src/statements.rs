@@ -2,6 +2,8 @@ use std::ops::Range;
 
 use pg_query::protobuf::{ScanToken, Token};
 
+use crate::classify::is_quick_to_scan;
+
 /// Splits on tokens, because the parser refuses the whole source while any statement in
 /// it is half typed.
 pub(crate) fn statements(source: &str) -> Vec<Range<usize>> {
@@ -9,7 +11,8 @@ pub(crate) fn statements(source: &str) -> Vec<Range<usize>> {
     if source.trim().is_empty() {
         return vec![];
     }
-    let Ok(tokens) = pg_query::scan_tokens(source) else {
+    let scanned = is_quick_to_scan(source).then(|| pg_query::scan_tokens(source));
+    let Some(Ok(tokens)) = scanned else {
         // An open quote or comment hides where every later statement ends.
         return std::iter::once(0..source.len()).collect();
     };
@@ -67,6 +70,7 @@ impl Nesting {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::classify::{parse, read};
 
     /// A source and its statements.
     const CASES: &[(&str, &[&str])] = &[
@@ -142,6 +146,33 @@ mod tests {
                 .map(|range| &source[range])
                 .collect();
             assert_eq!(&found, expected, "{source}");
+        }
+    }
+
+    /// What runs is labelled from the ranges that the parser gives.
+    #[test]
+    fn statements_start_where_the_parser_says() {
+        let parsed: Vec<_> = CASES
+            .iter()
+            .filter(|(source, _)| parse(source).is_some())
+            .collect();
+        assert!(parsed.len() > 10);
+        for (source, _) in parsed {
+            let starts: Vec<_> = statements(source).iter().map(|range| range.start).collect();
+            let expected: Vec<_> = read(source).iter().map(|parsed| parsed.start).collect();
+            assert_eq!(starts, expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn hostile_sources_are_given_up_on_quickly() {
+        for source in [
+            format!("select {}", "/*".repeat(250_000)),
+            format!("select 1 {}", "/".repeat(500_000)),
+        ] {
+            let started = std::time::Instant::now();
+            assert_eq!(statements(&source).len(), 1);
+            assert!(started.elapsed().as_secs() < 5);
         }
     }
 
