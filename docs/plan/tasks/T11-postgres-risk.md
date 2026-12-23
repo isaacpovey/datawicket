@@ -21,14 +21,19 @@ Know what a statement will do before running it. This is the most security-sensi
 - `insert … values` without `with`, `order by` or `limit`: show the first 20 rows. The count is an estimate with `on conflict`.
 - Any other `select`, `insert`, `update`, `delete` or `merge`: row estimate from `explain`. So is one that sets a part of a column (`sizes[2]`), changes a view or a table with rules, or would call something volatile to compute a sample.
 - Everything else is `Unknown`, and so is a statement labelled `NotUnderstood`, which is not parsed again.
-- Never an exact count for a table with row security, because the tab may have another role.
+- `Unknown` too when the planner may call something volatile for the estimate, such as the check of a column's type.
+- Never an exact count when anything the statement reads has row security, also behind a view, because the tab may have another role.
 - 3 seconds for the whole call, connecting included, then `Matched::Unknown`.
 - SQL that is rebuilt from the tree is parsed again and compared before it runs. SQL that is only shown is not.
 - Also `Unknown` when the operation gets another label here than it came with. The preview has its own connection, so the tab's search path, role or temporary tables may make it mean something else.
 
 **Edits**
 - `plan_edits` gives display SQL. `apply_edits` uses bound parameters in one transaction.
-- Every update and delete filters on the key and on the old value of each changed column, with `is not distinct from`, comparing them as text: `=` says `1.0` and `1.00` are equal, and `json` has none. Anything but one matched row means `EditConflict` and everything rolls back.
+- Every update and delete filters on the key and on the old value of each changed column. Old values are compared as text, with the `=` of `pg_catalog` and nulls apart: the `=` of a type says `1.0` and `1.00` are equal, `json` has none, and the search path may hold another. Key columns are compared with the `=` of their type too, so the index is used.
+- Anything but one matched row means `EditConflict` and everything rolls back.
+- The SQL that is shown finds the same rows as the SQL that runs.
+- Rows of a table that others inherit from cannot be updated or deleted, because the same key may be in several of them. Partitioned tables can.
+- Dropping a save or a preview cancels its statement on the server.
 - A table with no primary key or unique index cannot be edited. Return `Unsupported` before the user types anything: the grid knows from `describe()`, and `apply_edits` checks that the key is all of a unique index.
 
 ## Done when

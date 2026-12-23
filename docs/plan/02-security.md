@@ -111,13 +111,17 @@ A wrong label is a security bug. When unsure, label higher.
 | Volatile function in an untrusted language, such as C in an extension | High, `HiddenEffects` |
 | Any other volatile function | Change, `HiddenEffects` |
 | `stable` or `immutable` function that did not come with the server | Read, `HiddenEffects`. Without the trait when it is behind an operator, a cast or `row.name` |
-| Change that reaches further than the table it names: triggers, rules, a foreign key that cascades or sets null or default for this kind of change, a view, or a table that others inherit from | Same as without, plus `HiddenEffects` |
-| `drop`, `truncate` or `alter table` with `cascade` | High, `ChangesSchema` and `HiddenEffects` |
+| Change that reaches further than the table it names: triggers, rules, a foreign key that cascades or sets null or default for this kind of change (on a partitioned table one for deletes counts for updates too, because a row that moves may count as deleted), a view, or a table that others inherit from | Same as without, plus `HiddenEffects` |
+| `drop`, `drop owned`, `truncate`, `revoke` or `alter table` with `cascade` | High, `ChangesSchema` and `HiddenEffects` |
 | Does not parse, is over 128 KB or too deeply nested, calls a function the server does not have, or holds text that this session reads in another way | High, `NotUnderstood` |
 
-Functions are found by name, in the schemas of the session's search path. The types of the arguments are not compared, so all overloads count and the riskiest one wins. Operators, casts and `row.name` are matched the same way.
+Functions are found by name, in the schemas of the session's search path. The types of the arguments are not compared, so all overloads count and the riskiest one wins. Operators, casts and `row.name` are matched the same way. An operator also counts as its commutator and its negator, because the planner may use those instead.
 
-What a function, view or type leads to counts too: views, row policies, argument defaults, SQL bodies written with `begin atomic`, aggregates, the checks of domains, and the parts of composite, array and range types. A value may become such a type without a cast in the statement, so the arguments and results of functions count, and so do the casts stored in a view. A cast to `json` that did not come with the server counts for every statement, because functions such as `row_to_json` look for one. A plain `explain` still runs the checks of a type, because the server turns text into values while it plans. Reading a view that says `for update` is a Change. Nothing is cached. Each statement is labelled again on its own connection right before the gate sees it, because a `set role`, a temporary view or another session may have changed what a name means.
+What a function, view or type leads to counts too: views, row policies, argument defaults, SQL bodies written with `begin atomic`, aggregates, the checks of domains, and the parts of composite, array and range types. A value may become such a type without a cast in the statement, so the arguments and results of functions count, and so do the casts stored in a view and the type of every column of a table that is named. Reading a table is therefore a Change when the check of a column's type may change data. The checks of the table itself count in full for a change. A cast to `json` that did not come with the server counts for every statement, because functions such as `row_to_json` look for one.
+
+The planner runs code too, so a plain `explain` is not always a Read, and neither is a `select` from a table that holds such code. It runs the checks of a type when it turns text into a value, functions that are `stable` or `immutable`, and volatile functions of operators that have an estimator. The SQL body of such a function counts, and so do the `immutable` functions in a table's indexes, checks, partition key and statistics.
+
+Reading a view that says `for update` is a Change. Nothing is cached. Each statement is labelled again on its own connection right before the gate sees it, because a `set role`, a temporary view or another session may have changed what a name means.
 
 The caller asks for a read-only run (`read_only: true`). The broker (T23) must do that for every Read. The server then catches most mistakes here. The label alone does not make a run read-only. Statements go one at a time through the extended protocol, so one string can never smuggle in a second statement. `set` and `commit` are High because they could end the read-only transaction.
 
@@ -126,10 +130,11 @@ What a label cannot tell:
 - What is inside a function whose body is text, which is nearly all of them. One in a trusted language that claims to be `stable` is Read, and one that is `volatile` is Change, even if it calls `pg_terminate_backend`. `HiddenEffects` says so, and the read-only transaction stops the writes of the first.
 - What triggers, rules, column defaults and generated columns do. The statement is at least a Change already.
 - That a `stable` or `immutable` function is behind an operator, a cast or `row.name`. The name matches every operator called `=`, so a warning would be on nearly every statement. A volatile one always counts.
-- That a check on a table calls a function. The planner may call an immutable one, even for a `select`.
+- That a `stable` or `immutable` function is in a table's checks, indexes, partition key or statistics, or in the check of a column's type. There is no warning, because ordinary tables have them. What its body calls counts, if the server can see the body.
 - Which type a function with polymorphic arguments makes out of a column with a domain type.
+- What a foreign table leads to. Reading one is Read with `HiddenEffects`, but it can run a program or a query somewhere else, also in a read-only run.
 - Whether a filter limits anything. `where id = id` and `merge … on source.flag` name a column, so they are not `NoFilter`. The preview shows how many rows match, for a `merge` only as an estimate.
-- What another session changes between the label and the run. For a Read, the read-only transaction still stops writes. For a Change, nothing does.
+- What another session changes between the label and the run. For a Read, the read-only transaction still stops writes. For a Change, nothing does. In a repeatable read or serializable transaction the label is about how things were when it began, while a function that was replaced since then runs as it is now.
 - What a read-only transaction does not stop: ending sessions, reading or writing files on the server, other connections, advisory locks, and `nextval` on a temporary sequence. Those that come with the server are High for that reason.
 
 **MongoDB** (labelled from the operation actually being sent)

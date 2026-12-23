@@ -65,8 +65,8 @@ pub(crate) struct Function {
     pub name: String,
     pub origin: Origin,
     pub is_volatile: bool,
-    /// Called for the check of a type, which the server may do while it only plans.
-    pub in_check: bool,
+    /// The planner may run it, even if it is volatile.
+    pub is_planned: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,15 +143,10 @@ impl Facts {
         let kinds: Vec<_> = names().map(|name| name.kind.as_str()).collect();
         let schemas: Vec<_> = names().map(|name| name.schema.as_deref()).collect();
         let texts: Vec<_> = names().map(|name| name.name.as_str()).collect();
-        let owners: Vec<_> = (0_i32..)
-            .zip(statements)
-            .flat_map(|(statement, names)| names.iter().map(move |_| statement))
-            .collect();
-        let asked: [(&(dyn ToSql + Sync), Type); 4] = [
+        let asked: [(&(dyn ToSql + Sync), Type); 3] = [
             (&kinds, Type::TEXT_ARRAY),
             (&schemas, Type::TEXT_ARRAY),
             (&texts, Type::TEXT_ARRAY),
-            (&owners, Type::INT4_ARRAY),
         ];
         // They are sent in this order and without waiting for each other.
         let (settings, reached, _) = tokio::try_join!(
@@ -208,12 +203,11 @@ impl Facts {
 }
 
 impl Function {
-    /// The planner calls functions to learn their result, but no volatile ones. The checks of
-    /// a type it runs when it turns text into a value.
+    /// The planner calls what is not volatile to learn the result.
     pub(crate) fn may_run(&self, execution: Execution) -> bool {
         match execution {
             Execution::Runs => true,
-            Execution::OnlyPlanned => !self.is_volatile || self.in_check,
+            Execution::OnlyPlanned => !self.is_volatile || self.is_planned,
         }
     }
 }
@@ -239,7 +233,7 @@ impl Reached {
                 name,
                 origin: origin(row.try_get("origin")?),
                 is_volatile: row.try_get("is_volatile")?,
-                in_check: row.try_get("in_check")?,
+                is_planned: row.try_get("is_planned")?,
             }),
             (None, Some(name)) => Thing::Relation(Relation {
                 schema: row.try_get("schema")?,

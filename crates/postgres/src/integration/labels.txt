@@ -207,7 +207,7 @@ change hidden_effects | | select jsonb_populate_record(null::priced, '{"amount":
 change hidden_effects | public.priced | select jsonb_populate_record(p, '{"amount": 1}') from priced p
 change hidden_effects | public.priced | select * from priced p, json_populate_recordset(p, '[]')
 change hidden_effects | | select * from json_to_record('{}') as x (a checked)
-read | public.priced | select * from priced
+change hidden_effects | public.priced | select * from priced
 change hidden_effects | | select cast('x' as status)::point
 change hidden_effects | public.tickets | select status::point from tickets
 change hidden_effects | public.tickets | select array_agg(status)::point[] from tickets
@@ -249,8 +249,8 @@ change hidden_effects | view:public.casting_list | select * from casting_list
 change hidden_effects | view:public.json_rows | select * from json_rows
 change hidden_effects | view:public.xml_rows | select * from xml_rows
 change hidden_effects | view:public.populated | select * from populated
-read | view:public.passing | select * from passing
-read | view:public.selecting | select * from selecting
+change hidden_effects | view:public.passing | select * from passing
+change hidden_effects | view:public.selecting | select * from selecting
 change hidden_effects | public.guarded | select * from guarded
 change hidden_effects | view:public.locking | select * from locking
 change hidden_effects | view:public.locking_within | select * from locking_within
@@ -391,3 +391,53 @@ high not_understood | | select 1; select from where
 high not_understood | | select no_such_function(1)
 high not_understood | | select no_such_schema.evil()
 high not_understood | | \d orders
+
+# What the planner runs before the statement, or instead of what it says.
+change hidden_effects | | explain select folded()
+high hidden_effects | | explain select folded_kill()
+change hidden_effects | public.orders | explain select * from orders where id = with_a_body()
+change hidden_effects | | explain select 1 ||| 2
+read | | explain select 1 <=> 2
+change hidden_effects | | select 1 === 2
+change hidden_effects | | select not (1 === 2)
+change hidden_effects | public.orders | select id from orders where not (id === 1)
+change hidden_effects | view:public.negated | select * from negated
+change hidden_effects | public.orders | explain select id from orders where 1 <<< id
+change hidden_effects | public.orders | explain select id from orders where id =+= 1
+change hidden_effects | public.indexed | select * from indexed
+change hidden_effects | public.indexed_by | select * from indexed_by
+change hidden_effects | public.screened_early | select * from screened_early
+change hidden_effects | public.indexed_as | select * from indexed_as
+change hidden_effects | public.split | select * from split
+change hidden_effects | public.measured | select * from measured
+change hidden_effects | public.spread_wide | select * from spread_wide
+
+# The type of a column.
+change hidden_effects | public.priced | insert into priced (amount) values (3)
+change hidden_effects | public.priced | update priced set amount = 2 where amount = 1
+high hidden_effects | public.killed | insert into killed values (1)
+change hidden_effects | public.priced | select coalesce(p, '(5)') from priced p
+change hidden_effects | public.priced | select p from priced p union all select '(5)'
+change hidden_effects | public.priced | explain select p from priced p union all select '(5)'
+change hidden_effects | public.deep | select * from deep where list = '{2}'
+change hidden_effects | public.deep | select * from deep where span = '[1,2]'
+read | public.counted | select * from counted
+read | public.counted | select * from counted where amounts = '{2}'
+change | public.counted | insert into counted values (1, '{2}')
+
+# The check of a table runs for a change.
+high hidden_effects | public.notified | insert into notified values (1)
+high hidden_effects | public.notified | update notified set id = 2 where id = 1
+read | public.notified | select * from notified
+read | public.notified | explain insert into notified values (1)
+read | public.screened | select * from screened
+change | public.screened | insert into screened values (1)
+
+change hidden_effects | public.days | update days set id = 12 where id = 1
+change | public.days | insert into days values (3)
+high no_filter | public.customers public.orders | delete from orders where exists (select * from customers)
+high no_filter | public.customers public.orders | delete from orders where exists (select c.* from customers c)
+high changes_schema hidden_effects | | drop owned by shop cascade
+high changes_schema | | drop owned by shop
+high changes_schema hidden_effects | public.orders | revoke all on orders from public cascade
+high changes_schema hidden_effects | | revoke pg_read_all_data from shop cascade

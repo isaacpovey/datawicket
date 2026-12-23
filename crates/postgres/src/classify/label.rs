@@ -121,7 +121,7 @@ impl Labelled {
                 .and_then(|place| contents.names.get(place))
                 .map(|name| name.kind);
             match &reached.thing {
-                Thing::Function(function) => add_function(&mut contents, (kind, function)),
+                Thing::Function(function) => add_function(&mut contents, function),
                 Thing::Relation(relation) => add_relation(&mut contents, (kind, relation)),
                 Thing::RowLock => add_row_lock(&mut contents),
                 Thing::Type => {}
@@ -135,13 +135,12 @@ impl Labelled {
     }
 }
 
-fn add_function(contents: &mut Contents, (kind, function): (Option<Kind>, &Function)) {
+fn add_function(contents: &mut Contents, function: &Function) {
     if !function.may_run(contents.execution) {
         return;
     }
     let risk = match function.effect() {
         Effect::Nothing => return,
-        Effect::ClaimsNothing if any_of_that_name(kind) => return,
         Effect::ClaimsNothing => Risk::Read,
         Effect::ChangesData => Risk::Change,
         Effect::Anything => Risk::High,
@@ -150,24 +149,6 @@ fn add_function(contents: &mut Contents, (kind, function): (Option<Kind>, &Funct
     contents.traits.insert(Trait::HiddenEffects);
     if risk > Risk::Read {
         contents.add_effect(format!("call {}", plain(&function.name)));
-    }
-}
-
-/// Every `=` finds every operator called `=`, whatever its types. That is worth a higher risk
-/// when one of them is volatile, but not a warning on nearly every statement.
-fn any_of_that_name(kind: Option<Kind>) -> bool {
-    match kind {
-        None | Some(Kind::Operator | Kind::Type | Kind::Field) => true,
-        Some(
-            Kind::Relation
-            | Kind::Target(_)
-            | Kind::Object
-            | Kind::Shadowed
-            | Kind::Function
-            | Kind::KeywordFunction
-            | Kind::Schema
-            | Kind::Database,
-        ) => false,
     }
 }
 

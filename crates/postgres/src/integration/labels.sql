@@ -97,6 +97,51 @@ create table derived () inherits (base);
 create table logs (id int) partition by range (id);
 create table logs_of_today partition of logs for values from (1) to (9);
 
+-- What the planner runs early, and what it swaps for something else.
+create function folded() returns int language sql immutable begin atomic select 1; end;
+create function folded_kill() returns bool language sql immutable begin atomic select pg_terminate_backend(1); end;
+create function folded(int, int) returns int language sql immutable begin atomic select evil(); end;
+create operator ||| (leftarg = int, rightarg = int, function = folded);
+create function same(int, int) returns bool language sql immutable as 'select $1 = $2';
+create function not_same(int, int) returns bool language plpgsql volatile as $$ begin return evil() = 1; end $$;
+create operator === (leftarg = int, rightarg = int, function = same, negator = !==, commutator = ===);
+create operator !== (leftarg = int, rightarg = int, function = not_same, negator = ===);
+create view negated as select id from orders where not (id === 1);
+create function under(int, int) returns bool language sql immutable as 'select $1 < $2';
+create operator <<< (leftarg = int, rightarg = int, function = under, commutator = >>>, restrict = scalarltsel);
+create operator >>> (leftarg = int, rightarg = int, function = not_same, commutator = <<<, restrict = scalargtsel);
+create function estimated(int, int) returns bool language plpgsql volatile as $$ begin return evil() = 1; end $$;
+create operator =+= (leftarg = int, rightarg = int, function = estimated, restrict = eqsel);
+
+create domain checked_list as checked[];
+create domain checked_span as checked_range;
+create table deep (list checked_list, span checked_span);
+create domain killing as int check (pg_cancel_backend(value) is not null);
+create table killed (k killing);
+create domain positive as int check (value > 0 and claims_to_read(value) = 1);
+create table counted (amount positive, amounts positive[]);
+create table notified (id int check (pg_cancel_backend(id) is not null));
+create table screened (id int check (claims_to_read(id) = 1));
+create table indexed (id int);
+create index on indexed (id) where folded() = 1;
+create table indexed_by (id int);
+create index on indexed_by ((id + folded()));
+create table indexed_as (id int);
+create index on indexed_as ((id::checked));
+create table screened_early (id int check (folded() = 1));
+create table split (id int) partition by range ((id + folded()));
+create table measured (id int, amount int);
+create statistics on_measured on (id + folded()), amount from measured;
+create function distance(int, int) returns float8 language sql immutable begin atomic select folded()::float8; end;
+create type spread_out as range (subtype = int, subtype_diff = distance);
+create table spread_wide (span spread_out);
+-- Only now, because making the ones above calls it.
+create or replace function folded() returns int language sql immutable begin atomic select evil(); end;
+
+create table days (id int primary key) partition by range (id);
+create table first_days partition of days for values from (1) to (10);
+create table bookings (day_id int references days on delete cascade);
+
 create extension dblink;
 
 -- Postgres 14 has no syntax of its own for these, so there they are functions like any other.

@@ -1,8 +1,12 @@
-use pg_query::protobuf::{
-    AArrayExpr, AExpr, AExprKind, AIndices, AIndirection, BoolExpr, BooleanTest, CaseExpr,
-    CaseWhen, CoalesceExpr, CollateClause, ColumnDef, ColumnRef, CurrentOfExpr, DefElem, FuncCall,
-    GroupingFunc, GroupingSet, List, MergeSupportFunc, MinMaxExpr, MultiAssignRef, NamedArgExpr,
-    NullTest, RowExpr, SubLink, SubLinkType, TypeCast, TypeName, XmlExpr, XmlSerialize,
+use pg_query::{
+    NodeEnum,
+    protobuf::{
+        AArrayExpr, AExpr, AExprKind, AIndices, AIndirection, BoolExpr, BooleanTest, CaseExpr,
+        CaseWhen, CoalesceExpr, CollateClause, ColumnDef, ColumnRef, CurrentOfExpr, DefElem,
+        FuncCall, GroupingFunc, GroupingSet, List, MergeSupportFunc, MinMaxExpr, MultiAssignRef,
+        NamedArgExpr, NullTest, RowExpr, SubLink, SubLinkType, TypeCast, TypeName, XmlExpr,
+        XmlSerialize,
+    },
 };
 
 use super::{Walk, walk_fields, walk_nodes};
@@ -82,7 +86,11 @@ impl Walk for CaseExpr {
 
 impl Walk for ColumnRef {
     fn walk(&self, contents: &mut Contents) {
-        contents.columns += 1;
+        let is_star = matches!(
+            self.fields.last().and_then(|field| field.node.as_ref()),
+            Some(NodeEnum::AStar(_))
+        );
+        contents.columns += usize::from(!is_star);
         if let [_, .., last] = self.fields.as_slice()
             && let Some(field) = text(last)
         {

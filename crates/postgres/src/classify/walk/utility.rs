@@ -92,11 +92,12 @@ macro_rules! relations_of {
 }
 
 macro_rules! utilities {
-    ($reason:expr => $($type:ident $phrase:literal $($relations:ident)?;)*) => {
+    ($reason:expr => $($type:ident $phrase:literal $($relations:ident)? $(, $behavior:ident)?;)*) => {
         $(impl Walk for $type {
             fn walk(&self, contents: &mut Contents) {
                 let relations = relations_of!(self $($relations)?);
                 Utility { phrase: $phrase, relations, reason: $reason }.add_to(contents);
+                $(add_cascade(contents, self.$behavior());)?
             }
         })*
     };
@@ -132,14 +133,14 @@ utilities! {
     AlterOwnerStmt "change owner" relation;
     AlterOperatorStmt "alter operator";
     AlterTableMoveAllStmt "move tables to another tablespace";
-    GrantStmt "grant or revoke access" objects;
-    GrantRoleStmt "grant or revoke roles";
+    GrantStmt "grant or revoke access" objects, behavior;
+    GrantRoleStmt "grant or revoke roles", behavior;
     AlterDefaultPrivilegesStmt "alter default privileges";
     CreateRoleStmt "create role";
     AlterRoleStmt "alter role";
     AlterRoleSetStmt "alter role";
     DropRoleStmt "drop role";
-    DropOwnedStmt "drop everything a role owns";
+    DropOwnedStmt "drop everything a role owns", behavior;
     ReassignOwnedStmt "give everything a role owns to another";
     CreateTableSpaceStmt "create tablespace";
     DropTableSpaceStmt "drop tablespace";
