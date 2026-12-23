@@ -67,7 +67,7 @@ They live in [`crates/core`](../../crates/core) and [`crates/access`](../../crat
 
 1. `session.prepare(source)` returns the operations it can see.
 2. For agents, the broker decides on those before running anything.
-3. `session.run` calls `gate.admit(&operation)` immediately before each operation reaches the server.
+3. `session.run` calls `gate.admit(&operation)` immediately before each operation reaches the server. Only the fixed commands in [02-security.md](02-security.md) skip it.
 4. Events go through a bounded channel (64 events, and 16 MB of decoded rows for Postgres), so a slow reader slows the server cursor instead of filling memory.
 5. The last event is always `Finished`.
 

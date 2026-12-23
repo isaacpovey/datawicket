@@ -27,6 +27,7 @@ pub enum Outcome {
 - `Broker::result(RequestId, caller)`: only the agent that asked.
 - For the UI: a watch of pending consents and approvals, and `decide(...)` for each. `decide` works once per request.
 - `AgentGate` checks access again for every operation while running, so removing an agent or lowering a level stops a script in progress.
+- Catalog and describe calls send fixed commands, which skip the gate. Check that the agent can see the connection and what Read is set to before making one.
 - Reads run with `read_only: true` always. Only an approved or allowed change runs without it.
 - Temporary grants, pause, 90 and 30 day limits (checked when the agent connects), last used.
 - Results are kept in memory for 10 minutes, at most 50 MB in total.

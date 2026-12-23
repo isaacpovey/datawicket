@@ -13,7 +13,7 @@ Clippy already covers lint rules, so do not hand-check them. Do look at how the 
 Finish every pass you own, even when an early one finds something. Stay inside your passes. If you notice something serious outside them, give it one line.
 
 **Security**
-- Can any path reach a database without `Gate::admit` for that exact operation? Include retries, previews, edits, cursors and catalog calls.
+- Can any path reach a database without `Gate::admit` for that exact operation? Include retries, previews, edits, cursors and catalog calls. Only a fixed command may skip it: check each one against "Fixed commands" in `02-security.md`.
 - Can an operation be labelled lower than it deserves? Try nested statements, CTEs, functions, comments, several statements, odd casing and unknown syntax.
 - Does every failure end in refusal? Look at timeouts, dropped channels, parse errors and unknown enum values.
 - Can the thing that was approved differ from the thing that runs?
