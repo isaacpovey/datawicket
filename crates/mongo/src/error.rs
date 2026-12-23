@@ -1,0 +1,113 @@
+use std::{
+    error::Error,
+    io,
+    sync::{Mutex, MutexGuard, PoisonError},
+};
+
+use datawicket_core::engine::EngineError;
+use mongodb::{error::ErrorKind, event::sdam::SdamEvent};
+
+/// The driver reports most failures as "no server found in time", so the reasons are collected
+/// on the side.
+pub(crate) struct Failures {
+    /// The names the user knows the servers by, never the address of a tunnel.
+    host: String,
+    seen: Mutex<Seen>,
+}
+
+#[derive(Default)]
+struct Seen {
+    aws: Option<EngineError>,
+    certificate: bool,
+}
+
+impl Failures {
+    pub(crate) fn of(host: String) -> Self {
+        Self {
+            host,
+            seen: Mutex::default(),
+        }
+    }
+
+    pub(crate) fn keep_aws_failure(&self, error: EngineError) {
+        self.seen().aws = Some(error);
+    }
+
+    pub(crate) fn watch(&self, event: &SdamEvent) {
+        if let SdamEvent::ServerHeartbeatSucceeded(_) = event {
+            self.seen().certificate = false;
+        }
+        if let SdamEvent::ServerHeartbeatFailed(event) = event
+            && is_certificate(&event.failure)
+        {
+            self.seen().certificate = true;
+        }
+    }
+
+    pub(crate) fn unreachable(&self) -> EngineError {
+        let host = self.host.clone();
+        match self.seen().certificate {
+            true => EngineError::Certificate { host },
+            false => EngineError::Unreachable { host },
+        }
+    }
+
+    /// The driver's own words may hold host names, so they are never passed on.
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "the driver's list of kinds is open, and the rest mean the same to the user"
+    )]
+    pub(crate) fn explain(&self, error: &mongodb::error::Error) -> EngineError {
+        match &*error.kind {
+            ErrorKind::Authentication { .. } => {
+                self.seen().aws.take().unwrap_or(EngineError::SignInRefused)
+            }
+            ErrorKind::Command(refusal) => EngineError::Query {
+                message: refusal.message.clone(),
+                code: Some(refusal.code_name.clone()),
+                position: None,
+            },
+            ErrorKind::Shutdown => EngineError::Lost,
+            ErrorKind::Io(_) if is_certificate(error) => EngineError::Certificate {
+                host: self.host.clone(),
+            },
+            ErrorKind::Io(_)
+            | ErrorKind::DnsResolve { .. }
+            | ErrorKind::ServerSelection { .. }
+            | ErrorKind::ConnectionPoolCleared { .. } => self.unreachable(),
+            ErrorKind::InvalidTlsConfig { .. } => {
+                EngineError::Driver("the certificate file cannot be used".to_owned())
+            }
+            ErrorKind::InvalidArgument { .. } => {
+                EngineError::Driver("the driver does not accept these options together".to_owned())
+            }
+            _ => EngineError::Driver("the server gave an answer the driver cannot use".to_owned()),
+        }
+    }
+
+    /// Nothing in here can be left half changed by a panic.
+    fn seen(&self) -> MutexGuard<'_, Seen> {
+        self.seen.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn is_certificate(error: &mongodb::error::Error) -> bool {
+    let ErrorKind::Io(error) = &*error.kind else {
+        return false;
+    };
+    matches!(
+        find::<rustls::Error>(error.as_ref()),
+        Some(rustls::Error::InvalidCertificate(_))
+    )
+}
+
+fn find<'a, E: Error + 'static>(error: &'a (dyn Error + 'static)) -> Option<&'a E> {
+    let wrapped = error
+        .downcast_ref::<io::Error>()
+        .and_then(io::Error::get_ref)
+        .and_then(|inner| find::<E>(inner));
+    error
+        .downcast_ref::<E>()
+        .or(wrapped)
+        .or_else(|| error.source().and_then(find::<E>))
+}
