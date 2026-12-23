@@ -93,6 +93,9 @@ People and agents take the same path with different gates:
 - Rows are read as text, with SQL `fetch` from the portal. The driver asks for binary whenever it reads a portal itself, and some types, such as `aclitem`, have no binary form.
 - Each statement of a read-only run has its own read-only transaction. In a shared one, a `commit` would let the statements after it write.
 
+- Previews and edits borrow a spare connection, because everyone's queries mix on the shared one. It is dropped after a failure.
+- SQL that we write is built as a tree, turned into text by `pg_query`, and must parse back to the same tree.
+
 ## Adding a database type
 
 1. New crate that implements `Engine` and `Session`.
@@ -164,3 +167,4 @@ Compiled together on macOS 27 with cargo 1.100:
 | tray-icon | 0.28.0 | |
 | objc2-app-kit | 0.3.2 | Already used by gpui. Shows an error when no window can |
 | testcontainers | 0.29.2 | tests only |
+| proptest | 1.12.0 | tests only |

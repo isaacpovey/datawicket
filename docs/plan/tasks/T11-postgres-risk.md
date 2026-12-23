@@ -12,7 +12,7 @@ Know what a statement will do before running it. This is the most security-sensi
 - Parse with `pg_query` and walk the whole tree. No text matching.
 - Split with the parser's own statement locations.
 - Fill `objects`, `risk`, `traits` and a plain `summary` ("update orders", "drop index orders_note_idx").
-- Look up functions in `pg_proc` for volatility, using the session's `search_path`. Cache per session.
+- Look up functions in `pg_proc` for volatility, using the session's `search_path`. Look again for every statement, right before it runs. A cache would go stale after `set role`, a new temporary view, or a change by another session.
 - A node type the walker does not know makes the statement High with `NotUnderstood`. Match every variant so a new parser version cannot add one silently.
 
 **Preview** (never changes data, runs in `begin read only`)
@@ -21,11 +21,12 @@ Know what a statement will do before running it. This is the most security-sensi
 - `insert … values`: show the rows.
 - Anything else: row estimate from `explain`.
 - 3 second limit, then `Matched::Unknown`.
+- Also `Unknown` when the operation gets another label here than it came with. The preview has its own connection, so the tab's search path, role or temporary tables may make it mean something else.
 
 **Edits**
 - `plan_edits` gives display SQL. `apply_edits` uses bound parameters in one transaction.
-- Every update and delete filters on the key and on the old value of each changed column, with `is not distinct from`. Zero rows matched means `EditConflict` and everything rolls back.
-- A table with no primary key or unique index cannot be edited. Return `Unsupported` before the user types anything.
+- Every update and delete filters on the key and on the old value of each changed column, with `is not distinct from`, comparing them as text: `=` says `1.0` and `1.00` are equal, and `json` has none. Anything but one matched row means `EditConflict` and everything rolls back.
+- A table with no primary key or unique index cannot be edited. Return `Unsupported` before the user types anything: the grid knows from `describe()`, and `apply_edits` checks that the key is all of a unique index.
 
 ## Done when
 

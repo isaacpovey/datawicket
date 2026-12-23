@@ -16,11 +16,11 @@ Implement `Engine` and the connecting and running half of `Session`.
 - Call `credentials.password()` for every new server connection.
 
 **Sessions**
-- One server connection per `TabId`, made on first use, plus one shared by catalog, browse and edits.
+- One server connection per `TabId`, made on first use, plus one shared by catalog and browse. Previews and edits need transactions, so they borrow a spare one.
 - One time limit per statement from `Limits::time`, counting only the time spent waiting for the server. It is kept on our side and ends in a cancel request, because `statement_timeout` runs on while a slow reader blocks the server.
 
 **Run**
-- Split and classify through a `Classifier` trait. Until T11 lands, use a stand-in that labels everything `High`.
+- Split and label each statement right before it runs. See T11.
 - `gate.admit`, then run statements one at a time through the extended protocol.
 - `read_only` runs each statement inside its own `begin read only` and always rolls back. In a shared transaction, `commit; delete …` would write.
 - Read rows as text through a portal, with SQL `fetch` in batches of 500, up to the row or byte limit. The driver only reads portals in binary, which some types do not have. Set `truncated` when there was more.
