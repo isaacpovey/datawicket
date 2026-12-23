@@ -1,12 +1,10 @@
-use std::iter::once;
-
 use datawicket_core::connection::{ConnectionId, Folder, FolderId};
 use rusqlite::{OptionalExtension, params};
 
 use crate::{
     Area, Connections, StoreError,
     column::Text,
-    store::{Scope, found},
+    store::{Scope, require_row_changed},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,7 +55,7 @@ impl Connections {
                     "update folders set name = ?2 where id = ?1",
                     params![Text(rename.id), rename.name],
                 )?;
-                found(renamed)
+                require_row_changed(renamed)
             })
             .await
     }
@@ -159,17 +157,12 @@ fn contents(scope: &Scope<'_>, folder: Option<FolderId>) -> Result<Vec<Item>, St
     Ok(items)
 }
 
-fn with_item_placed(items: Vec<Item>, to: MoveItem) -> Vec<Item> {
-    let others = items.into_iter().filter(|item| *item != to.item);
-    let (before, after): (Vec<_>, Vec<_>) = (0..)
-        .zip(others)
-        .partition(|(index, _)| *index < to.position);
-    before
-        .into_iter()
-        .chain(once((to.position, to.item)))
-        .chain(after)
-        .map(|(_, item)| item)
-        .collect()
+fn with_item_placed(mut items: Vec<Item>, to: MoveItem) -> Vec<Item> {
+    items.retain(|item| *item != to.item);
+    let last = items.len();
+    let index = usize::try_from(to.position.max(0)).map_or(last, |index| index.min(last));
+    items.insert(index, to.item);
+    items
 }
 
 fn write_contents(
@@ -191,7 +184,7 @@ fn write_contents(
                 place_connection.execute(params![Text(id), folder, position])?
             }
         };
-        found(placed)?;
+        require_row_changed(placed)?;
     }
     Ok(())
 }

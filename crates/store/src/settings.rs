@@ -12,7 +12,7 @@ pub struct Settings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SettingKey(pub &'static str);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Setting<T> {
     pub key: SettingKey,
     pub value: T,

@@ -10,7 +10,7 @@ use time::OffsetDateTime;
 
 use crate::{
     Area, Store, StoreError,
-    column::{Millis, Text},
+    column::{Millis, Text, Timestamp},
     store::Scope,
 };
 
@@ -22,7 +22,7 @@ pub struct History {
     store: Store,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct HistoryEntry {
     pub connection: ConnectionId,
     /// `None` when the user ran it.
@@ -45,7 +45,7 @@ pub enum RunOutcome {
 }
 
 /// A finished decision. Requests still waiting are never saved, so nothing on disk can approve one.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Approval {
     pub id: RequestId,
     pub agent: AgentId,
@@ -106,11 +106,11 @@ impl History {
         self.store
             .read(move |scope| {
                 let mut statement = scope.sql.prepare(
-                    "select * from approvals where unixepoch(decided_at) >= unixepoch(?1)
-                     order by unixepoch(decided_at) desc, id desc",
+                    "select * from approvals where decided_at >= ?1
+                     order by decided_at desc, id desc",
                 )?;
                 let approvals = statement
-                    .query_map([since], read_approval)?
+                    .query_map([Timestamp(since)], read_approval)?
                     .collect::<Result<_, _>>()?;
                 Ok(approvals)
             })
@@ -133,7 +133,7 @@ fn read_entry(row: &Row<'_>) -> rusqlite::Result<HistoryEntry> {
             .get::<_, Option<Text<_>>>("agent_id")?
             .map(|Text(id)| id),
         source: row.get("source")?,
-        started_at: row.get("started_at")?,
+        started_at: row.get::<_, Timestamp>("started_at")?.0,
         took: row.get::<_, Millis>("took_ms")?.0,
         rows: row.get("rows")?,
         outcome: row.get::<_, Text<_>>("outcome")?.0,
@@ -149,7 +149,7 @@ fn insert_entry(scope: &Scope<'_>, entry: &HistoryEntry) -> Result<(), StoreErro
             Text(entry.connection),
             entry.agent.map(Text),
             entry.source,
-            entry.started_at,
+            Timestamp(entry.started_at),
             Millis(entry.took),
             entry.rows,
             Text(entry.outcome),
@@ -166,8 +166,8 @@ fn read_approval(row: &Row<'_>) -> rusqlite::Result<Approval> {
         source: row.get("source")?,
         reason: row.get("reason")?,
         risk: row.get::<_, Text<_>>("risk")?.0,
-        asked_at: row.get("asked_at")?,
-        decided_at: row.get("decided_at")?,
+        asked_at: row.get::<_, Timestamp>("asked_at")?.0,
+        decided_at: row.get::<_, Timestamp>("decided_at")?.0,
         decision: row.get::<_, Text<_>>("decision")?.0,
     })
 }
@@ -184,8 +184,8 @@ fn insert_approval(scope: &Scope<'_>, approval: &Approval) -> Result<(), StoreEr
             approval.source,
             approval.reason,
             Text(approval.risk),
-            approval.asked_at,
-            approval.decided_at,
+            Timestamp(approval.asked_at),
+            Timestamp(approval.decided_at),
             Text(approval.decision),
         ],
     )?;

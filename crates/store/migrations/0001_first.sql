@@ -27,8 +27,8 @@ create table agents (
     id text primary key,
     name text not null,
     identity text not null,
-    created_at text not null,
-    last_used_at text not null,
+    created_at integer not null,
+    last_used_at integer not null,
     blocked integer not null,
     seal blob not null
 ) strict;
@@ -43,7 +43,7 @@ create table temporary_grants (
     agent_id text not null references agents (id) on delete cascade,
     connection_id text not null references connections (id) on delete cascade,
     up_to text not null,
-    until text not null,
+    until integer not null,
     seal blob not null,
     primary key (agent_id, connection_id)
 ) strict;
@@ -55,7 +55,7 @@ create table history (
     connection_id text not null,
     agent_id text,
     source text not null,
-    started_at text not null,
+    started_at integer not null,
     took_ms integer not null,
     rows integer not null,
     outcome text not null
@@ -68,17 +68,19 @@ create table approvals (
     source text not null,
     reason text not null,
     risk text not null,
-    asked_at text not null,
-    decided_at text not null,
+    asked_at integer not null,
+    decided_at integer not null,
     decision text not null
 ) strict;
+
+create index approvals_by_decided_at on approvals (decided_at, id);
 
 create table saved_queries (
     id text primary key,
     connection_id text references connections (id) on delete set null,
     name text not null,
     source text not null,
-    updated_at text not null
+    updated_at integer not null
 ) strict;
 
 create table tabs (
@@ -93,7 +95,7 @@ create table tabs (
 create table catalogs (
     connection_id text primary key references connections (id) on delete cascade,
     objects text not null,
-    fetched_at text not null
+    fetched_at integer not null
 ) strict;
 
 create table settings (

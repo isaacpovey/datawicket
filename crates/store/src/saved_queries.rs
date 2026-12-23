@@ -4,7 +4,11 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::{Area, Store, StoreError, column::Text, store::found};
+use crate::{
+    Area, Store, StoreError,
+    column::{Text, Timestamp},
+    store::require_row_changed,
+};
 
 #[derive(Clone)]
 pub struct SavedQueries {
@@ -21,7 +25,7 @@ impl SavedQueryId {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SavedQuery {
     pub id: SavedQueryId,
     /// Cleared when the connection is deleted.
@@ -51,7 +55,7 @@ impl SavedQueries {
                             connection: row.get::<_, Option<Text<_>>>(1)?.map(|Text(id)| id),
                             name: row.get(2)?,
                             source: row.get(3)?,
-                            updated_at: row.get(4)?,
+                            updated_at: row.get::<_, Timestamp>(4)?.0,
                         })
                     })?
                     .collect::<Result<_, _>>()?;
@@ -73,7 +77,7 @@ impl SavedQueries {
                         query.connection.map(Text),
                         query.name,
                         query.source,
-                        query.updated_at,
+                        Timestamp(query.updated_at),
                     ],
                 )?;
                 Ok(())
@@ -87,7 +91,7 @@ impl SavedQueries {
                 let deleted = scope
                     .sql
                     .execute("delete from saved_queries where id = ?1", [Text(id)])?;
-                found(deleted)
+                require_row_changed(deleted)
             })
             .await
     }

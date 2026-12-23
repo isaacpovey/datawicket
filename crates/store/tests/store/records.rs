@@ -1,19 +1,19 @@
 use datawicket_core::{
     catalog::{ObjectKind, ObjectRef},
-    connection::{ConnectionId, RequestId, TabId},
+    connection::{Connection, ConnectionId, EngineId, RequestId, TabId},
     operation::Risk,
 };
 use datawicket_store::{
-    Approval, ApprovalDecision, Area, Catalog, Catalogs, Connections, History, HistoryEntry,
-    RunOutcome, SavedField, SavedObject, SavedQueries, SavedQuery, SavedQueryId, Setting,
-    SettingKey, Settings, StoreError, Tab, TabKind, Tabs,
+    Approval, ApprovalDecision, Catalog, Catalogs, Connections, History, HistoryEntry, RunOutcome,
+    SavedField, SavedObject, SavedQueries, SavedQuery, SavedQueryId, Setting, SettingKey, Settings,
+    StoreError, Tab, TabKind, Tabs,
 };
-use time::{Duration, UtcOffset};
+use time::{Duration, OffsetDateTime, UtcOffset};
 use uuid::Uuid;
 
 use crate::support::{NOW, TestStore, agent_id, connection, connection_id};
 
-fn entry(source: &str) -> HistoryEntry {
+pub fn entry(source: &str) -> HistoryEntry {
     HistoryEntry {
         connection: connection_id(1),
         agent: None,
@@ -25,7 +25,7 @@ fn entry(source: &str) -> HistoryEntry {
     }
 }
 
-fn tab(connection: Option<ConnectionId>) -> Tab<Vec<u32>> {
+pub fn tab(connection: Option<ConnectionId>) -> Tab<Vec<u32>> {
     Tab {
         id: TabId(Uuid::from_u128(1)),
         position: 0,
@@ -36,13 +36,44 @@ fn tab(connection: Option<ConnectionId>) -> Tab<Vec<u32>> {
     }
 }
 
-fn query(connection: Option<ConnectionId>) -> SavedQuery {
+pub fn query(connection: Option<ConnectionId>) -> SavedQuery {
     SavedQuery {
         id: SavedQueryId(Uuid::from_u128(1)),
         connection,
         name: "Revenue".into(),
         source: "select sum(total) from orders".into(),
         updated_at: NOW,
+    }
+}
+
+pub fn approval(number: u128, decided_at: OffsetDateTime) -> Approval {
+    Approval {
+        id: RequestId(Uuid::from_u128(number)),
+        agent: agent_id(1),
+        connection: connection_id(1),
+        source: "update orders set status = 'paid' where id = 1".into(),
+        reason: "fix a stuck order".into(),
+        risk: Risk::Change,
+        asked_at: NOW,
+        decided_at,
+        decision: ApprovalDecision::Approved,
+    }
+}
+
+pub fn catalog(number: u128, table: &str) -> Catalog {
+    Catalog {
+        connection: connection_id(number),
+        objects: vec![SavedObject {
+            object: ObjectRef {
+                kind: ObjectKind::Table,
+                path: ["shop", "public", table].map(String::from).to_vec(),
+            },
+            fields: vec![SavedField {
+                path: vec!["total".into()],
+                types: vec!["numeric".into()],
+            }],
+        }],
+        fetched_at: NOW,
     }
 }
 
@@ -63,8 +94,8 @@ async fn history_keeps_the_last_ten_thousand_entries() {
     history.record(entry("newest")).await.unwrap();
     let entries = history.load().await.unwrap();
     assert_eq!(entries.len(), 10_000);
-    assert_eq!(entries.first(), Some(&entry("newest")));
-    assert_eq!(entries.last(), Some(&entry("second")));
+    assert!(entries.first() == Some(&entry("newest")));
+    assert!(entries.last() == Some(&entry("second")));
 }
 
 #[tokio::test]
@@ -87,43 +118,24 @@ async fn deleting_a_connection_keeps_text_and_history() {
     queries.save(query(Some(id))).await.unwrap();
 
     connections.delete(id).await.unwrap();
-    assert_eq!(history.load().await.unwrap(), [by_agent]);
-    assert_eq!(tabs.load().await.unwrap(), [tab(None)]);
-    assert_eq!(queries.load().await.unwrap(), [query(None)]);
+    assert!(history.load().await.unwrap() == [by_agent]);
+    assert!(tabs.load().await.unwrap() == [tab(None)]);
+    assert!(queries.load().await.unwrap() == [query(None)]);
 }
 
 #[tokio::test]
-async fn approvals_load_from_a_time_in_any_offset() {
+async fn approvals_load_from_an_exact_time_in_any_offset() {
     let test = TestStore::new().await;
     let history = History::new(test.store.clone());
-    let decided = |number, decided_at| Approval {
-        id: RequestId(Uuid::from_u128(number)),
-        agent: agent_id(1),
-        connection: connection_id(1),
-        source: "update orders set status = 'paid' where id = 1".into(),
-        reason: "fix a stuck order".into(),
-        risk: Risk::Change,
-        asked_at: NOW,
-        decided_at,
-        decision: ApprovalDecision::Approved,
-    };
     let west = UtcOffset::from_hms(-8, 0, 0).unwrap();
-    let early = decided(1, NOW + Duration::HOUR);
-    let late = decided(2, (NOW + Duration::hours(3)).to_offset(west));
-    for approval in [&early, &late] {
+    let cutoff = NOW + Duration::milliseconds(500);
+    let after = approval(1, cutoff.to_offset(west));
+    let before = approval(2, cutoff - Duration::NANOSECOND);
+    for approval in [&after, &before] {
         history.record_approval(approval.clone()).await.unwrap();
     }
-    assert_eq!(
-        history.load_approvals(NOW).await.unwrap(),
-        [late.clone(), early]
-    );
-    assert_eq!(
-        history
-            .load_approvals(NOW + Duration::hours(2))
-            .await
-            .unwrap(),
-        [late]
-    );
+    assert!(history.load_approvals(NOW).await.unwrap() == [after.clone(), before]);
+    assert!(history.load_approvals(cutoff).await.unwrap() == [after]);
 }
 
 #[tokio::test]
@@ -139,7 +151,7 @@ async fn saving_again_replaces() {
     };
     queries.save(query(None)).await.unwrap();
     queries.save(renamed.clone()).await.unwrap();
-    assert_eq!(queries.load().await.unwrap(), [renamed]);
+    assert!(queries.load().await.unwrap() == [renamed]);
 
     let typed = Tab {
         text: "select 2".into(),
@@ -147,44 +159,32 @@ async fn saving_again_replaces() {
     };
     tabs.save(tab(None)).await.unwrap();
     tabs.save(typed.clone()).await.unwrap();
-    assert_eq!(tabs.load().await.unwrap(), [typed]);
+    assert!(tabs.load().await.unwrap() == [typed]);
 
     tabs.delete(tab(None).id).await.unwrap();
-    assert_eq!(tabs.load::<Vec<u32>>().await.unwrap(), []);
+    assert!(tabs.load::<Vec<u32>>().await.unwrap().is_empty());
     queries.delete(query(None).id).await.unwrap();
-    assert_eq!(queries.load().await.unwrap(), []);
+    assert!(queries.load().await.unwrap().is_empty());
 }
 
 #[tokio::test]
-async fn the_last_catalog_of_each_connection_is_kept() {
+async fn each_connection_keeps_its_own_last_catalog() {
     let test = TestStore::new().await;
-    let catalogs = Catalogs::new(test.store.clone());
-    Connections::new(test.store.clone())
-        .create(connection(1))
-        .await
-        .unwrap();
-    let old = Catalog {
-        connection: connection_id(1),
-        objects: vec![],
-        fetched_at: NOW,
-    };
-    let new = Catalog {
-        objects: vec![SavedObject {
-            object: ObjectRef {
-                kind: ObjectKind::Table,
-                path: ["shop", "public", "orders"].map(String::from).to_vec(),
-            },
-            fields: vec![SavedField {
-                path: vec!["total".into()],
-                types: vec!["numeric".into()],
-            }],
-        }],
-        fetched_at: NOW + Duration::DAY,
-        ..old
-    };
-    catalogs.save(old).await.unwrap();
-    catalogs.save(new.clone()).await.unwrap();
-    assert_eq!(catalogs.load().await.unwrap(), [new]);
+    let (connections, catalogs) = (
+        Connections::new(test.store.clone()),
+        Catalogs::new(test.store.clone()),
+    );
+    for number in [1, 2] {
+        connections.create(connection(number)).await.unwrap();
+        catalogs.save(catalog(number, "orders")).await.unwrap();
+    }
+    catalogs.save(catalog(1, "customers")).await.unwrap();
+    let mut saved = catalogs.load().await.unwrap();
+    saved.sort_by_key(|catalog| catalog.connection);
+    assert_eq!(saved, [catalog(1, "customers"), catalog(2, "orders")]);
+
+    connections.delete(connection_id(1)).await.unwrap();
+    assert_eq!(catalogs.load().await.unwrap(), [catalog(2, "orders")]);
 }
 
 #[tokio::test]
@@ -202,28 +202,49 @@ async fn settings_keep_their_type() {
 }
 
 #[tokio::test]
-async fn changes_name_every_area_that_changed() {
+async fn errors_do_not_repeat_saved_text() {
     let test = TestStore::new().await;
-    let connections = Connections::new(test.store.clone());
-    let mut changes = test.store.changes();
+    let tabs = Tabs::new(test.store.clone());
+    let unsaved_filter = Tab {
+        id: tab(None).id,
+        position: 0,
+        connection: None,
+        kind: TabKind("data".into()),
+        text: String::new(),
+        state: "status = 'paid'".to_owned(),
+    };
+    tabs.save(unsaved_filter).await.unwrap();
+    let Err(error) = tabs.load::<Vec<u32>>().await else {
+        panic!("a string loaded as a list");
+    };
+    assert!(!format!("{error:?}").contains("paid"));
+}
 
-    connections.create(connection(1)).await.unwrap();
-    assert_eq!(changes.try_recv().unwrap(), Area::Connections);
-
-    connections.load_tree().await.unwrap();
-    connections.create(connection(1)).await.unwrap_err();
-    assert!(changes.is_empty());
-
-    connections.delete(connection_id(1)).await.unwrap();
-    let deleted: Vec<_> = std::iter::from_fn(|| changes.try_recv().ok()).collect();
-    assert_eq!(
-        deleted,
-        [
-            Area::Connections,
-            Area::Agents,
-            Area::SavedQueries,
-            Area::Tabs,
-            Area::Catalogs
-        ]
+#[tokio::test]
+async fn text_ids_survive_saving_again() {
+    let test = TestStore::new().await;
+    let (connections, tabs) = (
+        Connections::new(test.store.clone()),
+        Tabs::new(test.store.clone()),
     );
+    let awkward = r#"a "quoted" \ name\"#;
+    let connection = Connection {
+        engine: EngineId(awkward.into()),
+        ..connection(1)
+    };
+    let tab = Tab {
+        kind: TabKind(awkward.into()),
+        ..tab(None)
+    };
+    connections.create(connection.clone()).await.unwrap();
+    tabs.save(tab.clone()).await.unwrap();
+    for _ in 0..2 {
+        let loaded = connections.load(connection.id).await.unwrap();
+        assert_eq!(loaded.engine, connection.engine);
+        connections.update(loaded).await.unwrap();
+
+        let loaded = tabs.load::<Vec<u32>>().await.unwrap().remove(0);
+        assert_eq!(loaded.kind, tab.kind);
+        tabs.save(loaded).await.unwrap();
+    }
 }

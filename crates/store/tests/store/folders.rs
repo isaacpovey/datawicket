@@ -66,6 +66,7 @@ async fn moving_puts_the_item_at_the_index() {
     let first = Item::Folder(folder_id(2));
     let middle = Item::Connection(connection_id(10));
     for (item, position, expected) in [
+        (middle, -1, ["shop-10", "folder-2", "folder-3"]),
         (first, 0, ["folder-2", "shop-10", "folder-3"]),
         (first, 1, ["shop-10", "folder-2", "folder-3"]),
         (first, 2, ["shop-10", "folder-3", "folder-2"]),

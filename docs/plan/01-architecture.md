@@ -118,6 +118,7 @@ The UI holds entities that receive runtime events through a channel and a `cx.sp
 | `settings` | key, value (JSON) |
 
 - `seal` is explained in `02-security.md`. The `agents` seal also covers its rows in `agent_connections`.
+- Times are whole nanoseconds since 1970 in UTC, saved as integers so SQLite can compare and index them.
 - `position` is shared by the folders and connections inside the same folder.
 - Deleting a connection deletes its levels, grants and catalog, and takes it from every agent. Its tabs and saved queries stay, with no connection.
 - `history` and `approvals` keep the ids of deleted connections and agents, so a query an agent ran never looks like one of yours.
@@ -140,7 +141,7 @@ Compiled together on macOS 27 with cargo 1.100:
 | pg_query | 18.1.0 | Postgres's own parser |
 | rmcp | 3.17.0 | features `server`, `transport-async-rw` |
 | russh | 0.67.1 | |
-| rusqlite | 0.44.0 | features `bundled`, `fallible_uint`, `time` |
+| rusqlite | 0.44.0 | features `bundled`, `fallible_uint` |
 | aws-config, aws-sdk-rds | 1.15.0, 1.171.0 | |
 | keyring, security-framework | 4.2.0, 3.7.0 | |
 | tray-icon | 0.28.0 | |

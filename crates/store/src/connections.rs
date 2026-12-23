@@ -9,7 +9,7 @@ use crate::{
     column::{Json, Text},
     folders::{load_folders, place},
     levels::write_levels,
-    store::{Scope, found},
+    store::{Scope, require_row_changed},
 };
 
 /// Connections, the folders they are in, and what agents may do on each.
@@ -172,7 +172,7 @@ fn update_connection(scope: &Scope<'_>, connection: &Connection) -> Result<(), S
             Json(Spec::from(connection)),
         ],
     )?;
-    found(updated)
+    require_row_changed(updated)
 }
 
 /// Deleting the row also takes it from every agent's list, so agents who saw it need a new seal.
@@ -181,7 +181,7 @@ fn delete_connection(scope: &Scope<'_>, id: ConnectionId) -> Result<(), StoreErr
     let deleted = scope
         .sql
         .execute("delete from connections where id = ?1", [Text(id)])?;
-    found(deleted)?;
+    require_row_changed(deleted)?;
     for mut agent in agents {
         if agent.connections.remove(&id) {
             write_agent(scope, &agent)?;

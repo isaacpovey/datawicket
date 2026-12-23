@@ -8,8 +8,8 @@ use serde::Serialize;
 
 use crate::{
     Agents, Area, Checked, StoreError,
-    column::Text,
-    store::{Scope, found},
+    column::{Text, Timestamp},
+    store::{Scope, require_row_changed},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,7 +40,7 @@ impl Agents {
                     "delete from temporary_grants where agent_id = ?1 and connection_id = ?2",
                     params![Text(id.agent), Text(id.connection)],
                 )?;
-                found(deleted)
+                require_row_changed(deleted)
             })
             .await
     }
@@ -75,7 +75,7 @@ fn read_grant(
         agent,
         connection,
         up_to: row.get::<_, Text<_>>(2)?.0,
-        until: row.get(3)?,
+        until: row.get::<_, Timestamp>(3)?.0,
     };
     Ok((grant, Seal(row.get(4)?)))
 }
@@ -88,7 +88,7 @@ fn write_grant(scope: &Scope<'_>, grant: &TemporaryGrant) -> Result<(), StoreErr
             Text(grant.agent),
             Text(grant.connection),
             Text(grant.up_to),
-            grant.until,
+            Timestamp(grant.until),
             scope.seal(&content(grant))?,
         ],
     )?;

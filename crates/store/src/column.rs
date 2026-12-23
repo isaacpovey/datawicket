@@ -8,14 +8,17 @@ use serde::{
     Serialize,
     de::{DeserializeOwned, IntoDeserializer, value},
 };
+use time::OffsetDateTime;
 
 /// An id or a plain enum, saved as the bare text serde gives it.
 pub(crate) struct Text<T>(pub T);
 
 impl<T: Serialize> ToSql for Text<T> {
     fn to_sql(&self, assign: Assign) -> Result<()> {
-        let json = serde_json::to_string(&self.0).map_err(conversion_failure)?;
-        assign.assign_transient_text(json.trim_matches('"'))
+        let text: String = serde_json::to_value(&self.0)
+            .and_then(serde_json::from_value)
+            .map_err(conversion_failure)?;
+        assign.assign_transient_text(text)
     }
 }
 
@@ -39,6 +42,29 @@ impl<T: Serialize> ToSql for Json<T> {
 impl<T: DeserializeOwned> FromSql for Json<T> {
     fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
         serde_json::from_str(value.as_str()?)
+            .map(Self)
+            .map_err(|error| FromSqlError::other(UnexpectedJson(error.column())))
+    }
+}
+
+/// Stands in for serde's own error, which quotes the saved text.
+#[derive(Debug, thiserror::Error)]
+#[error("unexpected JSON at column {0}")]
+struct UnexpectedJson(usize);
+
+/// Whole nanoseconds since 1970 in UTC, so SQLite can compare and index it exactly.
+pub(crate) struct Timestamp(pub OffsetDateTime);
+
+impl ToSql for Timestamp {
+    fn to_sql(&self, assign: Assign) -> Result<()> {
+        let nanos = i64::try_from(self.0.unix_timestamp_nanos()).map_err(conversion_failure)?;
+        assign.assign_int(nanos)
+    }
+}
+
+impl FromSql for Timestamp {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        OffsetDateTime::from_unix_timestamp_nanos(value.as_i64()?.into())
             .map(Self)
             .map_err(FromSqlError::other)
     }

@@ -5,7 +5,7 @@ use time::OffsetDateTime;
 
 use crate::{
     Area, Store, StoreError,
-    column::{Json, Text},
+    column::{Json, Text, Timestamp},
 };
 
 /// The last known names in each database, to search without connecting.
@@ -50,7 +50,7 @@ impl Catalogs {
                         Ok(Catalog {
                             connection: row.get::<_, Text<_>>(0)?.0,
                             objects: row.get::<_, Json<_>>(1)?.0,
-                            fetched_at: row.get(2)?,
+                            fetched_at: row.get::<_, Timestamp>(2)?.0,
                         })
                     })?
                     .collect::<Result<_, _>>()?;
@@ -69,7 +69,7 @@ impl Catalogs {
                     params![
                         Text(catalog.connection),
                         Json(catalog.objects),
-                        catalog.fetched_at
+                        Timestamp(catalog.fetched_at)
                     ],
                 )?;
                 Ok(())

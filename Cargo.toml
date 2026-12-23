@@ -33,7 +33,7 @@ mongodb = { version = "3.11.0", features = ["aws-auth"] }
 pg_query = "18.1.0"
 rmcp = { version = "3.17.0", features = ["server", "transport-async-rw"] }
 rquickjs = "0.15.0"
-rusqlite = { version = "0.44.0", features = ["bundled", "fallible_uint", "time"] }
+rusqlite = { version = "0.44.0", features = ["bundled", "fallible_uint"] }
 russh = "0.67.1"
 secrecy = "0.10"
 security-framework = "3.7.0"

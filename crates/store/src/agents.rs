@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use datawicket_core::{
     agent::AgentIdentity,
@@ -11,11 +11,10 @@ use time::OffsetDateTime;
 
 use crate::{
     Area, Checked, Store, StoreError,
-    column::{Json, Text},
-    store::{Scope, found},
+    column::{Json, Text, Timestamp},
+    store::{Scope, require_row_changed},
 };
 
-/// Agents and what they were given.
 #[derive(Clone)]
 pub struct Agents {
     pub(crate) store: Store,
@@ -74,7 +73,7 @@ impl Agents {
                 let deleted = scope
                     .sql
                     .execute("delete from agents where id = ?1", [Text(id)])?;
-                found(deleted)
+                require_row_changed(deleted)
             })
             .await
     }
@@ -93,45 +92,44 @@ pub(crate) fn trusted_agents(scope: &Scope<'_>) -> Result<Vec<Agent>, StoreError
 }
 
 fn load_agents(scope: &Scope<'_>) -> Result<Vec<Checked<Agent, AgentId>>, StoreError> {
-    let connections = connections_by_agent(scope)?;
     let mut statement = scope.sql.prepare("select * from agents order by id")?;
-    let rows = statement.query_map([], |row| {
-        let Text(id) = row.get("id")?;
-        let connections = connections.get(&id).cloned().unwrap_or_default();
-        Ok((id, read_agent(row, connections)))
+    let agents = statement.query_and_then([], |row| {
+        Ok(match check_agent(scope, row)? {
+            Checked::Trusted(stored) => Checked::Trusted(stored.agent),
+            Checked::Tampered(id) => Checked::Tampered(id),
+        })
     })?;
-    rows.map(|row| {
-        let (id, stored) = row?;
-        match stored {
-            Ok(StoredAgent {
-                agent,
-                identity,
-                seal,
-            }) if scope.is_sealed(&content(&agent, &identity), &seal)? => {
-                Ok(Checked::Trusted(agent))
-            }
-            Ok(_) | Err(_) => Ok(Checked::Tampered(id)),
-        }
-    })
-    .collect()
+    agents.collect()
 }
 
-fn connections_by_agent(
+fn check_agent(
     scope: &Scope<'_>,
-) -> Result<BTreeMap<AgentId, BTreeSet<ConnectionId>>, StoreError> {
+    row: &Row<'_>,
+) -> Result<Checked<StoredAgent, AgentId>, StoreError> {
+    let Text(id) = row.get("id")?;
+    let connections = connections_of(scope, id)?;
+    match connections.and_then(|connections| read_agent(row, connections)) {
+        Ok(stored)
+            if scope.is_sealed(&content(&stored.agent, &stored.identity), &stored.seal)? =>
+        {
+            Ok(Checked::Trusted(stored))
+        }
+        Ok(_) | Err(_) => Ok(Checked::Tampered(id)),
+    }
+}
+
+/// The inner error is an id that is not one, which only an outside change can cause.
+fn connections_of(
+    scope: &Scope<'_>,
+    agent: AgentId,
+) -> Result<rusqlite::Result<BTreeSet<ConnectionId>>, StoreError> {
     let mut statement = scope
         .sql
-        .prepare("select agent_id, connection_id from agent_connections")?;
-    let rows = statement.query_map([], |row| {
-        let (Text(agent), Text(connection)) = (row.get(0)?, row.get(1)?);
-        Ok((agent, connection))
-    })?;
-    let mut by_agent = BTreeMap::<_, BTreeSet<_>>::new();
-    for row in rows {
-        let (agent, connection) = row?;
-        by_agent.entry(agent).or_default().insert(connection);
-    }
-    Ok(by_agent)
+        .prepare_cached("select connection_id from agent_connections where agent_id = ?1")?;
+    let ids: Vec<_> = statement
+        .query_map([Text(agent)], |row| Ok(row.get(0)))?
+        .collect::<Result<_, _>>()?;
+    Ok(ids.into_iter().map(|id| id.map(|Text(id)| id)).collect())
 }
 
 fn read_agent(row: &Row<'_>, connections: BTreeSet<ConnectionId>) -> rusqlite::Result<StoredAgent> {
@@ -141,8 +139,8 @@ fn read_agent(row: &Row<'_>, connections: BTreeSet<ConnectionId>) -> rusqlite::R
             id: row.get::<_, Text<_>>("id")?.0,
             name: row.get("name")?,
             identity,
-            created_at: row.get("created_at")?,
-            last_used_at: row.get("last_used_at")?,
+            created_at: row.get::<_, Timestamp>("created_at")?.0,
+            last_used_at: row.get::<_, Timestamp>("last_used_at")?.0,
             blocked: row.get("blocked")?,
             connections,
         },
@@ -163,8 +161,8 @@ pub(crate) fn write_agent(scope: &Scope<'_>, agent: &Agent) -> Result<(), StoreE
             Text(agent.id),
             agent.name,
             identity,
-            agent.created_at,
-            agent.last_used_at,
+            Timestamp(agent.created_at),
+            Timestamp(agent.last_used_at),
             agent.blocked,
             scope.seal(&content(agent, &identity))?,
         ],
@@ -183,23 +181,30 @@ pub(crate) fn write_agent(scope: &Scope<'_>, agent: &Agent) -> Result<(), StoreE
 }
 
 fn mark_used(scope: &Scope<'_>, AgentUse { agent: id, at }: AgentUse) -> Result<(), StoreError> {
-    let stored = load_agents(scope)?
-        .into_iter()
-        .find(|checked| match checked {
-            Checked::Trusted(agent) => agent.id == id,
-            Checked::Tampered(tampered) => *tampered == id,
-        });
-    match stored {
-        Some(Checked::Trusted(agent)) => write_agent(
-            scope,
-            &Agent {
-                last_used_at: at,
-                ..agent
-            },
-        ),
-        Some(Checked::Tampered(_)) => Err(StoreError::Tampered),
-        None => Err(StoreError::NotFound),
-    }
+    let mut statement = scope.sql.prepare("select * from agents where id = ?1")?;
+    let checked = statement
+        .query_and_then([Text(id)], |row| check_agent(scope, row))?
+        .next()
+        .ok_or(StoreError::NotFound)??;
+    let Checked::Trusted(StoredAgent {
+        agent, identity, ..
+    }) = checked
+    else {
+        return Err(StoreError::Tampered);
+    };
+    let used = Agent {
+        last_used_at: at,
+        ..agent
+    };
+    scope.sql.execute(
+        "update agents set last_used_at = ?2, seal = ?3 where id = ?1",
+        params![
+            Text(id),
+            Timestamp(at),
+            scope.seal(&content(&used, &identity))?
+        ],
+    )?;
+    Ok(())
 }
 
 fn content(agent: &Agent, identity: &str) -> impl Serialize {

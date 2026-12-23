@@ -139,8 +139,7 @@ fn restrict_to_owner(path: &Path) -> io::Result<()> {
         .set_permissions(Permissions::from_mode(OWNER_ONLY))
 }
 
-/// For a statement that names one row.
-pub(crate) fn found(changed_rows: usize) -> Result<(), StoreError> {
+pub(crate) fn require_row_changed(changed_rows: usize) -> Result<(), StoreError> {
     match changed_rows {
         0 => Err(StoreError::NotFound),
         _ => Ok(()),

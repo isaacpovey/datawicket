@@ -60,13 +60,14 @@ async fn an_agent_changed_with_plain_sql_is_tampered() {
     let second = connection_id(2).0;
     for sql in [
         &format!("insert into agent_connections select id, '{second}' from agents"),
+        "pragma foreign_keys = off;
+         insert into agent_connections select id, 'not an id' from agents",
         "delete from agent_connections",
         "update agents set name = 'Codex'",
         "update agents set identity = replace(identity, 'TEAM123456', 'TEAM654321')",
         "update agents set identity = 'not json'",
-        "update agents set created_at = '2030-01-01 00:00:00.0+00:00'",
-        "update agents set last_used_at = '2030-01-01 00:00:00.0+00:00'",
-        "update agents set last_used_at = 'not a time'",
+        "update agents set created_at = created_at + 1",
+        "update agents set last_used_at = last_used_at + 1",
         "update agents set blocked = 1",
         "update agents set seal = x''",
         "update agents set seal = (select seal from temporary_grants)",
@@ -119,10 +120,7 @@ async fn a_temporary_grant_changed_with_plain_sql_is_tampered() {
     };
     for (sql, expected) in [
         ("update temporary_grants set up_to = 'high'", id),
-        (
-            "update temporary_grants set until = '2030-01-01 00:00:00.0+00:00'",
-            id,
-        ),
+        ("update temporary_grants set until = until + 1", id),
         (
             &format!("update temporary_grants set connection_id = '{}'", second.0),
             moved,
@@ -284,5 +282,53 @@ async fn levels_start_from_the_environment_and_then_stay() {
     assert_eq!(
         connections.load_levels().await.unwrap(),
         [Checked::Trusted(edited)]
+    );
+}
+
+/// As after an update of the app that writes the same identity in another way.
+#[tokio::test]
+async fn marking_an_agent_used_keeps_its_identity_as_saved() {
+    let (test, _connections, agents) = sample().await;
+    test.execute(
+        r#"update agents set
+               identity = replace(identity, '{"kind"', '{ "kind"'),
+               seal = cast(replace(cast(seal as text), '{\"kind\"', '{ \"kind\"') as blob)"#,
+    );
+    let used = AgentUse {
+        agent: agent_id(1),
+        at: NOW + Duration::DAY,
+    };
+    agents.mark_used(used).await.unwrap();
+    assert_eq!(
+        agents.load_agents().await.unwrap(),
+        [Checked::Trusted(Agent {
+            last_used_at: used.at,
+            ..agent(1, &[connection_id(1)])
+        })]
+    );
+}
+
+#[tokio::test]
+async fn marking_an_agent_used_ignores_other_agents() {
+    let (test, _connections, agents) = sample().await;
+    agents.save(agent(2, &[connection_id(2)])).await.unwrap();
+    test.execute(&format!(
+        "update agents set blocked = 1 where id = '{}'",
+        agent_id(2).0
+    ));
+    let used = AgentUse {
+        agent: agent_id(1),
+        at: NOW,
+    };
+    agents.mark_used(used).await.unwrap();
+    assert_eq!(
+        agents.load_agents().await.unwrap(),
+        [
+            Checked::Trusted(Agent {
+                last_used_at: NOW,
+                ..agent(1, &[connection_id(1)])
+            }),
+            Checked::Tampered(agent_id(2))
+        ]
     );
 }

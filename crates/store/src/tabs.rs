@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use crate::{
     Area, Store, StoreError,
     column::{Json, Text},
-    store::found,
+    store::require_row_changed,
 };
 
 #[derive(Clone)]
@@ -18,8 +18,7 @@ pub struct Tabs {
 #[serde(transparent)]
 pub struct TabKind(pub String);
 
-/// `State` is the app's own type for what else to restore.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Tab<State> {
     pub id: TabId,
     pub position: i64,
@@ -93,7 +92,7 @@ impl Tabs {
                 let deleted = scope
                     .sql
                     .execute("delete from tabs where id = ?1", [Text(id)])?;
-                found(deleted)
+                require_row_changed(deleted)
             })
             .await
     }
