@@ -208,6 +208,8 @@ fn what_is_not_data_is_refused() {
         ("{ a: 1 }.b", Unexpected, 8),
         ("{ a: 1 };", Unexpected, 8),
         ("{ a: 1", Unexpected, 6),
+        ("{ a: -Infinityextra }", Unexpected, 14),
+        ("{ a: +Infinity5 }", Unexpected, 14),
         ("{ a 1 }", Unexpected, 4),
         ("{ a: 1 b: 2 }", Unexpected, 7),
         ("{ , }", Unexpected, 2),

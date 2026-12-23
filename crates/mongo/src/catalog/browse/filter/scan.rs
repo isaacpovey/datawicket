@@ -7,6 +7,7 @@ use super::{
 
 /// In a script this sets what the object inherits from, not a field.
 const PROTOTYPE: &str = "__proto__";
+const INFINITY: &str = "Infinity";
 
 pub(super) struct Scanner<'a> {
     typed: &'a str,
@@ -108,7 +109,7 @@ impl<'a> Scanner<'a> {
             "false" => Bson::Boolean(false),
             "null" => Bson::Null,
             "NaN" => Bson::Double(f64::NAN),
-            "Infinity" => Bson::Double(f64::INFINITY),
+            INFINITY => Bson::Double(f64::INFINITY),
             "new" => {
                 self.skip_blanks()?;
                 let name = self.take_while(continues_name);
@@ -140,8 +141,11 @@ impl<'a> Scanner<'a> {
         if sign.len() > 1 {
             return fail_at(Problem::Unexpected, start);
         }
-        if self.rest().starts_with("Infinity") {
-            self.take_while(continues_name);
+        if self.rest().starts_with(INFINITY) {
+            self.at += INFINITY.len();
+            if self.peek().is_some_and(continues_name) {
+                return self.fail(Problem::Unexpected);
+            }
             let is_negative = sign == "-";
             return Ok(Bson::Double(match is_negative {
                 true => f64::NEG_INFINITY,
