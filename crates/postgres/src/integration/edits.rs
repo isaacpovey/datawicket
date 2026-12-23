@@ -201,6 +201,12 @@ async fn nulls(server: Server) {
     };
     let empty = console.save(to(text(""), text("a"))).await;
     assert_eq!(empty, Err(EngineError::EditConflict));
+    let shown = console
+        .session
+        .plan_edits(&to(Value::Null, text("a")))
+        .unwrap();
+    let copied = format!("begin; {}; rollback", shown[0].source);
+    assert_eq!(console.run(&copied).await.affected[1], Some(1));
     assert_eq!(console.save(to(Value::Null, text(""))).await, Ok(()));
     let null = console.save(to(Value::Null, text("a"))).await;
     assert_eq!(null, Err(EngineError::EditConflict));

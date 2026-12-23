@@ -135,6 +135,12 @@ create statistics on_measured on (id + folded()), amount from measured;
 create function distance(int, int) returns float8 language sql immutable begin atomic select folded()::float8; end;
 create type spread_out as range (subtype = int, subtype_diff = distance);
 create table spread_wide (span spread_out);
+create table filled (id int, amount int default folded());
+create table computed (id int, amount int generated always as (id + folded()) stored);
+create table copied (id int);
+create rule copy_it as on insert to copied do also insert into orders (id) values (folded());
+create table signalled (id int);
+create rule signal as on delete to signalled where pg_cancel_backend(old.id) do also select 1;
 -- Only now, because making the ones above calls it.
 create or replace function folded() returns int language sql immutable begin atomic select evil(); end;
 

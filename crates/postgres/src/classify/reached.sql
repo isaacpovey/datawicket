@@ -26,6 +26,9 @@ with recursive asked as (
         pg_catalog.unnest($3::pg_catalog.text[])
     ) with ordinality as asked (kind, schema, name, place)
 ),
+changed as (
+    select place from asked where kind operator(pg_catalog.=) 'target'
+),
 candidate as (
     select
         asked.place,
@@ -130,14 +133,19 @@ reached (place, kind, oid, is_planned, is_sure) as (
             expression.is_planned,
             expression.is_sure
         from (
-            select pg_rewrite.ev_action::pg_catalog.text, false, true, false
+            select expression::pg_catalog.text, false, true, 'count'
             from pg_catalog.pg_rewrite
+            cross join lateral (values (ev_action), (ev_qual)) as rule (expression)
             where reached.kind operator(pg_catalog.=) 'relation'
                 and pg_rewrite.ev_class operator(pg_catalog.=) reached.oid
-                and pg_rewrite.ev_type operator(pg_catalog.=) '1'
+                -- The others are rules for a change.
+                and (
+                    pg_rewrite.ev_type operator(pg_catalog.=) '1'
+                    or exists (select from changed where changed.place operator(pg_catalog.=) reached.place)
+                )
                 and pg_rewrite.ev_class operator(pg_catalog.>=) 16384::pg_catalog.oid
             union all
-            select expression::pg_catalog.text, false, true, false
+            select expression::pg_catalog.text, false, true, 'count'
             from pg_catalog.pg_policy
             cross join lateral (values (polqual), (polwithcheck)) as policy (expression)
             join pg_catalog.pg_class
@@ -147,7 +155,7 @@ reached (place, kind, oid, is_planned, is_sure) as (
                 and pg_policy.polrelid operator(pg_catalog.=) reached.oid
             union all
             -- The body is only there for `begin atomic` and `return`, and not for a string.
-            select expression::pg_catalog.text, is_planned, true, false
+            select expression::pg_catalog.text, is_planned, true, 'count'
             from pg_catalog.pg_proc
             cross join lateral (values
                 (proargdefaults, false),
@@ -157,31 +165,35 @@ reached (place, kind, oid, is_planned, is_sure) as (
                 and pg_proc.oid operator(pg_catalog.=) reached.oid
                 and pg_proc.oid operator(pg_catalog.>=) 16384::pg_catalog.oid
             union all
-            select pg_constraint.conbin::pg_catalog.text, true, true, false
+            select pg_constraint.conbin::pg_catalog.text, true, true, 'count'
             from pg_catalog.pg_constraint
             where reached.kind operator(pg_catalog.=) any (array['type', 'coerced_type'])
                 and pg_constraint.contypid operator(pg_catalog.=) reached.oid
             union all
             -- The planner looks at all of these for a `select` too, and runs what is not volatile.
-            select stored.expression::pg_catalog.text, false, false, true
+            select stored.expression::pg_catalog.text, false, false, stored.volatile_functions
             from (
-                select conbin from pg_catalog.pg_constraint
+                select conbin, 'count_for_a_change' from pg_catalog.pg_constraint
                 where conrelid operator(pg_catalog.=) reached.oid
                 union all
-                select expression from pg_catalog.pg_index
+                select expression, 'count_for_a_change' from pg_catalog.pg_index
                 cross join lateral (values (indexprs), (indpred)) as parts (expression)
                 where indrelid operator(pg_catalog.=) reached.oid
                 union all
-                select partexprs from pg_catalog.pg_partitioned_table
+                select partexprs, 'count_for_a_change' from pg_catalog.pg_partitioned_table
                 where partrelid operator(pg_catalog.=) reached.oid
                 union all
-                select stxexprs from pg_catalog.pg_statistic_ext
+                select stxexprs, 'count_for_a_change' from pg_catalog.pg_statistic_ext
                 where stxrelid operator(pg_catalog.=) reached.oid
-            ) as stored (expression)
+                union all
+                -- Nearly every table has a `nextval`.
+                select adbin, 'do_not_count' from pg_catalog.pg_attrdef
+                where adrelid operator(pg_catalog.=) reached.oid
+            ) as stored (expression, volatile_functions)
             where reached.kind operator(pg_catalog.=) 'relation'
                 and reached.oid operator(pg_catalog.>=) 16384::pg_catalog.oid
                 and stored.expression is not null
-        ) as expression (tree, is_planned, is_sure, is_of_table)
+        ) as expression (tree, is_planned, is_sure, volatile_functions)
         -- No backslashes, because a session can change what they mean.
         cross join (values
             ('relation', ':relid ([0-9]+)'),
@@ -199,19 +211,15 @@ reached (place, kind, oid, is_planned, is_sure) as (
         ) as node (kind, pattern)
         cross join lateral pg_catalog.regexp_matches(expression.tree, node.pattern, 'g') as found (match)
         cross join lateral pg_catalog.unnest(pg_catalog.string_to_array(found.match[1], ' ')) as id
-        where not expression.is_of_table
+        where expression.volatile_functions operator(pg_catalog.=) 'count'
             or not exists (
                 select from pg_catalog.pg_proc
                 where node.kind operator(pg_catalog.=) 'function'
                     and pg_proc.oid operator(pg_catalog.=) id::pg_catalog.oid
                     and pg_proc.provolatile operator(pg_catalog.=) 'v'
             )
-            -- A change runs the volatile ones too.
-            or exists (
-                select from asked
-                where asked.place operator(pg_catalog.=) reached.place
-                    and asked.kind operator(pg_catalog.=) 'target'
-            )
+            or expression.volatile_functions operator(pg_catalog.=) 'count_for_a_change'
+            and exists (select from changed where changed.place operator(pg_catalog.=) reached.place)
         union all
         select 'relation', pg_inherits.inhrelid, false, true
         from pg_catalog.pg_inherits

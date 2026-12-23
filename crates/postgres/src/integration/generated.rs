@@ -203,6 +203,10 @@ const CHANGES: &[&str] = &[
     "insert into orders as t (id) ? on conflict (id) do update set total = 1 returning t.id",
     "update orders t set total = (select x.id from (?) x limit 1) returning t.id",
     "update watched t set id = 2 where t.id in (?) returning t.id",
+    "insert into filled as t (id) ? returning t.id",
+    "update computed t set id = 2 where t.id in (?) returning t.id",
+    "insert into copied as t (id) ? returning t.id",
+    "insert into screened as t (id) ? returning t.id",
     "delete from orders t where t.id in (?) returning t.id",
     "delete from orders t using (?) o where o.id = t.id and false returning t.id",
 ];
