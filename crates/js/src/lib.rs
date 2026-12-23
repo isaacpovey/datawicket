@@ -4,6 +4,7 @@ mod capture;
 mod error;
 mod host;
 mod host_class;
+mod host_objects;
 mod intrinsics;
 mod lexing;
 mod limits;
@@ -23,6 +24,6 @@ mod write;
 
 pub use error::{Position, ScriptError};
 pub use host::{Global, HostCall, HostClass, HostError, HostObject, Method, Reply};
-pub use limits::{MEMORY_LIMIT_BYTES, OUTPUT_LIMIT_BYTES, SOURCE_LIMIT_BYTES};
+pub use limits::SOURCE_LIMIT_BYTES;
 pub use run::{ScriptEvent, ScriptRequest, run};
 pub use scan::{ScanOutcome, static_scan};

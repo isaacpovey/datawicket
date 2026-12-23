@@ -32,6 +32,10 @@ pub enum ScriptError {
     OutOfMemory,
     #[error("the script is too long")]
     SourceTooLong,
+    /// Nothing ran. Threads of stopped scripts count for as long as they are stuck in a
+    /// built-in that cannot be interrupted.
+    #[error("too many scripts are running")]
+    TooManyScripts,
     #[error("the script printed or returned too much")]
     TooMuchOutput,
     #[error("cancelled")]

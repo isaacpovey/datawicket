@@ -1,4 +1,4 @@
-use datawicket_core::value::Value::{Int32, Null};
+use datawicket_core::value::Value::{Int32, Int64, Null};
 
 use crate::support::{document, prints, run_with};
 
@@ -102,6 +102,15 @@ async fn objects_that_would_lose_fields_are_refused() {
         "Object.setPrototypeOf({ _id: 1 }, Date.prototype)",
         "Object.setPrototypeOf({ _id: 1 }, RegExp.prototype)",
         "Object.setPrototypeOf({ _id: 1 }, ObjectId.prototype)",
+        "Object.assign([1], { _id: 1 })",
+        "Object.assign([1], { [Symbol('id')]: 1 })",
+        "Object.defineProperty([1], '_id', { value: 1 })",
+        "Object.assign(new Date(0), { _id: 1 })",
+        "Object.assign(/a/, { _id: 1 })",
+        "Object.assign(NumberLong(1), { _id: 1 })",
+        "Object.setPrototypeOf(new (class { #id = 1 })(), null)",
+        "Object.setPrototypeOf(new (class { #id() {} })(), Object.prototype)",
+        "new (class extends Array { #id = 1 })()",
     ];
     for value in refused {
         for source in [
@@ -115,6 +124,60 @@ async fn objects_that_would_lose_fields_are_refused() {
             assert!(!shop.methods().contains(&"send"), "{source}");
         }
     }
+}
+
+#[tokio::test]
+async fn an_object_cannot_pass_for_a_plain_one() {
+    let special = [
+        "new Date(0)",
+        "/a/",
+        "new Map([['a', 1]])",
+        "new Set([1])",
+        "new WeakMap()",
+        "new WeakSet()",
+        "new WeakRef({})",
+        "new FinalizationRegistry(() => {})",
+        "new ArrayBuffer(2)",
+        "new SharedArrayBuffer(2)",
+        "new Uint8Array(0)",
+        "new DataView(new ArrayBuffer(2))",
+        "new DisposableStack()",
+        "new AsyncDisposableStack()",
+        "new DOMException('a')",
+        "new Error('a')",
+        "Object(1)",
+        "Object('')",
+        "Object(true)",
+        "Object(1n)",
+        "Object(Symbol('a'))",
+        "Promise.resolve(1)",
+        "() => 1",
+        "shop",
+        "shop.orders",
+    ];
+    for value in special {
+        for prototype in ["null", "Object.prototype"] {
+            let source = format!(
+                "const seen = []; Error.prepareStackTrace = () => seen.push(1);
+                const value = Object.setPrototypeOf({value}, {prototype});
+                try {{ shop.send({{ value }}) }} catch (e) {{ print(e instanceof TypeError) }}"
+            );
+            let shop = Default::default();
+            assert_eq!(run_with(&source, &shop).await.prints, ["true"], "{source}");
+            assert!(!shop.methods().contains(&"send"), "{source}");
+        }
+    }
+}
+
+/// The value is kept outside the object, so nothing is lost.
+#[tokio::test]
+async fn a_value_object_is_sent_whatever_its_prototype_is() {
+    let source = "const id = NumberLong('5');
+        shop.send(Object.setPrototypeOf(id, null));
+        shop.send(Object.setPrototypeOf(id, Object.prototype))";
+    let shop = Default::default();
+    run_with(source, &shop).await;
+    assert_eq!(shop.arguments(), [Int64(5), Int64(5)]);
 }
 
 #[tokio::test]

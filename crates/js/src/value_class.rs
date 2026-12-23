@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::{
     intrinsics::{Intrinsics, throw_stopped},
-    read::{Argument, read_arguments, value_size},
+    read::{Argument, value_size, with_arguments},
     session::Session,
     show::bare_text,
     write::LARGEST_SAFE_INTEGER,
@@ -213,7 +213,8 @@ fn define_class<'js>(
     } = definition;
     let make = move |ctx: Ctx<'js>, arguments: Rest<JsValue<'js>>| {
         let arguments = arguments.0.iter().map(|value| Argument { name, value });
-        match parse(&read_arguments(&ctx, arguments)?) {
+        let value = with_arguments(&ctx, arguments, |arguments| Ok(parse(&arguments)))?;
+        match value {
             Some(value) => Class::instance(ctx.clone(), ValueObject::new(&ctx, value)?),
             None => Err(Exception::throw_type(
                 &ctx,

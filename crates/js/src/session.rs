@@ -1,12 +1,9 @@
-use std::{
-    cell::{Cell, OnceCell},
-    time::Duration,
-};
+use std::{cell::Cell, sync::Arc, time::Duration};
 
 use tokio::{
     runtime::Handle,
     select,
-    sync::mpsc::WeakSender,
+    sync::{SetOnce, mpsc::WeakSender},
     time::{Instant, sleep},
 };
 use tokio_util::sync::CancellationToken;
@@ -14,11 +11,13 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     error::ScriptError,
     host::{HostCall, HostError, HostObject, Reply},
-    limits::{MEMORY_LIMIT_BYTES, OUTPUT_LIMIT_BYTES},
+    host_objects::HostObjects,
+    limits::{ARGUMENT_LIMIT_BYTES, MEMORY_LIMIT_BYTES, OUTPUT_LIMIT_BYTES},
     run::ScriptEvent,
 };
 
-/// Notices the reasons outside a script that end it.
+/// What a script's thread and its supervisor share: the reasons to end the script, and what
+/// has to be let go of when it ends.
 #[derive(Clone)]
 pub(crate) struct Watch {
     pub cancel: CancellationToken,
@@ -26,9 +25,18 @@ pub(crate) struct Watch {
     pub time_limit: Duration,
     /// Weak, so that a thread stuck in a long built-in cannot keep the stream open.
     pub events: WeakSender<ScriptEvent>,
+    pub stopped: Arc<SetOnce<ScriptError>>,
+    pub objects: Arc<HostObjects>,
 }
 
 impl Watch {
+    /// The first reason wins, and every later check fails.
+    pub fn stop(&self, reason: ScriptError) -> Stopped {
+        // An error only says that there already is a reason
+        drop(self.stopped.set(reason));
+        Stopped
+    }
+
     fn reason_to_stop(&self) -> Option<ScriptError> {
         let unread = || {
             self.events
@@ -42,7 +50,8 @@ impl Watch {
             .then_some(ScriptError::TimedOut(self.time_limit))
     }
 
-    pub async fn until_stopped(&self) -> ScriptError {
+    /// For a reason from outside the script.
+    async fn until_ended(&self) -> ScriptError {
         let Some(events) = self.events.upgrade() else {
             return ScriptError::Cancelled;
         };
@@ -54,9 +63,20 @@ impl Watch {
             }
         }
     }
+
+    pub async fn until_stopped(&self) -> ScriptError {
+        select! {
+            biased;
+            reason = self.stopped.wait() => reason.clone(),
+            reason = self.until_ended() => {
+                self.stop(reason);
+                self.stopped.wait().await.clone()
+            }
+        }
+    }
 }
 
-/// The script has to end. [`Session::outcome`] holds the reason.
+/// The script has to end. [`Watch::stopped`] holds the reason.
 #[derive(Debug)]
 pub(crate) struct Stopped;
 
@@ -75,8 +95,8 @@ impl From<Stopped> for CallError {
 pub(crate) struct Session {
     watch: Watch,
     runtime: Handle,
-    stopped: OnceCell<ScriptError>,
     output_left: Cell<usize>,
+    arguments_left: Cell<usize>,
     held: Cell<usize>,
 }
 
@@ -85,20 +105,22 @@ impl Session {
         Self {
             watch,
             runtime,
-            stopped: OnceCell::new(),
             output_left: Cell::new(OUTPUT_LIMIT_BYTES),
+            arguments_left: Cell::new(ARGUMENT_LIMIT_BYTES),
             held: Cell::new(0),
         }
     }
 
-    /// The first reason wins, and every later check fails.
     pub fn stop(&self, reason: ScriptError) -> Stopped {
-        self.stopped.get_or_init(|| reason);
-        Stopped
+        self.watch.stop(reason)
+    }
+
+    pub fn objects(&self) -> &Arc<HostObjects> {
+        &self.watch.objects
     }
 
     pub fn check(&self) -> Result<(), Stopped> {
-        if self.stopped.get().is_some() {
+        if self.watch.stopped.get().is_some() {
             return Err(Stopped);
         }
         self.watch
@@ -107,7 +129,7 @@ impl Session {
     }
 
     pub fn outcome(&self, result: Result<(), ScriptError>) -> Result<(), ScriptError> {
-        self.stopped.get().cloned().map_or(result, Err)
+        self.watch.stopped.get().cloned().map_or(result, Err)
     }
 
     /// Counts memory a script keeps in use outside QuickJS, which QuickJS's own limit misses.
@@ -126,6 +148,21 @@ impl Session {
 
     pub fn output_left(&self) -> usize {
         self.output_left.get()
+    }
+
+    /// Runs `call`, and gives back what it took of the argument limit once it is over.
+    pub fn with_arguments<T>(&self, call: impl FnOnce() -> T) -> T {
+        let before = self.arguments_left.get();
+        let result = call();
+        self.arguments_left.set(before);
+        result
+    }
+
+    /// `None` when there is not enough left.
+    pub fn take_arguments(&self, bytes: usize) -> Option<()> {
+        let left = self.arguments_left.get().checked_sub(bytes)?;
+        self.arguments_left.set(left);
+        Some(())
     }
 
     pub fn emit(&self, event: ScriptEvent) -> Result<(), Stopped> {
@@ -151,14 +188,12 @@ impl Session {
 
     fn wait_for<F: Future>(&self, future: F) -> Result<F::Output, Stopped> {
         self.check()?;
-        self.runtime
-            .block_on(async {
-                select! {
-                    biased;
-                    reason = self.watch.until_stopped() => Err(reason),
-                    output = future => Ok(output),
-                }
-            })
-            .map_err(|reason| self.stop(reason))
+        self.runtime.block_on(async {
+            select! {
+                biased;
+                _reason = self.watch.until_stopped() => Err(Stopped),
+                output = future => Ok(output),
+            }
+        })
     }
 }

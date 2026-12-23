@@ -30,8 +30,8 @@ pub(crate) enum Unfit {
     HostObject(&'static str),
     #[error("not a plain object")]
     NotPlain,
-    #[error("an object with a hidden field")]
-    HiddenField,
+    #[error("an object with a field that would be lost")]
+    LostField,
     #[error("circular")]
     Circular,
     #[error("nested more than {VALUE_DEPTH_LIMIT} levels deep")]

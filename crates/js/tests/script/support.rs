@@ -67,6 +67,7 @@ static SHOP: HostClass = HostClass {
         method("remove", &["filter"]),
         method("wait", &[]),
         method("integer", &["digits"]),
+        method("deep", &["levels"]),
     ],
     member: Some("table"),
     next_item: None,
@@ -120,6 +121,7 @@ impl HostObject for ShopObject {
             ("integer", [Value::Text(digits)]) => {
                 Ok(Reply::Value(Value::Int64(digits.parse().unwrap())))
             }
+            ("deep", [Value::Int32(levels)]) => Ok(Reply::Object(Arc::new(Deep(*levels)))),
             ("fail", _) => Err(HostError::Throw("the shop is shut".to_owned())),
             ("lose", _) => Err(HostError::Stop(EngineError::Lost)),
             ("remove", _) => Err(refused()),
@@ -158,6 +160,34 @@ impl HostObject for Table {
             _ => Ok(Reply::Value(Value::Text(self.name.clone()))),
         }
     }
+}
+
+static DEEP: HostClass = HostClass {
+    name: "Deep",
+    methods: &[],
+    member: None,
+    next_item: None,
+    result: Some("value"),
+};
+
+/// Gives arrays inside each other as its result.
+struct Deep(i32);
+
+#[async_trait]
+impl HostObject for Deep {
+    fn class(&self) -> &'static HostClass {
+        &DEEP
+    }
+
+    async fn call(&self, _call: HostCall) -> Result<Reply, HostError> {
+        Ok(Reply::Value(nested(self.0)))
+    }
+}
+
+pub fn nested(levels: i32) -> Value {
+    (1..levels).fold(Value::Array(Vec::new()), |inner, _| {
+        Value::Array(vec![inner])
+    })
 }
 
 /// Three rows, `{ _id: 1 }` to `{ _id: 3 }`.
@@ -205,14 +235,6 @@ impl Ended {
 
     pub fn values(&self) -> Vec<&Value> {
         self.results.iter().map(|(_, value)| value).collect()
-    }
-
-    /// The error of a script that threw, with its message.
-    pub fn thrown(&self) -> &str {
-        match &self.outcome {
-            Err(ScriptError::Thrown { message, .. }) => message,
-            other => panic!("expected the script to throw, got {other:?}"),
-        }
     }
 }
 

@@ -25,6 +25,7 @@ pub(crate) struct Intrinsics<'js> {
     pub pattern_source: Function<'js>,
     pub pattern_flags: Function<'js>,
     pub error_stack: Function<'js>,
+    pub is_built_in: Function<'js>,
     pub fits_64_bits: Function<'js>,
     pub iterator_prototype: Object<'js>,
     pub iterator_map: Function<'js>,
@@ -35,14 +36,55 @@ pub(crate) struct Intrinsics<'js> {
 
 /// `RegExp.prototype.flags` reads fields a script can replace, so each flag is asked for
 /// from the built-in that holds it.
+///
+/// The one safe way to tell a `Map` or a `Date` from a plain object, whatever its prototype,
+/// is to try a method that fails on anything else. Making the error would run the script's
+/// own `Error.prepareStackTrace`, so that is off meanwhile. Generators and the iterators of
+/// built-ins have no method that is harmless to try.
 const TAKE_BUILT_INS: &str = "(() => {
     const own = Object.getOwnPropertyDescriptor;
+    const getter = (built, name) => own(built.prototype, name).get;
     const asIntN = BigInt.asIntN;
     const apply = Reflect.apply;
+    const isView = ArrayBuffer.isView;
+    const error = Error;
+    const limit = own(Error, 'stackTraceLimit');
+    const prepare = own(Error, 'prepareStackTrace');
+    const withoutStacks = action => {
+        const limitBefore = apply(limit.get, error, []);
+        const prepareBefore = apply(prepare.get, error, []);
+        apply(limit.set, error, [0]);
+        apply(prepare.set, error, [undefined]);
+        try { return action(); } finally {
+            apply(limit.set, error, [limitBefore]);
+            apply(prepare.set, error, [prepareBefore]);
+        }
+    };
+    const orUndefined = method => object => withoutStacks(() => {
+        try { return apply(method, object, []); } catch {}
+    });
+    const key = {};
+    const tests = [
+        Number.prototype.valueOf, String.prototype.valueOf, Boolean.prototype.valueOf,
+        Symbol.prototype.valueOf, BigInt.prototype.valueOf,
+        Date.prototype.getTime, getter(RegExp, 'source'),
+        getter(Map, 'size'), getter(Set, 'size'),
+        WeakMap.prototype.has, WeakSet.prototype.has, WeakRef.prototype.deref,
+        FinalizationRegistry.prototype.unregister,
+        getter(ArrayBuffer, 'byteLength'), getter(SharedArrayBuffer, 'byteLength'),
+        getter(DisposableStack, 'disposed'), getter(AsyncDisposableStack, 'disposed'),
+    ];
+    const passes = (test, object) => {
+        try { apply(test, object, [key]); return true; } catch { return false; }
+    };
+    const isBuiltIn = object => isView(object) || withoutStacks(() => {
+        for (let i = 0; i < tests.length; i++) if (passes(tests[i], object)) return true;
+        return false;
+    });
     const flags = Object.entries({
         hasIndices: 'd', global: 'g', ignoreCase: 'i', multiline: 'm',
         dotAll: 's', unicode: 'u', unicodeSets: 'v', sticky: 'y',
-    }).map(([name, letter]) => ({ get: own(RegExp.prototype, name).get, letter }));
+    }).map(([name, letter]) => ({ get: getter(RegExp, name), letter }));
     const patternFlags = pattern => {
         let letters = '';
         for (let i = 0; i < flags.length; i++) {
@@ -55,11 +97,12 @@ const TAKE_BUILT_INS: &str = "(() => {
         ownProperty: own,
         date: Date,
         datePrototype: Date.prototype,
-        dateTime: Date.prototype.getTime,
+        dateTime: orUndefined(Date.prototype.getTime),
         patternPrototype: RegExp.prototype,
-        patternSource: own(RegExp.prototype, 'source').get,
+        patternSource: orUndefined(getter(RegExp, 'source')),
         patternFlags,
-        errorStack: own(Error.prototype, 'stack').get,
+        errorStack: getter(Error, 'stack'),
+        isBuiltIn,
         fits64Bits: integer => asIntN(64, integer) === integer,
         iteratorPrototype: Iterator.prototype,
         iteratorMap: Iterator.prototype.map,
@@ -80,6 +123,7 @@ impl<'js> Intrinsics<'js> {
             pattern_source: taken.get("patternSource")?,
             pattern_flags: taken.get("patternFlags")?,
             error_stack: taken.get("errorStack")?,
+            is_built_in: taken.get("isBuiltIn")?,
             fits_64_bits: taken.get("fits64Bits")?,
             iterator_prototype: taken.get("iteratorPrototype")?,
             iterator_map: taken.get("iteratorMap")?,

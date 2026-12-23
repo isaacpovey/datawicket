@@ -1,7 +1,8 @@
+use std::fmt::{self, Write};
+
 use datawicket_core::value::Value;
 use rquickjs::{
-    Array, Atom, Ctx, Error, Object, String as JsString, Value as JsValue, function::This,
-    object::Filter,
+    Array, Atom, Ctx, Error, Object, String as JsString, Value as JsValue, object::Filter,
 };
 use time::OffsetDateTime;
 
@@ -9,7 +10,7 @@ use crate::{
     error::ScriptError,
     host_class::HostHandle,
     intrinsics::{Intrinsics, throw_stopped},
-    limits::{ARGUMENT_LIMIT_BYTES, VALUE_DEPTH_LIMIT},
+    limits::VALUE_DEPTH_LIMIT,
     show::Shown,
     unfit::{ReadError, Step, Unfit},
     value_class::ValueObject,
@@ -34,7 +35,7 @@ pub(crate) fn value_size(value: &Value) -> usize {
         Value::Array(items) => items.iter().map(value_size).sum(),
         Value::Document(fields) => fields
             .iter()
-            .map(|(key, field)| key.len() + value_size(field))
+            .map(|(key, field)| size_of::<String>() + key.len() + value_size(field))
             .sum(),
         Value::Tagged { type_name, text } => type_name.len() + text.len(),
     };
@@ -51,12 +52,13 @@ enum Purpose {
 }
 
 /// Copies values out of QuickJS. Each property is read once, and what was read is what is
-/// checked, so a value cannot change in between. Never calls a method of the script's.
+/// checked, so a value cannot change in between. The only code of the script's that runs is
+/// the getters of an argument.
 struct Reader<'a, 'js> {
     ctx: &'a Ctx<'js>,
     intrinsics: &'a Intrinsics<'js>,
     purpose: Purpose,
-    bytes_left: usize,
+    output_left: usize,
     ancestors: Vec<Object<'js>>,
 }
 
@@ -65,50 +67,35 @@ pub(crate) struct Argument<'a, 'js> {
     pub value: &'a JsValue<'js>,
 }
 
-pub(crate) fn read_arguments<'a, 'js: 'a>(
+/// Calls `call` with what the arguments hold.
+pub(crate) fn with_arguments<'a, 'js: 'a, T>(
     ctx: &Ctx<'js>,
     arguments: impl Iterator<Item = Argument<'a, 'js>>,
-) -> rquickjs::Result<Vec<Value>> {
+    call: impl FnOnce(Vec<Value>) -> rquickjs::Result<T>,
+) -> rquickjs::Result<T> {
     let intrinsics = Intrinsics::of(ctx)?;
-    let mut reader = Reader {
-        ctx,
-        intrinsics: &intrinsics,
-        purpose: Purpose::Argument,
-        bytes_left: ARGUMENT_LIMIT_BYTES,
-        ancestors: Vec::new(),
-    };
-    arguments
-        .map(|argument| {
-            reader
-                .read(argument.value)
-                .map_err(|error| error.throw(ctx, argument.name))
-        })
-        .collect()
+    let mut reader = Reader::new(ctx, &intrinsics, Purpose::Argument);
+    intrinsics.session.with_arguments(|| {
+        let values: rquickjs::Result<_> = arguments
+            .map(|argument| {
+                reader
+                    .read(argument.value)
+                    .map_err(|error| error.throw(ctx, argument.name))
+            })
+            .collect();
+        call(values?)
+    })
 }
 
 /// Fails only when the script has to end.
 pub(crate) fn read_for_display<'js>(
     ctx: &Ctx<'js>,
-    values: &[JsValue<'js>],
-) -> rquickjs::Result<Vec<Value>> {
+    value: &JsValue<'js>,
+) -> rquickjs::Result<Value> {
     let intrinsics = Intrinsics::of(ctx)?;
-    let mut reader = Reader {
-        ctx,
-        intrinsics: &intrinsics,
-        purpose: Purpose::Display,
-        bytes_left: intrinsics.session.output_left(),
-        ancestors: Vec::new(),
-    };
-    let read: Result<_, _> = values.iter().map(|value| reader.read(value)).collect();
-    read.map_err(|error| match error {
-        ReadError::TooLarge => {
-            let stopped = intrinsics.session.stop(ScriptError::TooMuchOutput);
-            throw_stopped(ctx, stopped)
-        }
-        other @ (ReadError::Unfit { .. } | ReadError::Stopped(_) | ReadError::Script(_)) => {
-            other.throw(ctx, "value")
-        }
-    })
+    Reader::new(ctx, &intrinsics, Purpose::Display)
+        .read(value)
+        .map_err(|error| throw_undisplayed(ctx, error))
 }
 
 /// One line for the user. Text is only quoted when it is inside another value.
@@ -116,19 +103,96 @@ pub(crate) fn display_text<'js>(
     ctx: &Ctx<'js>,
     values: &[JsValue<'js>],
 ) -> rquickjs::Result<String> {
-    let texts: Vec<String> = read_for_display(ctx, values)?
-        .into_iter()
-        .map(|value| {
-            if let Value::Text(text) = value {
-                return text;
-            }
-            Shown(&value).to_string()
-        })
-        .collect();
-    Ok(texts.join(" "))
+    let intrinsics = Intrinsics::of(ctx)?;
+    let mut line = BoundedText {
+        text: String::new(),
+        limit: intrinsics.session.output_left(),
+    };
+    for (index, value) in values.iter().enumerate() {
+        let separator = if index == 0 { "" } else { " " };
+        let value = read_for_display(ctx, value)?;
+        let written = if let Value::Text(text) = &value {
+            write!(line, "{separator}{text}")
+        } else {
+            write!(line, "{separator}{}", Shown(&value))
+        };
+        written.map_err(|fmt::Error| throw_undisplayed(ctx, ReadError::TooLarge))?;
+    }
+    Ok(line.text)
 }
 
-impl<'js> Reader<'_, 'js> {
+fn throw_undisplayed(ctx: &Ctx<'_>, error: ReadError) -> Error {
+    if !matches!(error, ReadError::TooLarge) {
+        return error.throw(ctx, "value");
+    }
+    match Intrinsics::of(ctx) {
+        Ok(intrinsics) => throw_stopped(ctx, intrinsics.session.stop(ScriptError::TooMuchOutput)),
+        Err(error) => error,
+    }
+}
+
+/// Refuses to grow past its limit, since escapes can make text many times longer.
+struct BoundedText {
+    text: String,
+    limit: usize,
+}
+
+impl Write for BoundedText {
+    fn write_str(&mut self, part: &str) -> fmt::Result {
+        if self.text.len() + part.len() > self.limit {
+            return Err(fmt::Error);
+        }
+        self.text.push_str(part);
+        Ok(())
+    }
+}
+
+/// Shows a host's value with the depth limit of the script's own values.
+pub(crate) fn cut_below(value: Value, levels: usize) -> Value {
+    match value {
+        Value::Array(_) | Value::Document(_) if levels == 0 => Unfit::TooDeep.into_shown(),
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .map(|item| cut_below(item, levels - 1))
+                .collect(),
+        ),
+        Value::Document(fields) => Value::Document(
+            fields
+                .into_iter()
+                .map(|(key, field)| (key, cut_below(field, levels - 1)))
+                .collect(),
+        ),
+        value @ (Value::Null
+        | Value::Bool(_)
+        | Value::Int32(_)
+        | Value::Int64(_)
+        | Value::Double(_)
+        | Value::Decimal(_)
+        | Value::Text(_)
+        | Value::Bytes(_)
+        | Value::Uuid(_)
+        | Value::Date(_)
+        | Value::Time(_)
+        | Value::Timestamp(_)
+        | Value::TimestampTz(_)
+        | Value::Json(_)
+        | Value::ObjectId(_)
+        | Value::Tagged { .. }) => value,
+    }
+}
+
+impl<'a, 'js> Reader<'a, 'js> {
+    fn new(ctx: &'a Ctx<'js>, intrinsics: &'a Intrinsics<'js>, purpose: Purpose) -> Self {
+        Self {
+            ctx,
+            intrinsics,
+            purpose,
+            output_left: intrinsics.session.output_left(),
+            ancestors: Vec::new(),
+        }
+    }
+
     fn read(&mut self, value: &JsValue<'js>) -> Result<Value, ReadError> {
         self.intrinsics
             .session
@@ -136,17 +200,26 @@ impl<'js> Reader<'_, 'js> {
             .map_err(ReadError::Stopped)?;
         self.spend(size_of::<Value>())?;
         match (self.purpose, self.read_exact(value)) {
-            (Purpose::Display, Err(ReadError::Unfit { reason, .. })) => Ok(reason.into_shown()),
+            (Purpose::Display, Err(ReadError::Unfit { reason, .. })) => self.shown(reason),
             (Purpose::Display | Purpose::Argument, result) => result,
         }
     }
 
+    fn shown(&mut self, reason: Unfit) -> Result<Value, ReadError> {
+        let shown = reason.into_shown();
+        self.spend(value_size(&shown))?;
+        Ok(shown)
+    }
+
     fn spend(&mut self, bytes: usize) -> Result<(), ReadError> {
-        self.bytes_left = self
-            .bytes_left
-            .checked_sub(bytes)
-            .ok_or(ReadError::TooLarge)?;
-        Ok(())
+        match self.purpose {
+            Purpose::Argument => self.intrinsics.session.take_arguments(bytes),
+            Purpose::Display => self
+                .output_left
+                .checked_sub(bytes)
+                .map(|left| self.output_left = left),
+        }
+        .ok_or(ReadError::TooLarge)
     }
 
     fn read_exact(&mut self, value: &JsValue<'js>) -> Result<Value, ReadError> {
@@ -193,25 +266,8 @@ impl<'js> Reader<'_, 'js> {
         if object.is_proxy() {
             return Err(Unfit::Proxy.into());
         }
-        if let Some(array) = object.as_array() {
-            return self.nested(object, |reader| reader.array(array));
-        }
-        let prototype = object.get_prototype();
-        let has_prototype = |known: &Object<'js>| prototype.as_ref() == Some(known);
-        if prototype.is_none() || has_prototype(&self.intrinsics.plain_prototype) {
-            return self.nested(object, |reader| reader.document(object));
-        }
-        if has_prototype(&self.intrinsics.date_prototype) {
-            return self.date(object);
-        }
-        if has_prototype(&self.intrinsics.pattern_prototype) {
-            return self.pattern(object);
-        }
-        self.special(object)
-    }
-
-    fn special(&mut self, object: &Object<'js>) -> Result<Value, ReadError> {
         if let Some(value) = object.as_class::<ValueObject>() {
+            self.refuse_fields_past(object, 0)?;
             let value = value.borrow().value().clone();
             self.spend(value_size(&value))?;
             return Ok(value);
@@ -225,12 +281,47 @@ impl<'js> Reader<'_, 'js> {
         if object.is_promise() {
             return Err(Unfit::Promise.into());
         }
+        if let Some(array) = object.as_array() {
+            return self.nested(object, |reader| reader.array(array));
+        }
+        self.by_prototype(object)
+    }
+
+    fn by_prototype(&mut self, object: &Object<'js>) -> Result<Value, ReadError> {
+        let prototype = object.get_prototype();
+        let has_prototype = |known: &Object<'js>| prototype.as_ref() == Some(known);
+        if prototype.is_none() || has_prototype(&self.intrinsics.plain_prototype) {
+            // A script can give any object the prototype of a plain one
+            if self.purpose == Purpose::Argument && self.is_built_in(object)? {
+                return Err(Unfit::NotPlain.into());
+            }
+            return self.nested(object, |reader| reader.document(object));
+        }
+        if has_prototype(&self.intrinsics.date_prototype) {
+            return self.date(object);
+        }
+        if has_prototype(&self.intrinsics.pattern_prototype) {
+            return self.pattern(object);
+        }
         match self.purpose {
             Purpose::Argument => Err(Unfit::NotPlain.into()),
             Purpose::Display if object.is_error() => self.error_text(object).map(Value::Text),
             Purpose::Display if object.is_empty() => Err(Unfit::NotPlain.into()),
             Purpose::Display => self.nested(object, |reader| reader.document(object)),
         }
+    }
+
+    fn is_built_in(&self, object: &Object<'js>) -> Result<bool, ReadError> {
+        Ok(object.is_error() || self.intrinsics.is_built_in.call((object.clone(),))?)
+    }
+
+    /// Dropping a field quietly could turn a narrow filter into one that matches everything.
+    fn refuse_fields_past(&self, object: &Object<'js>, expected: usize) -> Result<(), ReadError> {
+        let all = Filter::new().string().symbol().private();
+        if self.purpose == Purpose::Argument && object.own_keys::<Atom>(all).count() != expected {
+            return Err(Unfit::LostField.into());
+        }
+        Ok(())
     }
 
     fn nested(
@@ -251,25 +342,23 @@ impl<'js> Reader<'_, 'js> {
     }
 
     fn array(&mut self, array: &Array<'js>) -> Result<Value, ReadError> {
-        (0..array.len())
+        let items = (0..array.len())
             .map(|index| {
                 let key = u32::try_from(index).map_err(|_huge| ReadError::TooLarge)?;
                 self.property(array, Atom::from_u32(self.ctx.clone(), key)?)
                     .map_err(|error| error.inside(|| Step::Index(index)))
             })
-            .collect::<Result<_, _>>()
-            .map(Value::Array)
+            .collect::<Result<_, _>>()?;
+        // Only now, so that a hole is reported as one. The one other field is `length`
+        self.refuse_fields_past(array, array.len() + 1)?;
+        Ok(Value::Array(items))
     }
 
     fn document(&mut self, object: &Object<'js>) -> Result<Value, ReadError> {
         let keys = object
             .own_keys(Filter::new().string().enum_only())
             .collect::<rquickjs::Result<Vec<Atom>>>()?;
-        let all_keys = object.own_keys::<Atom>(Filter::new().string().symbol());
-        // Dropping such a field quietly could turn a narrow filter into one that matches everything
-        if self.purpose == Purpose::Argument && all_keys.count() != keys.len() {
-            return Err(Unfit::HiddenField.into());
-        }
+        self.refuse_fields_past(object, keys.len())?;
         keys.into_iter()
             .map(|key| self.field(object, key))
             .collect::<Result<_, _>>()
@@ -281,6 +370,7 @@ impl<'js> Reader<'_, 'js> {
         object: &Object<'js>,
         key: Atom<'js>,
     ) -> Result<(String, Value), ReadError> {
+        self.spend(size_of::<String>())?;
         let name = self.text(&key.to_js_string()?)?;
         match self.property(object, key) {
             Ok(value) => Ok((name, value)),
@@ -292,7 +382,7 @@ impl<'js> Reader<'_, 'js> {
         let value = match self.purpose {
             Purpose::Argument => owner.get(key)?,
             Purpose::Display => match self.own_value(owner, &key) {
-                Err(ReadError::Unfit { reason, .. }) => return Ok(reason.into_shown()),
+                Err(ReadError::Unfit { reason, .. }) => return self.shown(reason),
                 value => value?,
             },
         };
@@ -349,11 +439,11 @@ impl<'js> Reader<'_, 'js> {
     }
 
     fn date(&self, date: &Object<'js>) -> Result<Value, ReadError> {
-        let milliseconds: JsValue = self
-            .intrinsics
-            .date_time
-            .call((This(date.clone()),))
-            .map_err(|_not_a_date| self.rejected(Unfit::NotPlain))?;
+        let time: Option<JsValue> = self.intrinsics.date_time.call((date.clone(),))?;
+        let Some(milliseconds) = time else {
+            return Err(Unfit::NotPlain.into());
+        };
+        self.refuse_fields_past(date, 0)?;
         if !milliseconds.as_number().is_some_and(f64::is_finite) {
             return Err(Unfit::InvalidDate.into());
         }
@@ -364,23 +454,18 @@ impl<'js> Reader<'_, 'js> {
     }
 
     fn pattern(&mut self, pattern: &Object<'js>) -> Result<Value, ReadError> {
-        let source: String = self
-            .intrinsics
-            .pattern_source
-            .call((This(pattern.clone()),))
-            .map_err(|_not_a_pattern| self.rejected(Unfit::NotPlain))?;
+        let source: Option<String> = self.intrinsics.pattern_source.call((pattern.clone(),))?;
+        let Some(source) = source else {
+            return Err(Unfit::NotPlain.into());
+        };
+        // `lastIndex`
+        self.refuse_fields_past(pattern, 1)?;
         let flags: String = self.intrinsics.pattern_flags.call((pattern.clone(),))?;
         self.spend(source.len())?;
         Ok(Value::Tagged {
             type_name: "RegExp".to_owned(),
             text: format!("/{source}/{flags}"),
         })
-    }
-
-    /// Clears the exception a built-in raised about an object that only looked right.
-    fn rejected(&self, reason: Unfit) -> ReadError {
-        self.ctx.catch();
-        reason.into()
     }
 }
 

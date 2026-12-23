@@ -28,7 +28,7 @@ pub struct HostClass {
     pub name: &'static str,
     pub methods: &'static [Method],
     /// Called with the name of any property that is not a method, so `shop.orders`
-    /// can mean `shop.table("orders")`.
+    /// can mean `shop.table("orders")`. Never called with `then`, which `await` asks for.
     pub member: Option<&'static str>,
     /// Called with no arguments for the next item, until it replies [`Reply::Undefined`].
     /// Gives the class `for … of`, `forEach` and `map`.

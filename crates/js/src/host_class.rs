@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{rc::Rc, sync::Arc};
 
 use datawicket_core::value::Value;
 use rquickjs::{
@@ -11,28 +11,45 @@ use rquickjs::{
 
 use crate::{
     host::{Global, HostCall, HostClass, HostObject, Method, Reply},
+    host_objects::Held,
     intrinsics::{Intrinsics, throw_stopped},
-    read::{Argument, read_arguments},
+    read::{Argument, with_arguments},
     session::{CallError, Stopped},
     write::write_reply,
 };
 
 /// A script's reference to a host object.
-#[derive(JsLifetime)]
-pub(crate) struct HostHandle(Arc<dyn HostObject>);
+#[derive(Clone, JsLifetime)]
+pub(crate) struct HostHandle(Rc<Held>);
 
 impl HostHandle {
+    fn new(ctx: &Ctx<'_>, object: Arc<dyn HostObject>) -> Result<Self> {
+        let session = &Intrinsics::of(ctx)?.session;
+        Held::new(session.objects(), object)
+            .map(|held| Self(Rc::new(held)))
+            .map_err(|stopped| throw_stopped(ctx, stopped))
+    }
+
     pub fn wrap<'js>(ctx: &Ctx<'js>, object: Arc<dyn HostObject>) -> Result<JsValue<'js>> {
-        let prototype = host_prototype(ctx, object.class())?;
-        Class::instance_proto(Self(object), prototype).map(Class::into_value)
+        let handle = Self::new(ctx, object)?;
+        let prototype = host_prototype(ctx, handle.class())?;
+        Class::instance_proto(handle, prototype).map(Class::into_value)
     }
 
     pub fn class(&self) -> &'static HostClass {
         self.0.class()
     }
 
-    pub fn object(&self) -> Arc<dyn HostObject> {
-        Arc::clone(&self.0)
+    pub fn call(&self, ctx: &Ctx<'_>, call: HostCall) -> Result<Reply> {
+        let session = &Intrinsics::of(ctx)?.session;
+        let reply = match self.0.object() {
+            Ok(object) => session.call(&*object, call),
+            Err(stopped) => Err(stopped.into()),
+        };
+        reply.map_err(|error| match error {
+            CallError::Stopped => throw_stopped(ctx, Stopped),
+            CallError::Thrown(message) => Exception::throw_message(ctx, &message),
+        })
     }
 }
 
@@ -55,20 +72,26 @@ impl<'js> JsClass<'js> for HostHandle {
         key: Atom<'js>,
         _receiver: JsValue<'js>,
     ) -> Result<JsValue<'js>> {
-        let object = this.borrow().object();
-        let class = object.class();
-        let prototype = host_prototype(ctx, class)?;
+        let handle = this.borrow().clone();
+        let prototype = host_prototype(ctx, handle.class())?;
         if prototype.contains_key(key.clone())? {
             return prototype.get(key);
         }
-        match class.member {
-            Some(method) if !key.to_value()?.is_symbol() => {
-                let arguments = vec![Value::Text(key.to_string()?)];
-                let reply = call_host(ctx, &*object, HostCall { method, arguments })?;
-                write_reply(ctx, reply)
-            }
-            _ => Ok(JsValue::new_undefined(ctx.clone())),
+        let nothing = Ok(JsValue::new_undefined(ctx.clone()));
+        let Some(method) = handle.class().member else {
+            return nothing;
+        };
+        if key.to_value()?.is_symbol() {
+            return nothing;
         }
+        let name = key.to_string()?;
+        // `await` asks any object for this
+        if name == "then" {
+            return nothing;
+        }
+        let arguments = vec![Value::Text(name)];
+        let reply = handle.call(ctx, HostCall { method, arguments })?;
+        write_reply(ctx, reply)
     }
 }
 
@@ -84,10 +107,10 @@ pub(crate) fn define_global<'js>(ctx: &Ctx<'js>, global: Global) -> Result<()> {
             define_hidden(&ctx.globals(), name, HostHandle::wrap(ctx, object)?)
         }
         Global::Functions(object) => object.class().methods.iter().try_for_each(|method| {
-            let object = Arc::clone(&object);
+            let handle = HostHandle::new(ctx, Arc::clone(&object))?;
             let function = move |ctx: Ctx<'js>, arguments: Rest<JsValue<'js>>| {
                 let call = MethodCall {
-                    object: &*object,
+                    handle: &handle,
                     method,
                     arguments: &arguments.0,
                 };
@@ -128,9 +151,9 @@ fn host_prototype<'js>(ctx: &Ctx<'js>, class: &'static HostClass) -> Result<Obje
     for method in class.methods {
         let function =
             move |ctx: Ctx<'js>, this: This<JsValue<'js>>, arguments: Rest<JsValue<'js>>| {
-                let object = host_object(&ctx, &this.0, class)?;
+                let handle = handle_of(&ctx, &this.0, class)?;
                 let call = MethodCall {
-                    object: &*object,
+                    handle: &handle,
                     method,
                     arguments: &arguments.0,
                 };
@@ -146,20 +169,20 @@ fn host_prototype<'js>(ctx: &Ctx<'js>, class: &'static HostClass) -> Result<Obje
     Ok(prototype)
 }
 
-fn host_object<'js>(
+fn handle_of<'js>(
     ctx: &Ctx<'js>,
     this: &JsValue<'js>,
     class: &'static HostClass,
-) -> Result<Arc<dyn HostObject>> {
+) -> Result<HostHandle> {
     Class::<HostHandle>::from_value(this)
         .ok()
-        .map(|handle| handle.borrow().object())
-        .filter(|object| std::ptr::eq(object.class(), class))
+        .map(|handle| handle.borrow().clone())
+        .filter(|handle| std::ptr::eq(handle.class(), class))
         .ok_or_else(|| Exception::throw_type(ctx, &format!("this is not a {}", class.name)))
 }
 
 struct MethodCall<'a, 'js> {
-    object: &'a dyn HostObject,
+    handle: &'a HostHandle,
     method: &'static Method,
     arguments: &'a [JsValue<'js>],
 }
@@ -172,28 +195,20 @@ fn call_method<'js>(ctx: &Ctx<'js>, call: &MethodCall<'_, 'js>) -> Result<JsValu
         .iter()
         .zip(names)
         .map(|(value, name)| Argument { name, value });
-    let host_call = HostCall {
-        method: call.method.name,
-        arguments: read_arguments(ctx, arguments)?,
-    };
-    write_reply(ctx, call_host(ctx, call.object, host_call)?)
-}
-
-pub(crate) fn call_host(ctx: &Ctx<'_>, object: &dyn HostObject, call: HostCall) -> Result<Reply> {
-    let session = &Intrinsics::of(ctx)?.session;
-    session.call(object, call).map_err(|error| match error {
-        CallError::Stopped => throw_stopped(ctx, Stopped),
-        CallError::Thrown(message) => Exception::throw_message(ctx, &message),
-    })
+    let method = call.method.name;
+    let reply = with_arguments(ctx, arguments, |arguments| {
+        call.handle.call(ctx, HostCall { method, arguments })
+    })?;
+    write_reply(ctx, reply)
 }
 
 /// Asks the host for one more item. `None` once there are no more.
-fn next_item<'js>(ctx: &Ctx<'js>, object: &dyn HostObject) -> Result<Option<JsValue<'js>>> {
-    let Some(method) = object.class().next_item else {
+fn next_item<'js>(ctx: &Ctx<'js>, handle: &HostHandle) -> Result<Option<JsValue<'js>>> {
+    let Some(method) = handle.class().next_item else {
         return Ok(None);
     };
     let arguments = Vec::new();
-    match call_host(ctx, object, HostCall { method, arguments })? {
+    match handle.call(ctx, HostCall { method, arguments })? {
         Reply::Undefined => Ok(None),
         item @ (Reply::Value(_) | Reply::Object(_)) => write_reply(ctx, item).map(Some),
     }
@@ -207,8 +222,8 @@ fn define_iteration<'js>(ctx: &Ctx<'js>, prototype: &Object<'js>) -> Result<()> 
     let for_each = Function::new(
         ctx.clone(),
         |ctx: Ctx<'js>, this: This<Class<'js, HostHandle>>, visit: Function<'js>| {
-            let object = this.0.borrow().object();
-            while let Some(item) = next_item(&ctx, &*object)? {
+            let handle = this.0.borrow().clone();
+            while let Some(item) = next_item(&ctx, &handle)? {
                 visit.call::<_, JsValue>((item,))?;
             }
             Ok::<_, rquickjs::Error>(())
@@ -231,9 +246,9 @@ fn define_iteration<'js>(ctx: &Ctx<'js>, prototype: &Object<'js>) -> Result<()> 
 }
 
 fn iterator<'js>(ctx: &Ctx<'js>, handle: &Class<'js, HostHandle>) -> Result<Object<'js>> {
-    let object = handle.borrow().object();
+    let handle = handle.borrow().clone();
     let next = Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
-        let item = next_item(&ctx, &*object)?;
+        let item = next_item(&ctx, &handle)?;
         let step = Object::new(ctx)?;
         step.prop("done", item.is_none())?;
         step.prop("value", item)?;

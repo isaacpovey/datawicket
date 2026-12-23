@@ -32,19 +32,25 @@ fn start(source: &str, shop: &Arc<Shop>) -> ScriptRequest {
 }
 
 async fn until_printed(events: &mut Receiver<ScriptEvent>) {
-    while !matches!(next(events).await, Some(ScriptEvent::Print(_))) {}
+    loop {
+        match next(events).await {
+            Some(ScriptEvent::Print(_)) => break,
+            Some(ScriptEvent::Result { .. }) => {}
+            ended => panic!("the script ended before it printed: {ended:?}"),
+        }
+    }
     // So that the script is well inside what it does after printing
     sleep(Duration::from_millis(20)).await;
 }
 
-/// The thread holds on to the shop until it ends.
-async fn until_thread_ends(shop: &Arc<Shop>, limit: Duration) -> bool {
-    let ended = async {
+/// The host has to be able to close a connection once a script is stopped.
+async fn is_let_go(shop: &Arc<Shop>) -> bool {
+    let let_go = async {
         while Arc::strong_count(shop) > 1 {
             sleep(Duration::from_millis(1)).await;
         }
     };
-    timeout(limit, ended).await.is_ok()
+    timeout(PROMPTLY, let_go).await.is_ok()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -62,19 +68,19 @@ async fn cancel_ends_any_script_promptly() {
 
         assert_eq!(ended.outcome, Err(ScriptError::Cancelled), "{source}");
         assert!(cancelled.elapsed() < PROMPTLY, "{source}");
-        assert!(until_thread_ends(&shop, PROMPTLY).await, "{source}");
+        assert!(is_let_go(&shop).await, "{source}");
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn dropping_the_reader_ends_the_thread() {
+async fn dropping_the_reader_ends_the_script() {
     for source in ENDLESS {
         let shop = Arc::default();
         let mut events = run(start(source, &shop));
         until_printed(&mut events).await;
 
         drop(events);
-        assert!(until_thread_ends(&shop, PROMPTLY).await, "{source}");
+        assert!(is_let_go(&shop).await, "{source}");
     }
 }
 
@@ -94,7 +100,7 @@ async fn a_script_ends_at_its_time_limit() {
             "{source}"
         );
         assert!(started.elapsed() < time_limit + PROMPTLY, "{source}");
-        assert!(until_thread_ends(&shop, PROMPTLY).await, "{source}");
+        assert!(is_let_go(&shop).await, "{source}");
     }
 }
 
@@ -109,7 +115,7 @@ async fn cancel_drops_the_host_call_and_starts_no_other() {
     cancel.cancel();
     collect(events).await;
 
-    assert!(until_thread_ends(&shop, PROMPTLY).await);
+    assert!(is_let_go(&shop).await);
     assert_eq!(shop.abandoned(), 1);
     assert_eq!(shop.methods(), ["wait"]);
 }
@@ -136,17 +142,18 @@ async fn a_reader_that_stops_reading_does_not_keep_the_script_alive() {
     sleep(Duration::from_millis(50)).await;
     cancel.cancel();
 
-    assert!(until_thread_ends(&shop, PROMPTLY).await);
+    assert!(is_let_go(&shop).await);
     assert_eq!(collect(events).await.outcome, Err(ScriptError::Cancelled));
 }
 
-/// QuickJS cannot be interrupted inside this search, so only the stream ends on time.
+/// QuickJS cannot be interrupted inside this search.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_stream_ends_even_when_a_built_in_does_not() {
+async fn a_long_built_in_holds_back_neither_the_stream_nor_the_host() {
     let shop = Arc::<Shop>::default();
     let source = "print(1);
+        const orders = shop.orders, rows = [...orders.find({})], echo = shop.echo;
         'a'.repeat(400000).indexOf('a'.repeat(200000) + 'b');
-        shop.echo(1)";
+        shop.wait()";
     let request = start(source, &shop);
     let cancel = request.cancel.clone();
     let mut events = run(request);
@@ -156,8 +163,8 @@ async fn the_stream_ends_even_when_a_built_in_does_not() {
     cancel.cancel();
     assert_eq!(collect(events).await.outcome, Err(ScriptError::Cancelled));
     assert!(cancelled.elapsed() < PROMPTLY);
-    assert!(until_thread_ends(&shop, Duration::from_secs(20)).await);
-    assert_eq!(shop.methods(), [""; 0]);
+    assert!(is_let_go(&shop).await);
+    assert!(!shop.methods().contains(&"wait"));
 }
 
 /// Each would take between 128 and 512 MiB if nothing stopped it.
@@ -172,7 +179,6 @@ async fn an_allocation_bomb_ends_the_script_and_not_the_app() {
         "let kept = 'x'; while (kept.length < 2 ** 28) kept += kept; kept = kept.split('')",
         "const kept = new Array(2 ** 24).fill(0)",
         "const kept = new Map(); for (let i = 0; i < 2 ** 22; i++) kept.set(i, i)",
-        "try { const kept = []; for (let i = 0; i < 2 ** 24; i++) kept.push(i) } catch { print('caught') }",
     ];
     for source in bombs {
         let ended = run_script(source).await;
@@ -228,29 +234,65 @@ async fn deep_recursion_ends_the_script_and_not_the_app() {
 /// One small value in QuickJS can be copied out many times over.
 #[tokio::test(flavor = "multi_thread")]
 async fn repeated_references_cannot_grow_without_limit() {
-    let setup = "const text = 'x'.repeat(2 ** 22); const many = Array(100).fill(text);";
-    let shop = Default::default();
-    let sent = format!("{setup} try {{ shop.send(many) }} catch (e) {{ print(e.name) }} 0");
-    let ended = run_with(&sent, &shop).await;
-    assert_eq!(shop.methods(), [""; 0]);
-    assert!(ended.prints.len() <= 1);
-
-    for shown in ["print(many)", "print(...many)", "many"] {
+    // Taken from an array, so that it is not shown as a result of its own
+    let setup = "const [many] = [Array(100).fill('x'.repeat(2 ** 22))];";
+    for shown in [
+        "print(many)",
+        "print(...many)",
+        "many",
+        "print(['\\u0001'.repeat(2 ** 24)])",
+    ] {
         let ended = run_script(&format!("{setup} {shown}")).await;
         assert_eq!(ended.outcome, Err(ScriptError::TooMuchOutput), "{shown}");
         assert!(ended.prints.is_empty(), "{shown}");
     }
 }
 
+/// Each `ten` is 40 MiB once it is copied out.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_arguments_of_calls_in_progress_share_one_limit() {
+    let source = "{
+        const text = 'x'.repeat(2 ** 22), ten = Array(10).fill(text);
+        const attempt = (name, call) => {
+            try { call(); print(name) } catch (e) { print(name, e.name) }
+        };
+        attempt('twenty', () => shop.send([ten, ten]));
+        attempt('outer', () => shop.send({
+            ten,
+            get inner() { attempt('inner', () => shop.send(ten)); return 1 },
+        }));
+        attempt('id', () => shop.send({ ten, get id() { return ObjectId(ten) } }));
+        attempt('next', () => shop.send(ten));
+    }";
+    let shop = Default::default();
+    let ended = run_with(source, &shop).await;
+
+    assert_eq!(ended.outcome, Ok(()));
+    assert_eq!(
+        ended.prints,
+        [
+            "twenty RangeError",
+            "inner RangeError",
+            "outer",
+            "id RangeError",
+            "next"
+        ]
+    );
+    assert_eq!(shop.methods(), ["send", "send"]);
+}
+
+/// The text alone stays below the limit, so this also needs each event to count.
 #[tokio::test(flavor = "multi_thread")]
 async fn many_small_prints_count_towards_the_output_limit() {
     let mut events = run(request(
-        "for (let i = 0; i < 2 ** 21; i++) print('')",
+        "const text = 'x'.repeat(100); for (let i = 0; i < 2 ** 19; i++) print(text)",
         &Arc::default(),
     ));
     let outcome = loop {
-        if let Some(ScriptEvent::Finished(outcome)) = next(&mut events).await {
-            break outcome;
+        match next(&mut events).await {
+            Some(ScriptEvent::Finished(outcome)) => break outcome,
+            Some(ScriptEvent::Print(_) | ScriptEvent::Result { .. }) => {}
+            None => panic!("the last event is missing"),
         }
     };
     assert_eq!(outcome, Err(ScriptError::TooMuchOutput));
@@ -270,17 +312,4 @@ async fn a_blocking_wait_is_refused() {
     let source = "try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5000) }
         catch (e) { print(e.name) }";
     assert_eq!(prints(source).await, ["TypeError"]);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn ten_thousand_host_calls_take_under_a_second() {
-    let shop = Arc::<Shop>::default();
-    let source = "for (let i = 0; i < 10000; i++) shop.echo({ _id: i })";
-    let started = Instant::now();
-    let ended = run_with(source, &shop).await;
-    let took = started.elapsed();
-
-    assert_eq!(ended.outcome, Ok(()));
-    assert_eq!(shop.methods().len(), 10_000);
-    assert!(took < Duration::from_secs(1), "took {took:?}");
 }

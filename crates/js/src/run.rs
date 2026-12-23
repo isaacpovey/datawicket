@@ -1,10 +1,11 @@
-use std::{rc::Rc, thread, time::Duration};
+use std::{rc::Rc, sync::Arc, thread, time::Duration};
 
 use datawicket_core::value::Value;
 use tokio::{
     runtime::Handle,
     select,
     sync::{
+        Semaphore, SetOnce,
         mpsc::{self, Sender},
         oneshot,
     },
@@ -15,11 +16,14 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     error::ScriptError,
     host::Global,
-    limits::{EVENT_BUFFER, STOP_GRACE, THREAD_STACK_BYTES},
+    host_objects::HostObjects,
+    limits::{EVENT_BUFFER, LIVE_THREAD_LIMIT, STOP_GRACE, THREAD_STACK_BYTES},
     read::value_size,
     script::Script,
     session::{Session, Watch},
 };
+
+static FREE_THREADS: Semaphore = Semaphore::const_new(LIVE_THREAD_LIMIT);
 
 pub struct ScriptRequest {
     pub source: String,
@@ -57,7 +61,8 @@ impl ScriptEvent {
 ///
 /// The stream always ends within moments of a cancel or timeout. The thread normally does
 /// too, but a few built-ins, such as a search through very long text, cannot be interrupted.
-/// Such a thread can no longer reach the host, and ends when the built-in returns.
+/// Such a thread can no longer reach the host and holds none of its objects, but it uses a
+/// processor and counts as a live script until the built-in returns.
 ///
 /// # Panics
 ///
@@ -78,6 +83,8 @@ async fn supervise(request: ScriptRequest, events: Sender<ScriptEvent>) {
         started: Instant::now(),
         time_limit: request.time_limit,
         events: events.downgrade(),
+        stopped: Arc::new(SetOnce::new()),
+        objects: Arc::new(HostObjects::new()),
     };
     let script = Script {
         source: request.source,
@@ -91,6 +98,9 @@ async fn supervise(request: ScriptRequest, events: Sender<ScriptEvent>) {
 }
 
 async fn run_on_thread(script: Script, watch: Watch) -> Result<(), ScriptError> {
+    let Ok(thread) = FREE_THREADS.try_acquire() else {
+        return Err(ScriptError::TooManyScripts);
+    };
     let runtime = Handle::current();
     let (ended, result) = oneshot::channel();
     thread::Builder::new()
@@ -99,6 +109,7 @@ async fn run_on_thread(script: Script, watch: Watch) -> Result<(), ScriptError> 
         .spawn(move || {
             let session = Rc::new(Session::new(watch, runtime));
             let result = script.run(&session);
+            drop(thread);
             // Nobody waits for the result once the grace period is over
             drop(ended.send(session.outcome(result)));
         })
@@ -112,5 +123,6 @@ async fn run_on_thread(script: Script, watch: Watch) -> Result<(), ScriptError> 
 async fn overdue(watch: &Watch) -> ScriptError {
     let reason = watch.until_stopped().await;
     sleep(STOP_GRACE).await;
+    watch.objects.close();
     reason
 }

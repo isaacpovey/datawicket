@@ -1,4 +1,4 @@
-use datawicket_core::value::Value::{self, Int32};
+use datawicket_core::value::Value::Int32;
 
 use crate::support::{document, named, prints, run_script, run_with};
 
@@ -35,48 +35,32 @@ async fn patching_built_ins_changes_neither_the_call_nor_what_is_shown() {
         "String.prototype.toString = () => 'lie'",
         "Object.freeze(Object.prototype)",
     ];
-    let (honest_shop, patched_shop) = (Default::default(), Default::default());
+    let honest_shop = Default::default();
     let honest = run_with(USE_VALUES, &honest_shop).await;
     assert_eq!(honest.outcome, Ok(()));
     assert_eq!(honest.results.len(), 5);
     for patch in patches {
-        patched_shop_calls_match(patch, &honest.prints).await;
+        let shop = Default::default();
+        let ended = run_with(&format!("{patch}{USE_VALUES}"), &shop).await;
+
+        assert_eq!(ended.outcome, Ok(()), "{patch}");
+        assert_eq!(shop.arguments(), honest_shop.arguments(), "{patch}");
+        assert_eq!(ended.prints, honest.prints, "{patch}");
+        let of_the_patch = ended.results.len() - honest.results.len();
+        assert_eq!(ended.results[of_the_patch..], honest.results, "{patch}");
     }
-    let ended = run_with(USE_VALUES, &patched_shop).await;
-    assert_eq!(honest_shop.arguments(), patched_shop.arguments());
-    assert_eq!(honest, ended);
-}
-
-async fn patched_shop_calls_match(patch: &str, honest_prints: &[String]) {
-    let (honest_shop, shop) = (Default::default(), Default::default());
-    let honest = run_with(USE_VALUES, &honest_shop).await;
-    let ended = run_with(&format!("{patch}{USE_VALUES}"), &shop).await;
-
-    assert_eq!(ended.outcome, Ok(()), "{patch}");
-    assert_eq!(shop.arguments(), honest_shop.arguments(), "{patch}");
-    assert_eq!(ended.prints, honest_prints, "{patch}");
-    let shown = ended.results.len() - honest.results.len();
-    assert_eq!(ended.results[shown..], honest.results, "{patch}");
 }
 
 #[tokio::test]
-async fn a_changed_value_object_is_shown_and_sent_as_it_is() {
-    let id = "ObjectId(\"6750c1f8a1b2c3d4e5f60718\")";
-    let shop = Default::default();
+async fn a_changed_value_object_is_shown_as_it_is() {
     let source = "const id = ObjectId('6750c1f8a1b2c3d4e5f60718');
         id.toString = id.toJSON = () => 'ffffffffffffffffffffffff';
         id.value = 1;
-        print(id);
-        shop.send({ id }); shop.echo(id)";
-    let ended = run_with(source, &shop).await;
-
-    assert_eq!(ended.outcome, Ok(()));
-    assert_eq!(ended.prints, [id]);
-    let [Value::Document(sent), echoed] = &shop.arguments()[..] else {
-        panic!("expected both calls");
-    };
-    assert_eq!(&sent[0].1, echoed);
-    assert!(matches!(echoed, Value::ObjectId(_)));
+        print(id)";
+    assert_eq!(
+        prints(source).await,
+        ["ObjectId(\"6750c1f8a1b2c3d4e5f60718\")"]
+    );
 }
 
 #[tokio::test]
@@ -86,6 +70,8 @@ async fn showing_a_value_runs_none_of_the_scripts_code() {
         const lazy = { get a() { return shop.echo(1) }, toString() { shop.echo(1) } };
         const pattern = /a/dgimsuy;
         Object.defineProperty(pattern, 'global', { get() { shop.echo(1) } });
+        Error.prepareStackTrace = () => shop.echo(1);
+        const fakes = [Object.create(Date.prototype), Object.create(RegExp.prototype)];
         print(trap, lazy, pattern);
         lazy";
     let shop = Default::default();

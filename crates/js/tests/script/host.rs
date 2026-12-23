@@ -1,4 +1,7 @@
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use datawicket_core::{
     engine::{EngineError, Refusal},
@@ -45,6 +48,28 @@ async fn nothing_runs_after_a_refusal() {
         assert_eq!(ended.outcome, Err(DENIED), "{source}");
         assert_eq!(shop.methods(), ["echo", "remove"], "{source}");
         assert_eq!(ended.values(), [&Int32(1)], "{source}");
+    }
+}
+
+/// Each would like to run on after the refusal, inside a search that cannot be interrupted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_cannot_be_put_off_until_the_time_limit() {
+    let long_search = "'a'.repeat(400000).indexOf('a'.repeat(200000) + 'b')";
+    let sources = [
+        format!("Error.prepareStackTrace = () => {long_search}; shop.remove({{}})"),
+        format!(
+            "const items = {{ [Symbol.iterator]: () => ({{
+                next: () => ({{ value: 1 }}),
+                return: () => {long_search},
+            }}) }};
+            Array.from(items, () => shop.remove({{}}))"
+        ),
+    ];
+    for source in sources {
+        let started = Instant::now();
+        let ended = run_script(&source).await;
+        assert_eq!(ended.outcome, Err(DENIED), "{source}");
+        assert!(started.elapsed() < Duration::from_secs(1), "{source}");
     }
 }
 
@@ -122,6 +147,17 @@ async fn await_on_a_host_result_gives_the_result() {
         const main = async () => { for (const row of rows) print((await shop.echo(row))._id) };
         await main();";
     assert_eq!(prints(source).await, ["1", "2", "3"]);
+}
+
+#[tokio::test]
+async fn await_on_a_host_object_calls_nothing() {
+    let shop = Default::default();
+    let source = "const awaited = await shop; const same = await (async () => shop)();
+        print(awaited === shop, same === shop)";
+    let ended = run_with(source, &shop).await;
+    assert_eq!(ended.outcome, Ok(()));
+    assert_eq!(ended.prints, ["true true"]);
+    assert_eq!(shop.methods(), [""; 0]);
 }
 
 #[tokio::test]

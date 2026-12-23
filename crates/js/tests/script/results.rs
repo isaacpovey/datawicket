@@ -1,6 +1,6 @@
 use datawicket_core::value::Value::{self, Int32};
 
-use crate::support::{Shop, named, row, run_script, run_with, text};
+use crate::support::{Shop, named, nested, row, run_script, run_with, text};
 
 #[tokio::test]
 async fn statements_give_results_in_order() {
@@ -44,6 +44,8 @@ async fn each_kind_of_statement() {
         ),
         ("var a = [1]\n[0]", &[("a", Int32(1))]),
         ("'use strict'", &[("'use strict'", text("use strict"))]),
+        // Repeating this one to report it would move every later line
+        ("'one \\\n line'", &[]),
         ("undefined", &[("undefined", named("undefined"))]),
         ("print", &[("print", named("a function"))]),
         ("shop", &[("shop", named("a Shop"))]),
@@ -134,6 +136,21 @@ async fn a_host_object_at_the_end_gives_its_rows() {
     assert_eq!(ended.values(), [&named("a Rows"), &rows]);
     let to_array = |shop: &Shop| shop.methods().iter().filter(|m| **m == "toArray").count();
     assert_eq!(to_array(&shop), 1);
+}
+
+#[tokio::test]
+async fn a_result_from_the_host_has_the_same_depth_limit() {
+    for (levels, is_whole) in [(100, true), (101, false), (5_000, false)] {
+        let ended = run_script(&format!("shop.deep({levels})")).await;
+        let made = format!(
+            "let deep = []; for (let i = 1; i < {levels}; i++) deep = [deep]; print(); deep"
+        );
+        let shown = run_script(&made).await;
+
+        assert_eq!(ended.outcome, Ok(()), "{levels}");
+        assert_eq!(ended.values().last(), shown.values().last(), "{levels}");
+        assert_eq!(*ended.values()[0] == nested(levels), is_whole, "{levels}");
+    }
 }
 
 #[tokio::test]
