@@ -158,15 +158,10 @@ impl Program {
             .into_owned()
     }
 
-    /// Apple names every Developer ID certificate `Developer ID Application: <who> (<team>)`.
+    /// Anyone can put a name in a certificate, so it counts only once macOS confirmed the team.
     fn organisation(&self) -> Option<String> {
-        let team = &self.developer.as_ref()?.team;
-        self.signature
-            .certificate_name
-            .as_deref()?
-            .strip_prefix("Developer ID Application: ")?
-            .strip_suffix(&format!(" ({team})"))
-            .map(str::to_owned)
+        self.developer.as_ref()?;
+        self.signature.organisation.clone()
     }
 }
 
@@ -211,7 +206,9 @@ pub fn own_team() -> io::Result<Option<String>> {
 mod tests {
     use std::{
         io::Write,
-        process::{self, Command, Stdio},
+        process::{self, Child, Command, Stdio},
+        thread,
+        time::Duration,
     };
 
     use super::*;
@@ -254,9 +251,7 @@ mod tests {
                 identifier: identifier.to_owned(),
                 team: Some("2DC432GLL2".to_owned()),
                 code_hash: vec![],
-                certificate_name: Some(
-                    "Developer ID Application: OpenAI OpCo, LLC (2DC432GLL2)".to_owned(),
-                ),
+                organisation: Some("OpenAI OpCo, LLC".to_owned()),
             },
             developer: None,
         }
@@ -291,22 +286,35 @@ mod tests {
         );
     }
 
+    struct Running(Child);
+
+    impl Drop for Running {
+        fn drop(&mut self) {
+            self.0.kill().unwrap();
+            self.0.wait().unwrap();
+        }
+    }
+
     #[test]
     fn a_process_that_runs_another_program_is_not_the_same_one() {
-        let mut shell = Command::new("/bin/bash")
-            .args(["-c", "read; exec /bin/sleep 60"])
-            .stdin(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let mut shell = Running(
+            Command::new("/bin/bash")
+                .args(["-c", "read && exec /bin/sleep 60"])
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
         let current = |id: u32| AuditToken::of_process(id.try_into().unwrap());
-        let before = current(shell.id()).unwrap();
+        let before = current(shell.0.id()).unwrap();
         assert!(parent(before).unwrap() == current(process::id()).unwrap());
 
-        shell.stdin.take().unwrap().write_all(b"\n").unwrap();
-        while !current(shell.id()).is_ok_and(|now| now != before) {}
+        shell.0.stdin.take().unwrap().write_all(b"\n").unwrap();
+        let has_changed = (0..1000).any(|_| {
+            thread::sleep(Duration::from_millis(10));
+            current(shell.0.id()).is_ok_and(|now| now != before)
+        });
+        assert!(has_changed);
         assert!(matches!(parent(before), Err(IdentityError::ProcessChanged)));
-        shell.kill().unwrap();
-        shell.wait().unwrap();
     }
 
     #[test]

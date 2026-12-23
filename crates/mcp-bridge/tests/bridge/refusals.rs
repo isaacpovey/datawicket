@@ -88,13 +88,17 @@ async fn a_macos_tool_is_not_an_agent() {
 }
 
 #[tokio::test]
-async fn a_long_chain_of_shells_is_refused() {
+async fn at_most_eight_shells_are_skipped() {
     let app = App::start();
     let script = app.write(
         "nested.sh",
-        r#"[ "$1" -eq 0 ] && { "$BRIDGE"; exit; }; /bin/bash "$0" $(($1 - 1)); true"#,
+        r#"[ "$1" -eq 1 ] && { "$BRIDGE"; exit; }; /bin/bash "$0" $(($1 - 1)); true"#,
     );
-    let _running = app.run("/bin/bash", [script.as_os_str(), OsStr::new("20")]);
+    let start = |shells| app.run("/bin/bash", [script.as_os_str(), OsStr::new(shells)]);
+
+    let _eight = start("8");
+    assert!(app.identify_next().await.is_ok());
+    let _nine = start("9");
     assert!(matches!(
         app.identify_next().await,
         Err(IdentityError::TooManyShells)

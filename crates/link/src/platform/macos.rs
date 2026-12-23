@@ -18,7 +18,7 @@ use core_foundation::{
     base::{CFType, OSStatus, TCFType},
     data::CFData,
     dictionary::{CFDictionary, CFDictionaryRef},
-    string::{CFString, CFStringRef},
+    string::{CFString, CFStringCreateExternalRepresentation, CFStringRef, kCFStringEncodingUTF8},
 };
 use libc::{pid_t, uid_t};
 use mach2::{
@@ -35,7 +35,10 @@ use security_framework::{
     certificate::SecCertificate,
     os::macos::code_signing::{Flags, GuestAttributes, SecCode, SecRequirement},
 };
-use security_framework_sys::code_signing::{SecCSFlags, SecStaticCodeRef};
+use security_framework_sys::{
+    certificate::{SecCertificateCopyValues, kSecPropertyKeyLabel, kSecPropertyKeyValue},
+    code_signing::{SecCSFlags, SecStaticCodeRef},
+};
 use tokio::io::{Interest, unix::AsyncFd};
 
 const PATH_BYTES: usize = 4096;
@@ -44,6 +47,8 @@ const ARGUMENT_BYTES: usize = 1024 * 1024;
 
 const SIGNING_INFORMATION: SecCSFlags = 1 << 1;
 const ANY_CODE: &str = "always";
+/// The number that X.500 gives to an organisation's name.
+const ORGANISATION: &str = "2.5.4.10";
 
 unsafe extern "C" {
     fn task_name_for_pid(target: mach_port_t, pid: c_int, name: *mut task_name_t) -> kern_return_t;
@@ -56,6 +61,7 @@ unsafe extern "C" {
     static kSecCodeInfoIdentifier: CFStringRef;
     static kSecCodeInfoTeamIdentifier: CFStringRef;
     static kSecCodeInfoUnique: CFStringRef;
+    static kSecOIDX509V1SubjectName: CFStringRef;
 
     fn SecCodeCopySigningInformation(
         code: SecStaticCodeRef,
@@ -119,7 +125,7 @@ impl AuditToken {
         // SAFETY: `path` has room for `size` bytes, and `token` is only read.
         let length =
             unsafe { proc_pidpath_audittoken(&raw mut token, path.as_mut_ptr().cast(), size) };
-        path_from(&path[..positive(length)?])
+        path_from(&path[..path_length(length)?])
     }
 }
 
@@ -139,6 +145,7 @@ impl TaskName {
 impl Drop for TaskName {
     fn drop(&mut self) {
         let this_task = own_task();
+        // This fails only for a name we do not own, and nothing can be done about that here.
         // SAFETY: this owns the port name, which is not used again.
         unsafe { mach_port_deallocate(this_task, self.0) };
     }
@@ -249,7 +256,7 @@ pub fn path_of_process(pid: pid_t) -> io::Result<PathBuf> {
     let size = u32::try_from(path.len()).map_err(io::Error::other)?;
     // SAFETY: `path` has room for `size` bytes.
     let length = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), size) };
-    path_from(&path[..positive(length)?])
+    path_from(&path[..path_length(length)?])
 }
 
 /// The number of arguments, the program's path, its arguments and then its environment, as
@@ -339,7 +346,7 @@ pub struct Signature {
     pub identifier: String,
     pub team: Option<String>,
     pub code_hash: Vec<u8>,
-    pub certificate_name: Option<String>,
+    pub organisation: Option<String>,
 }
 
 /// These look at the code that is running now and compare it with the file it came from.
@@ -373,14 +380,12 @@ impl AuditToken {
         })?;
         let details = signing_details(&code)?;
         Some(Signature {
-            identifier: details.find::<CFString>(Detail::Identifier)?.to_string(),
-            team: details
-                .find::<CFString>(Detail::Team)
-                .map(|team| team.to_string()),
+            identifier: details.find_text(Detail::Identifier)?,
+            team: details.find_text(Detail::Team),
             code_hash: details.find::<CFData>(Detail::CodeHash)?.to_vec(),
-            certificate_name: details
+            organisation: details
                 .leaf_certificate()
-                .map(|certificate| certificate.subject_summary()),
+                .and_then(|certificate| organisation(&certificate)),
         })
     }
 
@@ -402,7 +407,7 @@ struct Check<'a> {
     flags: Flags,
 }
 
-fn signing_details(code: &SecCode) -> Option<SigningDetails> {
+fn signing_details(code: &SecCode) -> Option<Details> {
     let mut details = ptr::null();
     // SAFETY: macOS documents that running code is accepted here too, and `details` has room
     // for the one reference that is written.
@@ -418,24 +423,87 @@ fn signing_details(code: &SecCode) -> Option<SigningDetails> {
     }
     // SAFETY: a "copy" function leaves us one reference to release, and the keys of this
     // dictionary are strings.
-    Some(SigningDetails(unsafe {
+    Some(Details(unsafe {
         CFDictionary::wrap_under_create_rule(details)
     }))
 }
 
-struct SigningDetails(CFDictionary<CFString, CFType>);
+/// The organisation in the certificate's subject. macOS lists the subject as one entry for each
+/// of its parts, labelled with the part's number.
+fn organisation(certificate: &SecCertificate) -> Option<String> {
+    let only_the_subject = CFArray::from_CFTypes(&[Detail::Subject.key()]);
+    // SAFETY: the certificate and the keys live until this returns, and no error is asked for.
+    let values = unsafe {
+        SecCertificateCopyValues(
+            certificate.as_concrete_TypeRef(),
+            only_the_subject.as_concrete_TypeRef(),
+            ptr::null_mut(),
+        )
+    };
+    if values.is_null() {
+        return None;
+    }
+    // SAFETY: a "copy" function leaves us one reference to release, and the keys of this
+    // dictionary are strings.
+    let values = Details(unsafe { CFDictionary::wrap_under_create_rule(values) });
+    let subject = values.find_details(Detail::Subject)?;
+    objects(&subject.find(Detail::Value)?)
+        .filter_map(Details::from_object)
+        .find(|part| part.find_text(Detail::Label).as_deref() == Some(ORGANISATION))?
+        .find_text(Detail::Value)
+}
 
-impl SigningDetails {
+/// For arrays that macOS made, which hold only Core Foundation objects.
+fn objects(array: &CFArray) -> impl Iterator<Item = CFType> {
+    array.iter().map(|object| {
+        // SAFETY: a live object, because `array` holds a reference to it until this adds one.
+        unsafe { CFType::wrap_under_get_rule(*object) }
+    })
+}
+
+/// What macOS says about code or a certificate.
+struct Details(CFDictionary<CFString, CFType>);
+
+impl Details {
+    fn from_object(object: CFType) -> Option<Self> {
+        let dictionary = object.downcast_into::<CFDictionary>()?;
+        // SAFETY: macOS describes certificates with dictionaries that have strings as keys.
+        Some(Self(unsafe {
+            CFDictionary::wrap_under_get_rule(dictionary.as_concrete_TypeRef())
+        }))
+    }
+
+    fn find_details(&self, detail: Detail) -> Option<Self> {
+        Self::from_object(self.0.find(detail.key())?.clone())
+    }
+
+    /// `None` also for text that is not valid Unicode, where `CFString::to_string` panics.
+    fn find_text(&self, detail: Detail) -> Option<String> {
+        let text = self.find::<CFString>(detail)?;
+        // SAFETY: `text` lives until this returns, and no allocator means the usual one.
+        let bytes = unsafe {
+            CFStringCreateExternalRepresentation(
+                ptr::null(),
+                text.as_concrete_TypeRef(),
+                kCFStringEncodingUTF8,
+                0,
+            )
+        };
+        if bytes.is_null() {
+            return None;
+        }
+        // SAFETY: a "create" function leaves us one reference to release.
+        let bytes = unsafe { CFData::wrap_under_create_rule(bytes) };
+        String::from_utf8(bytes.to_vec()).ok()
+    }
+
     fn find<T: ConcreteCFType>(&self, detail: Detail) -> Option<T> {
         self.0.find(detail.key())?.downcast()
     }
 
     fn leaf_certificate(&self) -> Option<SecCertificate> {
-        let chain = self.find::<CFArray>(Detail::Certificates)?;
-        let leaf = *chain.get(0)?;
-        // SAFETY: arrays from this dictionary hold Core Foundation objects, and `chain` keeps
-        // this one alive until it is retained here.
-        unsafe { CFType::wrap_under_get_rule(leaf) }.downcast()
+        let chain = self.find(Detail::Certificates)?;
+        objects(&chain).next()?.downcast_into()
     }
 }
 
@@ -444,7 +512,10 @@ enum Detail {
     Certificates,
     CodeHash,
     Identifier,
+    Label,
+    Subject,
     Team,
+    Value,
 }
 
 impl Detail {
@@ -456,6 +527,12 @@ impl Detail {
             Self::CodeHash => unsafe { kSecCodeInfoUnique },
             // SAFETY: a constant that macOS sets before `main`.
             Self::Identifier => unsafe { kSecCodeInfoIdentifier },
+            // SAFETY: a constant that macOS sets before `main`.
+            Self::Label => unsafe { kSecPropertyKeyLabel },
+            // SAFETY: a constant that macOS sets before `main`.
+            Self::Subject => unsafe { kSecOIDX509V1SubjectName },
+            // SAFETY: a constant that macOS sets before `main`.
+            Self::Value => unsafe { kSecPropertyKeyValue },
             // SAFETY: a constant that macOS sets before `main`.
             Self::Team => unsafe { kSecCodeInfoTeamIdentifier },
         };
@@ -494,7 +571,7 @@ fn path_from(bytes: &[u8]) -> io::Result<PathBuf> {
     }
 }
 
-fn positive(length: c_int) -> io::Result<usize> {
+fn path_length(length: c_int) -> io::Result<usize> {
     match usize::try_from(length) {
         Ok(length) if length > 0 => Ok(length),
         _ => Err(io::Error::last_os_error()),
@@ -513,5 +590,58 @@ fn mach_succeeded(status: kern_return_t) -> io::Result<()> {
     match status {
         KERN_SUCCESS => Ok(()),
         _ => Err(io::ErrorKind::NotFound.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    use super::*;
+
+    /// Signed by itself with a key that is thrown away.
+    fn certificate(subject: &str) -> SecCertificate {
+        let folder = tempfile::tempdir().unwrap();
+        let made = Command::new("/usr/bin/openssl")
+            .args([
+                "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-outform", "DER",
+            ])
+            .args(["-subj", subject, "-keyout", "/dev/null", "-out"])
+            .arg(folder.path().join("certificate"))
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        SecCertificate::from_der(&std::fs::read(folder.path().join("certificate")).unwrap())
+            .unwrap()
+    }
+
+    #[test]
+    fn the_organisation_comes_from_the_certificate_subject() {
+        for (subject, expected) in [
+            (
+                "/CN=Someone (ABCDE12345)/O=Example, Inc./OU=ABCDE12345",
+                Some("Example, Inc."),
+            ),
+            ("/CN=Developer ID Application: Example (ABCDE12345)", None),
+            ("/", None),
+        ] {
+            let found = organisation(&certificate(subject));
+            assert_eq!(found.as_deref(), expected, "{subject}");
+        }
+    }
+
+    #[test]
+    fn an_organisation_that_is_not_unicode_is_left_out() {
+        // The same eight bytes as UTF-16 text, which starts with half of a pair.
+        let (as_utf8, as_utf16) = (b"\x0c\x08Unpaired", b"\x1e\x08\xd8\x00paired");
+        let mut der = certificate("/O=Unpaired").to_der();
+        // The first one is the issuer.
+        let subject = der
+            .windows(as_utf8.len())
+            .rposition(|bytes| bytes == as_utf8)
+            .unwrap();
+        der[subject..][..as_utf16.len()].copy_from_slice(as_utf16);
+        let certificate = SecCertificate::from_der(&der).unwrap();
+        assert_eq!(organisation(&certificate), None);
     }
 }
