@@ -2291,6 +2291,24 @@ dependencies = [
 [[package]]
 name = "datawicket-runtime"
 version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "datawicket-aws",
+ "datawicket-core",
+ "datawicket-postgres",
+ "datawicket-secrets",
+ "datawicket-store",
+ "datawicket-tunnel",
+ "futures-util",
+ "rusqlite",
+ "secrecy",
+ "tempfile",
+ "testcontainers",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tokio-util",
+]
 
 [[package]]
 name = "datawicket-secrets"
