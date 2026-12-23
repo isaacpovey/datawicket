@@ -72,7 +72,7 @@ Each cell is a setting the user can change at any time, on any connection, inclu
 - **Allow changes for 1 hour**: one agent, one connection, never High risk, and never past a Deny. Ends when the app quits.
 - With several operations in one request, the strictest result applies to all of it.
 
-The code is `contracts/access`: a list of small rules, first answer wins, then the connection's level. The UI stays a table of three choices however many rules are added.
+The code is [`crates/access`](../../crates/access): a list of small rules, first answer wins, then the connection's level. The UI stays a table of three choices however many rules are added.
 
 ### Labelling operations
 

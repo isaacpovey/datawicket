@@ -1,0 +1,61 @@
+# Sample databases for development. Every port is only open on this machine, and the password is not a secret.
+#
+#   docker compose -f docker/compose.yaml up --wait
+#   docker compose -f docker/compose.yaml down --volumes
+#
+#   Postgres 14   postgres://shop:shop@localhost:54314/shop
+#   Postgres 18   postgres://shop:shop@localhost:54318/shop
+#   MongoDB 6     mongodb://localhost:27606/activity?directConnection=true
+#   MongoDB 8     mongodb://localhost:27608/activity?directConnection=true
+
+name: datawicket
+
+x-postgres: &postgres
+  environment:
+    POSTGRES_USER: shop
+    POSTGRES_PASSWORD: shop
+  volumes:
+    - ./seed/shop.sql:/docker-entrypoint-initdb.d/shop.sql:ro
+  mem_limit: 256m
+  healthcheck:
+    # The server that runs the seed does not listen on TCP
+    test: [CMD, pg_isready, --host=127.0.0.1, --username=shop]
+    interval: 10s
+    start_period: 120s
+    start_interval: 1s
+
+x-mongo: &mongo
+  command: [--replSet, rs0, --bind_ip_all, --wiredTigerCacheSizeGB, "0.25"]
+  environment:
+    MONGO_INITDB_DATABASE: activity
+  volumes:
+    - ./replica-set.js:/docker-entrypoint-initdb.d/1-replica-set.js:ro
+    - ./seed/activity.js:/docker-entrypoint-initdb.d/2-activity.js:ro
+  mem_limit: 768m
+  healthcheck:
+    # While the seed runs, process 1 is the entrypoint script, not mongod
+    test: [CMD-SHELL, 'grep -qx mongod /proc/1/comm && mongosh --quiet --eval "if (!db.hello().isWritablePrimary) quit(1)"']
+    interval: 30s
+    start_period: 180s
+    start_interval: 3s
+
+services:
+  postgres-14:
+    <<: *postgres
+    image: postgres:14
+    ports: ["127.0.0.1:54314:5432"]
+
+  postgres-18:
+    <<: *postgres
+    image: postgres:18
+    ports: ["127.0.0.1:54318:5432"]
+
+  mongo-6:
+    <<: *mongo
+    image: mongo:6
+    ports: ["127.0.0.1:27606:27017"]
+
+  mongo-8:
+    <<: *mongo
+    image: mongo:8
+    ports: ["127.0.0.1:27608:27017"]
