@@ -2260,6 +2260,13 @@ dependencies = [
 [[package]]
 name = "datawicket-mcp"
 version = "0.1.0"
+dependencies = [
+ "datawicket-core",
+ "datawicket-link",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+]
 
 [[package]]
 name = "datawicket-mongo"
