@@ -141,10 +141,11 @@ cargo test -p <crates you changed>
 ```
 
 1. Fix lint failures. `#[expect(…, reason = "…")]` is a last resort and will be questioned in review. Never use `#[allow]`.
-2. Run the `datawicket-review` skill on your branch and fix what it finds.
-3. One issue, one PR. Branch `t05-postgres-run`, and `Closes #5` in the description.
-4. Say what changed, how you checked it, and what you corrected in the plan. Add dark and light screenshots for anything visible.
-5. Never commit real host names, credentials or customer data. Use the `shop` and `activity` examples.
+2. Commit, then run the `datawicket-review` skill and fix what it finds. A model from a different vendor reviews the work: Astra 6.3 for Claude's, Opus 5.6 for Astra's.
+3. End commits with `Co-Authored-By` naming the model that wrote them, so the reviewer can be chosen.
+4. One issue, one PR. Branch `t05-postgres-run`, and `Closes #5` in the description.
+5. Say what changed, how you checked it, and what you corrected in the plan. Add dark and light screenshots for anything visible.
+6. Never commit real host names, credentials or customer data. Use the `shop` and `activity` examples.
 
 ## Licence
 
