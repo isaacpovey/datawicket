@@ -31,7 +31,7 @@ pub const SIGNED_IN_AS: &str = "arn:aws:sts::123456789012:assumed-role/activity/
 pub struct AwsServer {
     pub address: HostPort,
     authority: NamedTempFile,
-    sign_ins: Arc<Mutex<Vec<Document>>>,
+    commands: Arc<Mutex<Vec<Document>>>,
 }
 
 impl AwsServer {
@@ -41,12 +41,12 @@ impl AwsServer {
         std::fs::write(authority.path(), &certificates.authority).unwrap();
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let sign_ins = Arc::default();
-        tokio::spawn(accept(listener, tls(&certificates), Arc::clone(&sign_ins)));
+        let commands = Arc::default();
+        tokio::spawn(accept(listener, tls(&certificates), Arc::clone(&commands)));
         Self {
             address: host(LOCAL_NAME, port),
             authority,
-            sign_ins,
+            commands,
         }
     }
 
@@ -58,7 +58,25 @@ impl AwsServer {
 
     /// The signed requests that clients sent.
     pub fn sign_ins(&self) -> Vec<Document> {
-        self.sign_ins.lock().unwrap().clone()
+        let commands = self.commands.lock().unwrap();
+        let signed = commands
+            .iter()
+            .filter(|command| command.contains_key("saslContinue"));
+        signed.map(payload).collect()
+    }
+
+    /// The names that clients gave themselves.
+    pub fn applications(&self) -> Vec<String> {
+        let commands = self.commands.lock().unwrap();
+        let clients = commands
+            .iter()
+            .filter_map(|command| command.get_document("client").ok());
+        clients
+            .map(|client| {
+                let application = client.get_document("application").unwrap();
+                application.get_str("name").unwrap().to_owned()
+            })
+            .collect()
     }
 }
 
@@ -74,35 +92,39 @@ fn tls(certificates: &Certificates) -> TlsAcceptor {
     TlsAcceptor::from(Arc::new(config))
 }
 
-async fn accept(listener: TcpListener, tls: TlsAcceptor, sign_ins: Arc<Mutex<Vec<Document>>>) {
+async fn accept(listener: TcpListener, tls: TlsAcceptor, commands: Arc<Mutex<Vec<Document>>>) {
     while let Ok((socket, _)) = listener.accept().await {
-        tokio::spawn(serve(tls.accept(socket), Arc::clone(&sign_ins)));
+        tokio::spawn(serve(tls.accept(socket), Arc::clone(&commands)));
     }
 }
 
-async fn serve(handshake: Accept<TcpStream>, sign_ins: Arc<Mutex<Vec<Document>>>) {
+async fn serve(handshake: Accept<TcpStream>, commands: Arc<Mutex<Vec<Document>>>) {
     let mut stream = handshake.await.unwrap();
     while let Some(command) = read(&mut stream).await {
-        write(&mut stream, &answer(&command, &sign_ins)).await;
+        let answer = answer(&command);
+        commands.lock().unwrap().push(command);
+        write(&mut stream, &answer).await;
     }
 }
 
-fn answer(command: &Document, sign_ins: &Mutex<Vec<Document>>) -> Document {
+fn payload(command: &Document) -> Document {
+    deserialize_from_slice(command.get_binary_generic("payload").unwrap()).unwrap()
+}
+
+fn answer(command: &Document) -> Document {
     let binary = |bytes| Binary {
         subtype: BinarySubtype::Generic,
         bytes,
     };
-    let payload = || deserialize_from_slice(command.get_binary_generic("payload").unwrap());
     match command.keys().next().unwrap().as_str() {
         "saslStart" => {
-            let first: Document = payload().unwrap();
+            let first = payload(command);
             let nonce = [first.get_binary_generic("r").unwrap().as_slice(), &[7; 32]].concat();
             let challenge = doc! { "s": binary(nonce), "h": "sts.eu-west-1.amazonaws.com" };
             let challenge = Bson::Binary(binary(serialize_to_vec(&challenge).unwrap()));
             doc! { "conversationId": 1, "done": false, "payload": challenge, "ok": 1 }
         }
         "saslContinue" => {
-            sign_ins.lock().unwrap().push(payload().unwrap());
             doc! { "conversationId": 1, "done": true, "payload": binary(vec![]), "ok": 1 }
         }
         "buildInfo" => doc! { "version": "8.0.0", "ok": 1 },

@@ -8,7 +8,7 @@ use std::{
 
 use async_trait::async_trait;
 use datawicket_core::{
-    connection::Connection,
+    connection::{Connection, Target},
     engine::{AwsKeys, ConnectRequest, Credentials, Engine, EngineError, Session},
 };
 use datawicket_mongo::MongoEngine;
@@ -16,7 +16,7 @@ use secrecy::SecretString;
 
 use crate::{
     aws_server::{AwsServer, SIGNED_IN_AS},
-    support::{direct, iam, request, target},
+    support::{APPLICATION, direct, iam, request, target},
 };
 
 /// Gives out a new key every time.
@@ -66,7 +66,10 @@ async fn connect(
     let connection = Connection {
         sign_in: iam(),
         tls: server.trusted(),
-        ..direct(target(vec![server.address.clone()]))
+        ..direct(Target {
+            options: vec![("appName".to_owned(), "from the URL".to_owned())],
+            ..target(vec![server.address.clone()])
+        })
     };
     let request = ConnectRequest {
         credentials,
@@ -99,6 +102,17 @@ async fn every_sign_in_uses_keys_asked_for_just_then() {
         })
         .collect();
     assert_eq!(ids.len(), sign_ins.len());
+}
+
+#[tokio::test]
+async fn an_application_name_in_the_url_loses() {
+    let server = AwsServer::start().await;
+    connect(&server, Arc::new(NewKeys::default()))
+        .await
+        .unwrap();
+    let names = server.applications();
+    assert!(!names.is_empty());
+    assert!(names.iter().all(|name| name == APPLICATION), "{names:?}");
 }
 
 #[tokio::test]

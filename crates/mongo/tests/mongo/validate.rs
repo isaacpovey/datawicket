@@ -41,6 +41,7 @@ fn iam_goes_direct_over_verified_tls_with_nothing_else_to_sign_in_with() {
         })
     };
     let options = |name, value| with_options(&[(name, value)]);
+    let conflict = |name: &str| Err(SpecError::ConflictingOption(name.to_owned()));
     for (target, tls, expected) in [
         (one_host(), verified(), Ok(())),
         (options("authSource", "$external"), verified(), Ok(())),
@@ -63,17 +64,17 @@ fn iam_goes_direct_over_verified_tls_with_nothing_else_to_sign_in_with() {
         (
             options("authSource", "admin"),
             verified(),
-            Err(SpecError::UnknownUrl),
+            conflict("authSource"),
         ),
         (
             options("authMechanism", "PLAIN"),
             verified(),
-            Err(SpecError::UnknownUrl),
+            conflict("authMechanism"),
         ),
         (
             options("tlsInsecure", "true"),
             verified(),
-            Err(SpecError::UnknownUrl),
+            conflict("tlsInsecure"),
         ),
     ] {
         assert_eq!(check(target.clone(), tls), expected, "{target:?}");
@@ -143,7 +144,7 @@ fn a_password_belongs_to_a_user() {
             ..direct(target)
         })
     };
-    let refused = Err(SpecError::SignIn(SignInKind::Password));
+    let refused = Err(SpecError::MissingUser);
     assert_eq!(check(with_user("reader")), Ok(()));
     assert_eq!(check(with_user("")), refused);
     assert_eq!(check(one_host()), refused);

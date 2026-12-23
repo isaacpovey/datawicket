@@ -71,7 +71,7 @@ fn options(query: &str) -> Result<Vec<(String, String)>, SpecError> {
         .collect()
 }
 
-fn is_named((name, _): &(String, String), expected: &str) -> bool {
+pub(crate) fn is_named((name, _): &(String, String), expected: &str) -> bool {
     name.eq_ignore_ascii_case(expected)
 }
 

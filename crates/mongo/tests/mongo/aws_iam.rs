@@ -22,13 +22,17 @@ fn check(url: &str) -> Result<Connection, SpecError> {
 
 #[test]
 fn the_mechanism_becomes_the_sign_in() {
+    let sign_in = SignIn::AwsIam {
+        profile: "default".to_owned(),
+        region: None,
+    };
     for url in [
         SRV,
         HOSTS,
         "mongodb://a,b/?AUTHMECHANISM=MONGODB%2DAWS&tls=true",
     ] {
         let connection = check(url).unwrap();
-        assert!(matches!(connection.sign_in, SignIn::AwsIam { .. }), "{url}");
+        assert_eq!(connection.sign_in, sign_in, "{url}");
     }
     let named_like_it = check("mongodb://a/?appName=MONGODB-AWS").unwrap();
     assert_eq!(named_like_it.sign_in, SignIn::None);
@@ -50,7 +54,7 @@ fn hosts_and_other_options_are_kept() {
 
 #[test]
 fn unverified_tls_and_secrets_in_the_url_are_refused() {
-    use SpecError::{EmbeddedCredentials, NeedsVerifiedTls, UnknownUrl};
+    use SpecError::{ConflictingOption, EmbeddedCredentials, NeedsVerifiedTls, UnknownUrl};
 
     let secret = "AWS_SESSION_TOKEN:test-secret";
     for (hosts, options, expected) in [
@@ -72,7 +76,11 @@ fn unverified_tls_and_secrets_in_the_url_are_refused() {
             "&tls=true&tlsAllowInvalidHostnames=true",
             UnknownUrl,
         ),
-        ("mongodb://a", "&tls=true&authSource=admin", UnknownUrl),
+        (
+            "mongodb://a",
+            "&tls=true&authSource=admin",
+            ConflictingOption("authSource".to_owned()),
+        ),
         (
             "mongodb://a",
             &format!("&tls=true&authMechanismProperties={secret}"),

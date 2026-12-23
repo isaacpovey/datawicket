@@ -7,10 +7,11 @@ use mongodb::options::{
 };
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 
-use crate::url::{AUTH_MECHANISM, is_secret, is_tls};
+use crate::url::{AUTH_MECHANISM, is_named, is_secret, is_tls};
 
 const POOL_SIZE: u32 = 5;
 const AWS_MECHANISM: &str = "MONGODB-AWS";
+const AUTH_SOURCE: &str = "authSource";
 const AWS_SOURCE: &str = "$external";
 
 /// Everything the driver needs except the secrets and the address to dial. The saved options go
@@ -52,8 +53,9 @@ fn parse_options(connection: &Connection) -> Result<ConnectionString, SpecError>
     if options.iter().any(is_secret) {
         return Err(SpecError::EmbeddedCredentials);
     }
-    if options.iter().any(is_tls) {
-        return Err(SpecError::UnknownUrl);
+    let conflicts = |option: &&_| conflicts(option, &connection.sign_in);
+    if let Some((name, _)) = options.iter().find(conflicts) {
+        return Err(SpecError::ConflictingOption(name.clone()));
     }
     let scheme = match connection.target.discover_hosts {
         true => "mongodb+srv",
@@ -69,14 +71,23 @@ fn parse_options(connection: &Connection) -> Result<ConnectionString, SpecError>
         .iter()
         .map(|(name, value)| (name.as_str(), value.as_str()))
         .chain(mechanism)
-        .map(|(name, value)| format!("{}={}", encoded(name), encoded(value)))
+        .map(|(name, value)| {
+            let name = utf8_percent_encode(name, NON_ALPHANUMERIC);
+            format!("{name}={}", utf8_percent_encode(value, NON_ALPHANUMERIC))
+        })
         .collect();
     ConnectionString::parse(format!("{scheme}://{user}localhost/?{}", query.join("&")))
         .or(Err(SpecError::UnknownUrl))
 }
 
-fn encoded(text: &str) -> impl std::fmt::Display {
-    utf8_percent_encode(text, NON_ALPHANUMERIC)
+/// Whether the connection itself already says what this option is about.
+fn conflicts(option: &(String, String), sign_in: &SignIn) -> bool {
+    let conflicts_with_aws = is_named(option, AUTH_MECHANISM)
+        || (is_named(option, AUTH_SOURCE) && option.1 != AWS_SOURCE);
+    match sign_in {
+        SignIn::AwsIam { .. } => is_tls(option) || conflicts_with_aws,
+        SignIn::None | SignIn::Password => is_tls(option),
+    }
 }
 
 fn host_info(target: &Target) -> Result<HostInfo, SpecError> {
@@ -108,42 +119,43 @@ fn credential(
     connection: &Connection,
     parsed: Option<Credential>,
 ) -> Result<Option<Credential>, SpecError> {
-    let is_aws = parsed
-        .as_ref()
-        .is_some_and(|found| found.mechanism == Some(AuthMechanism::MongoDbAws));
+    let mechanism = parsed.as_ref().and_then(|found| found.mechanism.clone());
     let user = connection.target.user.clone();
     let user = user.filter(|user| !user.is_empty());
     match (&connection.sign_in, parsed) {
-        (SignIn::AwsIam { .. }, Some(_)) if user.is_some() => Err(SpecError::EmbeddedCredentials),
+        (SignIn::AwsIam { .. }, _) if user.is_some() => Err(SpecError::EmbeddedCredentials),
         (SignIn::AwsIam { .. }, Some(parsed)) => aws_credential(&connection.tls, parsed).map(Some),
         // Left alone, the driver would sign in with whatever AWS keys it finds on this machine
-        _ if is_aws => Err(SpecError::SignIn(SignInKind::AwsIam)),
-        (SignIn::Password, Some(_)) if user.is_none() => {
-            Err(SpecError::SignIn(SignInKind::Password))
+        (SignIn::None | SignIn::Password, _) if mechanism == Some(AuthMechanism::MongoDbAws) => {
+            Err(SpecError::SignIn(SignInKind::AwsIam))
         }
-        (SignIn::Password, Some(parsed)) => {
-            let mut credential = parsed;
-            credential.username = user;
-            credential.password = None;
-            Ok(Some(credential))
+        (SignIn::Password, _) if user.is_none() => Err(SpecError::MissingUser),
+        (SignIn::Password, Some(parsed)) => Ok(Some(of_user(user, parsed))),
+        (SignIn::AwsIam { .. }, None) => Err(SpecError::SignIn(SignInKind::AwsIam)),
+        (SignIn::Password, None) => Err(SpecError::SignIn(SignInKind::Password)),
+        // The server compares this name with the certificate's
+        (SignIn::None, Some(parsed)) if mechanism == Some(AuthMechanism::MongoDbX509) => {
+            Ok(Some(of_user(user, parsed)))
         }
-        (_, parsed) => Ok(parsed),
+        (SignIn::None, parsed) => Ok(parsed),
     }
+}
+
+fn of_user(user: Option<String>, parsed: Credential) -> Credential {
+    let mut credential = parsed;
+    credential.username = user;
+    credential.password = None;
+    credential
 }
 
 fn aws_credential(tls: &Tls, parsed: Credential) -> Result<Credential, SpecError> {
     if !matches!(tls, Tls::Verified { .. }) {
         return Err(SpecError::NeedsVerifiedTls);
     }
-    match parsed.source.as_deref() {
-        None | Some(AWS_SOURCE) => {
-            let mut credential = parsed;
-            // An SRV lookup may name a source, and it counts wherever none is set
-            credential.source = Some(AWS_SOURCE.to_owned());
-            Ok(credential)
-        }
-        Some(_) => Err(SpecError::UnknownUrl),
-    }
+    let mut credential = parsed;
+    // An SRV lookup may name a source, and it counts wherever none is set
+    credential.source = Some(AWS_SOURCE.to_owned());
+    Ok(credential)
 }
 
 fn tls(wanted: &Tls, parsed: Option<mongodb::options::Tls>) -> mongodb::options::Tls {
@@ -165,6 +177,7 @@ mod tests {
     use mongodb::options::ReadPreference;
 
     use super::*;
+    use crate::url;
 
     fn connection(options: &[(&str, &str)]) -> Connection {
         Connection {
@@ -241,6 +254,47 @@ mod tests {
         };
         let settings = settings(&connection).unwrap();
         assert_eq!(settings.direct_connection, Some(true));
+    }
+
+    #[test]
+    fn a_certificate_signs_in_as_the_user_in_the_url() {
+        for (address, user) in [
+            ("CN%3Dreader@db.example", Some("CN=reader")),
+            ("db.example", None),
+        ] {
+            let url = format!("mongodb://{address}/?authMechanism=MONGODB-X509&tls=true");
+            let parsed = url::parse(&url).unwrap();
+            let credential = settings(&Connection {
+                target: parsed.target,
+                sign_in: parsed.sign_in,
+                tls: parsed.tls,
+                ..connection(&[])
+            })
+            .unwrap()
+            .credential
+            .unwrap();
+            assert_eq!(credential.mechanism, Some(AuthMechanism::MongoDbX509));
+            assert_eq!(credential.username.as_deref(), user);
+        }
+    }
+
+    #[test]
+    fn a_sign_in_without_a_credential_is_refused() {
+        let refusal = |sign_in, user: Option<&str>| {
+            let mut connection = connection(&[]);
+            connection.sign_in = sign_in;
+            connection.target.user = user.map(str::to_owned);
+            credential(&connection, None).unwrap_err()
+        };
+        let iam = SignIn::AwsIam {
+            profile: "activity".to_owned(),
+            region: None,
+        };
+        assert_eq!(refusal(iam, None), SpecError::SignIn(SignInKind::AwsIam));
+        assert_eq!(
+            refusal(SignIn::Password, Some("reader")),
+            SpecError::SignIn(SignInKind::Password)
+        );
     }
 
     #[test]

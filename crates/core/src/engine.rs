@@ -256,6 +256,11 @@ pub enum SpecError {
     EmbeddedCredentials,
     #[error("the AWS region is missing")]
     MissingRegion,
+    #[error("the user name is missing")]
+    MissingUser,
+    /// Holds the option's name, never its value.
+    #[error("the option {0} disagrees with the other settings")]
+    ConflictingOption(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
