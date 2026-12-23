@@ -74,7 +74,11 @@ impl ProcessGroup {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        Ok(start(&mut lsof)?.wait().await?.success())
+        match start(&mut lsof)?.wait().await?.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            Some(_) | None => Err(io::Error::other("lsof did not finish")),
+        }
     }
 }
 

@@ -74,11 +74,9 @@ impl SsmTunnel {
                 drop(processes);
                 Err(why_it_ended(output, request.profile).await)
             }
-            () = accepts(address) => {
-                match processes.listens_on(address).await.map_err(TunnelError::PortCheck)? {
-                    true => Ok(Self { address, processes, _output: output }),
-                    false => Err(TunnelError::PortTaken),
-                }
+            ready = plugin_listens(&processes, address) => {
+                ready?;
+                Ok(Self { address, processes, _output: output })
             }
         }
     }
@@ -135,6 +133,15 @@ fn path_with(plugin: &Path) -> OsString {
     let inherited = std::env::var_os("PATH").unwrap_or_default();
     let folder = plugin.parent().unwrap_or(plugin).as_os_str();
     [folder, &inherited].join(OsStr::new(":"))
+}
+
+async fn plugin_listens(processes: &ProcessGroup, address: SocketAddr) -> Result<(), TunnelError> {
+    accepts(address).await;
+    match processes.listens_on(address).await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(TunnelError::PortTaken),
+        Err(error) => Err(TunnelError::PortCheck(error)),
+    }
 }
 
 async fn accepts(address: SocketAddr) {
