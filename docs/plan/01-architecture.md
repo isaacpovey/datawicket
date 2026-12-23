@@ -78,6 +78,16 @@ People and agents take the same path with different gates:
 | `ConsoleGate` | Read-only tab: refuses anything above `Risk::Read`. Otherwise allows |
 | `AgentGate` | Asks `Access`. For an approved request, allows up to the approved risk |
 
+### Sessions
+
+`runtime` has one session per connection and owner. The owner is the person or one agent, and is part of the key, so two agents do not share a session either. All owners of a connection share its tunnel.
+
+- Call `Connections::open(key)` before every use and do not keep the result. It is the only place that reconnects. A session that ended answers `Lost` for good.
+- `open` reads the saved connection each time. Changing its target, sign-in, route or TLS, or deleting it, ends its sessions and cancels what runs in them.
+- Every run gets its history entry before `Finished` is sent. `RunOutcome` has no `Lost`, so a lost run is saved as `Failed`.
+- An engine cannot say whether a transaction is open. A tab where a `Risk::High` operation ran outside read-only mode counts as having one until the tab closes.
+- `Instant` stands still while the Mac sleeps. The idle limit adds the time slept, and a session that slept is checked with `server()` before its next use.
+
 ### Postgres
 
 - Rows are read as text, with SQL `fetch` from the portal. The driver asks for binary whenever it reads a portal itself, and some types, such as `aclitem`, have no binary form.
@@ -105,7 +115,7 @@ The UI holds entities that receive runtime events through a channel and a `cx.sp
 
 ## Storage
 
-`~/Library/Application Support/DataWicket/datawicket.db`, mode 0600, WAL.
+`~/Library/Application Support/DataWicket/datawicket.db`, mode 0600, WAL. Debug builds with `DATAWICKET_DEV_SECRETS=1` use `development.db`, because they seal with another key.
 
 | Table | Columns |
 |---|---|
