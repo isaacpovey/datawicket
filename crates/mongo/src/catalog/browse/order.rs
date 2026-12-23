@@ -6,9 +6,13 @@ use crate::{
     value::{to_bson, to_value},
 };
 
-pub(super) const ID: &str = "_id";
+const ID: &str = "_id";
 const DOCUMENT: &str = "document";
 const KEY: &str = "key";
+/// What the key holds. A document around them keeps the server from sorting by what is inside
+/// an array.
+const VALUE: &str = "value";
+const LAST: &str = "id";
 
 #[derive(Clone, Copy)]
 pub(super) enum Direction {
@@ -35,7 +39,14 @@ pub(super) struct ByField {
 pub(super) enum Start {
     First,
     AfterId(Bson),
-    AfterKey { key: Bson, id: Bson },
+    AfterKey { value: Bson, id: Bson },
+}
+
+/// What a page ends with.
+#[derive(Clone, Copy)]
+pub(super) struct Last<'a> {
+    pub document: &'a RawDocument,
+    pub key: Option<&'a RawDocument>,
 }
 
 impl Direction {
@@ -46,7 +57,7 @@ impl Direction {
         }
     }
 
-    pub(super) fn sign(self) -> i32 {
+    fn sign(self) -> i32 {
         match self {
             Self::Ascending => 1,
             Self::Descending => -1,
@@ -62,7 +73,7 @@ impl Direction {
 }
 
 /// The field to sort by, as MongoDB names it.
-pub(super) fn sort_path(sort: &Sort) -> Result<String, CatalogError> {
+fn sort_path(sort: &Sort) -> Result<String, CatalogError> {
     let can_be_named =
         |name: &String| !name.is_empty() && !name.starts_with('$') && !name.contains(['.', '\0']);
     match sort.path.is_empty() || !sort.path.iter().all(can_be_named) {
@@ -106,54 +117,70 @@ impl Order {
                 Err(CatalogError::NothingToPageBy)
             }
             (Self::ById(_), [id]) => Ok(Start::AfterId(bson(id)?)),
-            (Self::ByField(ByField { has_ids: true, .. }), [key, id]) => Ok(Start::AfterKey {
-                key: bson(key)?,
+            (Self::ByField(ByField { has_ids: true, .. }), [value, id]) => Ok(Start::AfterKey {
+                value: bson(value)?,
                 id: bson(id)?,
             }),
-            _ => Err(CatalogError::WrongPageKey),
+            (Self::AsItIs | Self::ById(_) | Self::ByField(_), _) => Err(CatalogError::WrongPageKey),
         }
     }
 
-    /// Everything between the filter and the limit.
-    pub(super) fn stages(&self, start: Start) -> Vec<Document> {
+    /// As `sort()` takes it in a script. `None` when there is nothing to sort by.
+    pub(super) fn sort(&self) -> Option<Document> {
+        match self {
+            Self::AsItIs => None,
+            Self::ById(direction) => Some(doc! { ID: direction.sign() }),
+            Self::ByField(field) => {
+                let sign = field.direction.sign();
+                let mut sort = doc! { &field.path: sign };
+                if field.has_ids {
+                    sort.insert(ID, sign);
+                }
+                Some(sort)
+            }
+        }
+    }
+
+    /// Everything after the filter.
+    pub(super) fn stages(&self, start: Start, limit: i64) -> Vec<Document> {
+        let limit = doc! { "$limit": limit };
         match (self, start) {
-            (Self::AsItIs, _) => vec![],
+            (Self::AsItIs, _) => vec![limit],
             (Self::ById(direction), start) => {
                 let after = match start {
                     Start::AfterId(id) => Some(matching(comes_after("$_id", id, *direction))),
                     Start::First | Start::AfterKey { .. } => None,
                 };
                 let sort = doc! { "$sort": { ID: direction.sign() } };
-                after.into_iter().chain([sort]).collect()
+                after.into_iter().chain([sort, limit]).collect()
             }
-            (Self::ByField(field), start) => field.stages(start),
+            (Self::ByField(field), start) => {
+                let sorted = field.sorted(start).into_iter();
+                sorted.chain([limit]).chain(field.results()).collect()
+            }
         }
     }
 
-    /// The document that the server put in its answer.
-    pub(super) fn document<'a>(
-        &self,
-        answer: &'a RawDocument,
-    ) -> Result<&'a RawDocument, CatalogError> {
+    /// Whether each document is followed by its key, as a result of its own.
+    pub(super) fn sends_keys(&self) -> bool {
         match self {
-            Self::ById(_) | Self::AsItIs => Ok(answer),
-            Self::ByField(_) => answer
-                .get_document(DOCUMENT)
-                .or(Err(CatalogError::Malformed)),
+            Self::ByField(field) => field.has_ids,
+            Self::ById(_) | Self::AsItIs => false,
         }
     }
 
-    /// Where the page after this answer starts. Empty when there is no way to ask for it.
-    pub(super) fn key(&self, answer: &RawDocument) -> Result<PageKey, CatalogError> {
+    /// Where the page after this one starts. Empty when there is no way to ask for it.
+    pub(super) fn key(&self, last: Last<'_>) -> Result<PageKey, CatalogError> {
         let value = |document: &RawDocument, name: &str| match document.get(name) {
             Ok(Some(value)) => Ok(to_value(value)?),
             Ok(None) | Err(_) => Err(CatalogError::Malformed),
         };
         Ok(PageKey(match self {
             Self::AsItIs | Self::ByField(ByField { has_ids: false, .. }) => vec![],
-            Self::ById(_) => vec![value(answer, ID)?],
+            Self::ById(_) => vec![value(last.document, ID)?],
             Self::ByField(ByField { has_ids: true, .. }) => {
-                vec![value(answer, KEY)?, value(self.document(answer)?, ID)?]
+                let key = last.key.ok_or(CatalogError::Malformed)?;
+                vec![value(key, VALUE)?, value(key, LAST)?]
             }
         }))
     }
@@ -162,50 +189,74 @@ impl Order {
 impl ByField {
     /// A filter's `$gt` only finds values of the same type, and a sort has its own rules for
     /// arrays and missing fields. So each document gets one key, and both use that.
-    fn stages(&self, start: Start) -> Vec<Document> {
-        let sign = self.direction.sign();
-        let keyed = doc! { "$replaceWith": { DOCUMENT: "$$ROOT", KEY: self.key() } };
-        let id = format!("{DOCUMENT}.{ID}");
+    fn sorted(&self, start: Start) -> Vec<Document> {
+        let mut key = doc! { VALUE: sort_value(&self.path, self.direction) };
+        if self.has_ids {
+            key.insert(LAST, format!("${ID}"));
+        }
+        let keyed = doc! { "$replaceWith": { DOCUMENT: "$$ROOT", KEY: key } };
         let after = match start {
-            Start::AfterKey { key, id: last } => {
-                let is_same = doc! { "$eq": ["$key", { "$literal": key.clone() }] };
-                let has_later_id = comes_after(&format!("${id}"), last, self.direction);
-                Some(matching(doc! {
-                    "$or": [
-                        comes_after("$key", key, self.direction),
-                        { "$and": [is_same, has_later_id] },
-                    ],
-                }))
+            Start::AfterKey { value, id } => {
+                let last = doc! { VALUE: value, LAST: id };
+                Some(matching(comes_after("$key", last.into(), self.direction)))
             }
             Start::First | Start::AfterId(_) => None,
         };
-        let sort = match self.has_ids {
-            true => doc! { "$sort": { KEY: sign, id: sign } },
-            false => doc! { "$sort": { KEY: sign } },
-        };
+        let sort = doc! { "$sort": { KEY: self.direction.sign() } };
         [keyed].into_iter().chain(after).chain([sort]).collect()
     }
 
-    /// Null for a missing field, and the first of an array in this direction. A document around
-    /// it keeps the server from sorting by what is inside the array.
-    fn key(&self) -> Document {
-        let first = doc! {
-            "$first": { "$sortArray": { "input": "$$value", "sortBy": self.direction.sign() } },
-        };
-        doc! {
-            "value": {
-                "$let": {
-                    "vars": { "value": format!("${}", self.path) },
-                    "in": {
-                        "$ifNull": [
-                            { "$cond": [{ "$isArray": "$$value" }, first, "$$value"] },
-                            null,
-                        ],
-                    },
-                },
-            },
+    /// A key can be nearly as large as its document. As one result, the two could be more than
+    /// the server lets a document be.
+    fn results(&self) -> Vec<Document> {
+        match self.has_ids {
+            true => vec![
+                doc! { "$project": { "both": ["$document", "$key"] } },
+                doc! { "$unwind": "$both" },
+                doc! { "$replaceWith": "$both" },
+            ],
+            false => vec![doc! { "$replaceWith": "$document" }],
         }
     }
+}
+
+/// The value that the server would sort a document by: the first, in this direction, of all that
+/// the path leads to.
+fn sort_value(path: &str, direction: Direction) -> Document {
+    let names: Vec<_> = path.split('.').collect();
+    let (first, rest) = (names[0], &names[1..]);
+    let empty = |left: usize| match left {
+        0 => Bson::Undefined,
+        _ => Bson::Null,
+    };
+    let start = every(&format!("${first}"), &empty(rest.len()));
+    let values = rest
+        .iter()
+        .enumerate()
+        .fold(start, |values, (index, name)| {
+            let inside =
+                doc! { "$cond": [{ "$isArray": "$$this" }, "$$REMOVE", format!("$$this.{name}")] };
+            let found = every("$$found", &empty(rest.len() - 1 - index));
+            doc! { "$reduce": {
+                "input": values,
+                "initialValue": [],
+                "in": { "$concatArrays": [
+                    "$$value",
+                    { "$let": { "vars": { "found": inside }, "in": found } },
+                ] },
+            } }
+        });
+    doc! { "$first": { "$sortArray": { "input": values, "sortBy": direction.sign() } } }
+}
+
+/// The items of an array, or the one value there is. A missing value sorts as null. So does an
+/// empty array, but at the end of a path it sorts before null, as undefined does.
+fn every(value: &str, empty: &Bson) -> Document {
+    doc! { "$cond": [
+        { "$isArray": value },
+        { "$cond": [{ "$eq": [value, []] }, [{ "$literal": empty }], value] },
+        [{ "$cond": [{ "$eq": [{ "$type": value }, "missing"] }, null, value] }],
+    ] }
 }
 
 /// Unlike in a filter, this compares values of any two types.

@@ -25,6 +25,7 @@ on_each_version!(
     filters_only_read,
     views_have_one_page,
     odd_documents,
+    large_values_to_sort_by,
 );
 
 /// The documents of `mixed` have a value of every kind, most of them twice, and ids of several
@@ -40,6 +41,12 @@ const values = [
 const documents = values.concat(values).map((v, index) => ({ _id: index, v }));
 db.mixed.insertMany(documents.concat([{ _id: 100 }, { _id: 101 }, { _id: 102, v: { n: 1 } }]));
 db.mixed.insertOne({ _id: 103, v: [] });
+const shapes = [
+  ...values, [], [[]], [[], 1], [[[2]]], { n: [] }, { n: [2, 1] }, { n: [[1]] }, { n: null }, { n: undefined },
+  { n: { m: 1 } }, { n: [{ m: 2 }, { m: 0 }] }, { n: [{}, 3] }, { n: { m: [] } }, { n: { m: [4, null] } },
+  [{ n: 1 }, { n: 3 }], [{ n: 2 }, {}], [{ n: [] }, { n: 9 }], [{ n: [5, 0] }, 7], [[{ n: 1 }]], [{ n: { m: 1 } }, null],
+];
+db.nested.insertMany(shapes.concat(shapes).map((v, index) => ({ _id: index, v })).concat([{ _id: -1 }]));
 db.ids.insertMany([1, 2.5, NaN, "a", "b", { a: 1 }, true, null, new Date(5), ObjectId(), UUID(), NumberLong(7), MinKey(), MaxKey()]
   .map((_id) => ({ _id })));
 db.createCollection("names", { collation: { locale: "en", strength: 1 } });
@@ -148,6 +155,9 @@ async fn pages_hold_every_document_once(version: &str) {
     for (name, path) in [
         ("mixed", "v"),
         ("mixed", "v.n"),
+        ("nested", "v"),
+        ("nested", "v.n"),
+        ("nested", "v.n.m"),
         ("ids", "_id"),
         ("names", "name"),
         ("names", "_id"),
@@ -158,13 +168,7 @@ async fn pages_hold_every_document_once(version: &str) {
             let paged = Pages { session, request }.all().await;
             let sort = doc! { path.join("."): sign, "_id": sign };
             let expected = in_order(&driver, (name, sort)).await;
-            // An empty array counts as null here, where the server puts it before null
-            let rest = |ids: &[Value]| -> Vec<_> {
-                let ids = text(ids).into_iter();
-                ids.filter(|id| id != "Int32(103)").collect()
-            };
-            assert_eq!(rest(&paged), rest(&expected), "{name} {path:?} {sign}");
-            assert_eq!(paged.len(), expected.len());
+            assert_eq!(text(&paged), text(&expected), "{name} {path:?} {sign}");
         }
     }
     let request = request("ids", 4);
@@ -319,5 +323,26 @@ async fn odd_documents(version: &str) {
             matches!(refused, Err(EngineError::Unsupported(_))),
             "{path:?}"
         );
+    }
+}
+
+/// Each document is more than half as large as the server lets one be, and nearly all of it is
+/// the value to sort by.
+async fn large_values_to_sort_by(version: &str) {
+    let server = Server::start(version, Access::Open).await;
+    server
+        .script(
+            r#"for (const [_id, size] of [9, 15.9, 9, 9, 15.9].entries())
+                 db.large.insertOne({ _id, text: "x".repeat(size * 1024 * 1024) });"#,
+        )
+        .await;
+    let session = &*ready(direct(target(vec![server.address().await])), None).await;
+    for (sort, expected) in [
+        (ascending(&["text"]), [0, 2, 3, 1, 4]),
+        (descending(&["text"]), [4, 1, 3, 2, 0]),
+    ] {
+        let request = sorted("large", sort);
+        let ids = Pages { session, request }.all().await;
+        assert_eq!(ids, expected.map(Value::Int32));
     }
 }
