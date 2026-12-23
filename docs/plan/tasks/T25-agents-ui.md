@@ -7,7 +7,7 @@
 ## Build
 
 - **Connect sheet**: name, who signed it, what started it, its path, connections to tick. Development ticked, production not. One line says what the levels mean for the ticked connections.
-- An Unverified agent says so in amber: "Not signed. Access is tied to this exact file and ends when it changes." Allow is not the default button there.
+- An Unverified agent says so in amber: "Unverified. Access is tied to this exact file and ends when it changes." For a script that also means its interpreter. Allow is not the default button there.
 - The sheet also says that access covers every program the agent runs and, for a script, that access is weaker than for a signed agent. See the known limits in [02-security.md](../02-security.md#how-it-works).
 - With no window open, the sheet opens in its own small window after a notification.
 - **Agents page**: agents with identity, how many connections, last used. The panel edits its connections, shows temporary access with Stop, and Remove.

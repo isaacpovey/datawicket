@@ -10,6 +10,7 @@ mod socket;
 mod stream;
 
 pub use error::{IdentityError, LinkError};
+#[cfg(debug_assertions)]
 pub use identity::TrustedBridge;
 #[cfg(debug_assertions)]
 pub use server::DevelopmentLink;
