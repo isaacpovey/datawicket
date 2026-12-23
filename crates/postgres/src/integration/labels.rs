@@ -3,9 +3,9 @@ use serde_json::json;
 
 use super::{console::Console, on_each_version, server::Server};
 
-on_each_version!(labels);
+on_each_version!(labels, one_label_for_each_statement, summaries);
 
-const SCHEMA: &str = include_str!("labels.sql");
+pub const SCHEMA: &str = include_str!("labels.sql");
 /// Every labelling bug adds a row.
 const LABELS: &str = include_str!("labels.txt");
 
@@ -25,6 +25,59 @@ async fn labels(server: Server) {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+async fn one_label_for_each_statement(server: Server) {
+    let console = Console::open(&server).await;
+    console.setup(SCHEMA).await;
+    let source = "select ';' -- ; drop table orders\n; /* ; */ delete from orders;; select 1";
+    let operations = console.session.prepare(source).await.unwrap().operations;
+    let labels: Vec<_> = operations.iter().map(as_row).collect();
+    assert_eq!(
+        labels,
+        [
+            "read | | ",
+            "high no_filter | public.orders | ",
+            "read | | "
+        ]
+    );
+    // The gate is asked about these exact pieces of the source.
+    for operation in &operations {
+        assert!(source.contains(&operation.source));
+    }
+    assert!(operations[1].source.ends_with("delete from orders"));
+}
+
+async fn summaries(server: Server) {
+    let console = Console::open(&server).await;
+    console.setup(SCHEMA).await;
+    for (source, summary) in [
+        ("select * from orders", "select from orders"),
+        ("update orders set total = 0", "update orders"),
+        (
+            "drop index orders_status_idx",
+            "drop index orders_status_idx",
+        ),
+        (
+            "with a as (delete from orders) select evil()",
+            "delete from orders, call evil",
+        ),
+        ("select pg_sleep(1)", "call pg_sleep"),
+        ("explain analyze delete from orders", "delete from orders"),
+        ("select from where", "run SQL that DataWicket cannot read"),
+        (
+            "copy orders to program 'cat'",
+            "run a program on the server",
+        ),
+        ("set role reader", "set role"),
+        (
+            "insert into \"a\nb\" default values",
+            "insert into \"a\\nb\"",
+        ),
+    ] {
+        let prepared = console.session.prepare(source).await.unwrap();
+        assert_eq!(prepared.operations[0].summary, summary, "{source}");
+    }
 }
 
 fn as_row(operation: &Operation) -> String {

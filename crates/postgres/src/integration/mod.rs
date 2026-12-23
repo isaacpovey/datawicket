@@ -3,6 +3,7 @@
 mod console;
 mod edited_values;
 mod edits;
+mod generated;
 mod in_session;
 mod labels;
 mod memory;
