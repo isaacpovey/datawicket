@@ -11,7 +11,7 @@ ignore = [
 multiple-versions = "allow"
 
 [licenses]
-# Covers every dependency in 01-architecture.md, including those no crate uses yet
+# Compatible with GPL-3.0-or-later. Covers every dependency in 01-architecture.md, including those no crate uses yet
 allow = [
     "0BSD",
     "Apache-2.0",
@@ -20,17 +20,14 @@ allow = [
     "BSL-1.0",
     "CC0-1.0",
     "CDLA-Permissive-2.0",
+    "GPL-3.0-or-later",
     "ISC",
     "MIT",
+    "MPL-2.0",
     "Unicode-3.0",
     "Zlib",
 ]
 unused-allowed-license = "allow"
-exceptions = [
-    # MPL-2.0 covers changes to the crate's own files. We use both unmodified
-    { crate = "cbindgen", allow = ["MPL-2.0"] }, # Build tool of gpui_platform_apple, not shipped
-    { crate = "option-ext", allow = ["MPL-2.0"] }, # Linked in through GPUI's font-kit and dirs
-]
 
 [sources]
 unknown-registry = "deny"
