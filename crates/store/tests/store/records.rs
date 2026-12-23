@@ -1,0 +1,262 @@
+use datawicket_core::{
+    catalog::{ObjectKind, ObjectRef},
+    connection::{Connection, ConnectionId, EngineId, RequestId, TabId},
+    operation::Risk,
+};
+use datawicket_store::{
+    Approval, ApprovalDecision, Catalog, Catalogs, Connections, History, HistoryEntry, RunOutcome,
+    SavedField, SavedObject, SavedQueries, SavedQuery, SavedQueryId, Setting, SettingKey, Settings,
+    StoreError, Tab, TabKind, Tabs,
+};
+use time::{Duration, OffsetDateTime, UtcOffset};
+use uuid::Uuid;
+
+use crate::support::{NOW, TestStore, agent_id, connection, connection_id};
+
+pub fn entry(source: &str) -> HistoryEntry {
+    HistoryEntry {
+        connection: connection_id(1),
+        agent: None,
+        source: source.into(),
+        started_at: NOW,
+        took: std::time::Duration::from_millis(42),
+        rows: 10,
+        outcome: RunOutcome::Succeeded,
+    }
+}
+
+pub fn tab(connection: Option<ConnectionId>) -> Tab<Vec<u32>> {
+    Tab {
+        id: TabId(Uuid::from_u128(1)),
+        position: 0,
+        connection,
+        kind: TabKind("console".into()),
+        text: "select 1".into(),
+        state: vec![7, 9],
+    }
+}
+
+pub fn query(connection: Option<ConnectionId>) -> SavedQuery {
+    SavedQuery {
+        id: SavedQueryId(Uuid::from_u128(1)),
+        connection,
+        name: "Revenue".into(),
+        source: "select sum(total) from orders".into(),
+        updated_at: NOW,
+    }
+}
+
+pub fn approval(number: u128, decided_at: OffsetDateTime) -> Approval {
+    Approval {
+        id: RequestId(Uuid::from_u128(number)),
+        agent: agent_id(1),
+        connection: connection_id(1),
+        source: "update orders set status = 'paid' where id = 1".into(),
+        reason: "fix a stuck order".into(),
+        risk: Risk::Change,
+        asked_at: NOW,
+        decided_at,
+        decision: ApprovalDecision::Approved,
+    }
+}
+
+pub fn catalog(number: u128, table: &str) -> Catalog {
+    Catalog {
+        connection: connection_id(number),
+        objects: vec![SavedObject {
+            object: ObjectRef {
+                kind: ObjectKind::Table,
+                path: ["shop", "public", table].map(String::from).to_vec(),
+            },
+            fields: vec![SavedField {
+                path: vec!["total".into()],
+                types: vec!["numeric".into()],
+            }],
+        }],
+        fetched_at: NOW,
+    }
+}
+
+#[tokio::test]
+async fn history_keeps_the_last_ten_thousand_entries() {
+    let test = TestStore::new().await;
+    let history = History::new(test.store.clone());
+    history.record(entry("first")).await.unwrap();
+    history.record(entry("second")).await.unwrap();
+    test.execute(
+        "with recursive filler (n) as (select 1 union all select n + 1 from filler where n < 9998)
+         insert into history (connection_id, source, started_at, took_ms, rows, outcome)
+         select connection_id, 'filler', started_at, took_ms, rows, outcome
+         from filler join history on id = 1",
+    );
+    assert_eq!(history.load().await.unwrap().len(), 10_000);
+
+    history.record(entry("newest")).await.unwrap();
+    let entries = history.load().await.unwrap();
+    assert_eq!(entries.len(), 10_000);
+    assert!(entries.first() == Some(&entry("newest")));
+    assert!(entries.last() == Some(&entry("second")));
+}
+
+#[tokio::test]
+async fn deleting_a_connection_keeps_text_and_history() {
+    let test = TestStore::new().await;
+    let connections = Connections::new(test.store.clone());
+    let (history, tabs) = (
+        History::new(test.store.clone()),
+        Tabs::new(test.store.clone()),
+    );
+    let queries = SavedQueries::new(test.store.clone());
+    let id = connection_id(1);
+    connections.create(connection(1)).await.unwrap();
+    let by_agent = HistoryEntry {
+        agent: Some(agent_id(1)),
+        ..entry("select 1")
+    };
+    history.record(by_agent.clone()).await.unwrap();
+    tabs.save(tab(Some(id))).await.unwrap();
+    queries.save(query(Some(id))).await.unwrap();
+
+    connections.delete(id).await.unwrap();
+    assert!(history.load().await.unwrap() == [by_agent]);
+    assert!(tabs.load().await.unwrap() == [tab(None)]);
+    assert!(queries.load().await.unwrap() == [query(None)]);
+}
+
+#[tokio::test]
+async fn approvals_load_from_an_exact_time_in_any_offset() {
+    let test = TestStore::new().await;
+    let history = History::new(test.store.clone());
+    let west = UtcOffset::from_hms(-8, 0, 0).unwrap();
+    let cutoff = NOW + Duration::milliseconds(500);
+    let after = approval(1, cutoff.to_offset(west));
+    let before = approval(2, cutoff - Duration::NANOSECOND);
+    for approval in [&after, &before] {
+        history.record_approval(approval.clone()).await.unwrap();
+    }
+    assert!(history.load_approvals(NOW).await.unwrap() == [after.clone(), before]);
+    assert!(history.load_approvals(cutoff).await.unwrap() == [after]);
+}
+
+#[tokio::test]
+async fn saving_again_replaces() {
+    let test = TestStore::new().await;
+    let (tabs, queries) = (
+        Tabs::new(test.store.clone()),
+        SavedQueries::new(test.store.clone()),
+    );
+    let renamed = SavedQuery {
+        name: "Revenue by country".into(),
+        ..query(None)
+    };
+    queries.save(query(None)).await.unwrap();
+    queries.save(renamed.clone()).await.unwrap();
+    assert!(queries.load().await.unwrap() == [renamed]);
+
+    let typed = Tab {
+        text: "select 2".into(),
+        ..tab(None)
+    };
+    tabs.save(tab(None)).await.unwrap();
+    tabs.save(typed.clone()).await.unwrap();
+    assert!(tabs.load().await.unwrap() == [typed]);
+
+    tabs.delete(tab(None).id).await.unwrap();
+    assert!(tabs.load::<Vec<u32>>().await.unwrap().is_empty());
+    queries.delete(query(None).id).await.unwrap();
+    assert!(queries.load().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn each_connection_keeps_its_own_last_catalog() {
+    let test = TestStore::new().await;
+    let (connections, catalogs) = (
+        Connections::new(test.store.clone()),
+        Catalogs::new(test.store.clone()),
+    );
+    for number in [1, 2] {
+        connections.create(connection(number)).await.unwrap();
+        catalogs.save(catalog(number, "orders")).await.unwrap();
+    }
+    catalogs.save(catalog(1, "customers")).await.unwrap();
+    let mut saved = catalogs.load().await.unwrap();
+    saved.sort_by_key(|catalog| catalog.connection);
+    assert_eq!(saved, [catalog(1, "customers"), catalog(2, "orders")]);
+
+    connections.delete(connection_id(1)).await.unwrap();
+    assert_eq!(catalogs.load().await.unwrap(), [catalog(2, "orders")]);
+}
+
+#[tokio::test]
+async fn settings_keep_their_type() {
+    const WIDTH: SettingKey = SettingKey("sidebar_width");
+    let test = TestStore::new().await;
+    let settings = Settings::new(test.store.clone());
+    assert_eq!(settings.load::<u32>(WIDTH).await.unwrap(), None);
+    for value in [248, 300] {
+        settings.save(Setting { key: WIDTH, value }).await.unwrap();
+        assert_eq!(settings.load(WIDTH).await.unwrap(), Some(value));
+    }
+    let wrong_type = settings.load::<String>(WIDTH).await;
+    assert!(matches!(wrong_type, Err(StoreError::Database(_))));
+}
+
+#[tokio::test]
+async fn errors_do_not_repeat_saved_text() {
+    let test = TestStore::new().await;
+    let tabs = Tabs::new(test.store.clone());
+    let unsaved_filter = Tab {
+        id: tab(None).id,
+        position: 0,
+        connection: None,
+        kind: TabKind("data".into()),
+        text: String::new(),
+        state: "status = 'paid'".to_owned(),
+    };
+    tabs.save(unsaved_filter).await.unwrap();
+    let Err(error) = tabs.load::<Vec<u32>>().await else {
+        panic!("a string loaded as a list");
+    };
+    assert!(!format!("{error:?}").contains("paid"));
+}
+
+#[tokio::test]
+async fn an_unknown_word_in_a_column_is_not_repeated_in_the_error() {
+    let test = TestStore::new().await;
+    let history = History::new(test.store.clone());
+    history.record(entry("select 1")).await.unwrap();
+    test.execute("update history set outcome = 'private words'");
+    let Err(error) = history.load().await else {
+        panic!("an unknown outcome loaded");
+    };
+    assert!(!format!("{error:?}").contains("private"));
+}
+
+#[tokio::test]
+async fn text_ids_survive_saving_again() {
+    let test = TestStore::new().await;
+    let (connections, tabs) = (
+        Connections::new(test.store.clone()),
+        Tabs::new(test.store.clone()),
+    );
+    let awkward = r#"a "quoted" \ name\"#;
+    let connection = Connection {
+        engine: EngineId(awkward.into()),
+        ..connection(1)
+    };
+    let tab = Tab {
+        kind: TabKind(awkward.into()),
+        ..tab(None)
+    };
+    connections.create(connection.clone()).await.unwrap();
+    tabs.save(tab.clone()).await.unwrap();
+    for _ in 0..2 {
+        let loaded = connections.load(connection.id).await.unwrap();
+        assert_eq!(loaded.engine, connection.engine);
+        connections.update(loaded).await.unwrap();
+
+        let loaded = tabs.load::<Vec<u32>>().await.unwrap().remove(0);
+        assert_eq!(loaded.kind, tab.kind);
+        tabs.save(loaded).await.unwrap();
+    }
+}

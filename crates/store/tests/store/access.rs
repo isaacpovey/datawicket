@@ -1,0 +1,421 @@
+use datawicket_access::{Effect, Levels, TemporaryGrant};
+use datawicket_core::{
+    connection::{Connection, Environment, Tls},
+    operation::Risk,
+};
+use datawicket_store::{
+    AccessLevels, Agent, AgentUse, Agents, Checked, Connections, GrantId, Item, MoveItem,
+    StoreError,
+};
+use time::Duration;
+
+use crate::support::{NOW, TestStore, agent, agent_id, connection, connection_id};
+
+/// Agent 1 may see connection 1 but not connection 2, and has a grant on connection 1.
+async fn sample() -> (TestStore, Connections, Agents) {
+    let test = TestStore::new().await;
+    let connections = Connections::new(test.store.clone());
+    let agents = Agents::new(test.store.clone());
+    connections.create(connection(1)).await.unwrap();
+    connections.create(connection(2)).await.unwrap();
+    agents.save(agent(1, &[connection_id(1)])).await.unwrap();
+    agents.save_temporary_grant(grant()).await.unwrap();
+    (test, connections, agents)
+}
+
+fn grant() -> TemporaryGrant {
+    TemporaryGrant {
+        agent: agent_id(1),
+        connection: connection_id(1),
+        up_to: Risk::Change,
+        until: NOW + Duration::HOUR,
+    }
+}
+
+fn staging(number: u128) -> AccessLevels {
+    AccessLevels {
+        connection: connection_id(number),
+        levels: Levels::for_environment(Environment::Staging),
+    }
+}
+
+#[tokio::test]
+async fn untouched_rows_are_trusted() {
+    let (_test, connections, agents) = sample().await;
+    assert_eq!(
+        agents.load_agents().await.unwrap(),
+        [Checked::Trusted(agent(1, &[connection_id(1)]))]
+    );
+    assert_eq!(
+        agents.load_temporary_grants().await.unwrap(),
+        [Checked::Trusted(grant())]
+    );
+    assert_eq!(
+        connections.load_levels().await.unwrap(),
+        [1, 2].map(|number| Checked::Trusted(staging(number)))
+    );
+}
+
+#[tokio::test]
+async fn a_connection_changed_with_plain_sql_cannot_be_opened() {
+    for change in [
+        "name = 'shop-local'",
+        "engine = 'mongodb'",
+        "environment = 'development'",
+        "environment = 'anything'",
+        "spec = replace(spec, 'db.example.com', 'db.example.net')",
+        "spec = replace(spec, '5432', '5433')",
+        "spec = replace(spec, '\"profile\":\"shop\"', '\"profile\":\"other\"')",
+        "spec = replace(spec, '\"kind\":\"direct\"',
+             '\"kind\":\"ssh\",\"host\":\"example.net\",\"port\":22,\"user\":\"a\",\"key\":null')",
+        "spec = replace(spec, '{\"mode\":\"verified\",\"root_certificate\":null}',
+             '{\"mode\":\"off\"}')",
+        "spec = ' ' || spec",
+        "spec = 'not json'",
+        "seal = x''",
+        "seal = (select seal from access_levels where connection_id = connections.id)",
+        "(name, spec, seal) =
+             (select name, spec, seal from connections as other where other.id <> connections.id)",
+    ] {
+        let (test, connections, _agents) = sample().await;
+        test.execute(&format!(
+            "update connections set {change} where id = '{}'",
+            connection_id(1).0
+        ));
+        let loaded = connections.load(connection_id(1)).await;
+        assert!(matches!(loaded, Err(StoreError::Tampered)), "{change}");
+        let tree = connections.load_tree().await.unwrap();
+        assert!(
+            matches!(
+                tree.connections.as_slice(),
+                [Checked::Trusted(_), Checked::Tampered(id)]
+                | [Checked::Tampered(id), Checked::Trusted(_)] if *id == connection_id(1)
+            ),
+            "{change}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_agent_changed_with_plain_sql_is_tampered() {
+    let second = connection_id(2).0;
+    for sql in [
+        &format!("insert into agent_connections select id, '{second}' from agents"),
+        "pragma foreign_keys = off;
+         insert into agent_connections select id, 'not an id' from agents",
+        "delete from agent_connections",
+        "update agents set name = 'Codex'",
+        "update agents set identity = replace(identity, 'TEAM123456', 'TEAM654321')",
+        "update agents set identity = 'not json'",
+        "update agents set created_at = created_at + 1",
+        "update agents set last_used_at = last_used_at + 1",
+        "update agents set blocked = 1",
+        "update agents set seal = x''",
+        "update agents set seal = (select seal from temporary_grants)",
+    ] {
+        let (test, _connections, agents) = sample().await;
+        test.execute(sql);
+        assert_eq!(
+            agents.load_agents().await.unwrap(),
+            [Checked::Tampered(agent_id(1))],
+            "{sql}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn levels_changed_with_plain_sql_are_tampered() {
+    for sql in [
+        "update access_levels set read = 'deny' where connection_id = :first",
+        "update access_levels set change = 'allow' where connection_id = :first",
+        "update access_levels set high = 'allow' where connection_id = :first",
+        "update access_levels set high = 'anything' where connection_id = :first",
+        "delete from access_levels where connection_id = :first",
+        "update access_levels set seal =
+             (select seal from access_levels where connection_id <> :first)
+         where connection_id = :first",
+    ] {
+        let (test, connections, _agents) = sample().await;
+        test.execute(&sql.replace(":first", &format!("'{}'", connection_id(1).0)));
+        assert_eq!(
+            connections.load_levels().await.unwrap(),
+            [
+                Checked::Tampered(connection_id(1)),
+                Checked::Trusted(staging(2))
+            ],
+            "{sql}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_temporary_grant_changed_with_plain_sql_is_tampered() {
+    let second = connection_id(2);
+    let id = GrantId {
+        agent: agent_id(1),
+        connection: connection_id(1),
+    };
+    let moved = GrantId {
+        connection: second,
+        ..id
+    };
+    for (sql, expected) in [
+        ("update temporary_grants set up_to = 'high'", id),
+        ("update temporary_grants set until = until + 1", id),
+        (
+            &format!("update temporary_grants set connection_id = '{}'", second.0),
+            moved,
+        ),
+    ] {
+        let (test, _connections, agents) = sample().await;
+        test.execute(sql);
+        assert_eq!(
+            agents.load_temporary_grants().await.unwrap(),
+            [Checked::Tampered(expected)],
+            "{sql}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn routine_updates_do_not_repair_a_broken_seal() {
+    let (test, connections, agents) = sample().await;
+    test.execute("update agents set blocked = 1");
+
+    let used = AgentUse {
+        agent: agent_id(1),
+        at: NOW,
+    };
+    let marked = agents.mark_used(used).await;
+    assert!(matches!(marked, Err(StoreError::Tampered)));
+    connections.delete(connection_id(1)).await.unwrap();
+    assert_eq!(
+        agents.load_agents().await.unwrap(),
+        [Checked::Tampered(agent_id(1))]
+    );
+}
+
+/// SQLite sees another row, but the app would read the same id and could delete the wrong one.
+#[tokio::test]
+async fn an_id_written_in_another_way_is_refused() {
+    let (test, connections, _agents) = sample().await;
+    test.execute(
+        "insert into connections
+         select replace(id, '-', ''), folder_id, position, 'copy', engine, environment, spec, seal
+         from connections",
+    );
+    let tree = connections.load_tree().await;
+    assert!(matches!(tree, Err(StoreError::Database(_))));
+}
+
+#[tokio::test]
+async fn moving_a_connection_does_not_repair_its_broken_seal() {
+    let (test, connections, _agents) = sample().await;
+    test.execute("update connections set name = 'shop-local'");
+    let to = MoveItem {
+        item: Item::Connection(connection_id(1)),
+        folder: None,
+        position: 0,
+    };
+    connections.move_to(to).await.unwrap();
+    assert_eq!(
+        connections.load_tree().await.unwrap().connections,
+        [1, 2].map(|number| Checked::Tampered(connection_id(number)))
+    );
+}
+
+#[tokio::test]
+async fn saving_a_tampered_connection_replaces_everything_it_reaches() {
+    let (test, connections, _agents) = sample().await;
+    test.execute("update connections set name = 'shop-local', engine = 'x', spec = '{}'");
+    let chosen = Connection {
+        tls: Tls::Unverified,
+        ..connection(1)
+    };
+    connections.update(chosen.clone()).await.unwrap();
+    let loaded = connections.load(connection_id(1)).await.unwrap();
+    assert_eq!(
+        loaded,
+        Connection {
+            position: loaded.position,
+            ..chosen
+        }
+    );
+}
+
+#[tokio::test]
+async fn setting_access_again_replaces_a_tampered_row() {
+    let (test, connections, agents) = sample().await;
+    test.execute("update agents set blocked = 1; update access_levels set high = 'allow'");
+
+    let chosen = agent(1, &[connection_id(2)]);
+    agents.save(chosen.clone()).await.unwrap();
+    for number in [1, 2] {
+        connections.set_levels(staging(number)).await.unwrap();
+    }
+    assert_eq!(
+        agents.load_agents().await.unwrap(),
+        [Checked::Trusted(chosen)]
+    );
+    assert_eq!(
+        connections.load_levels().await.unwrap(),
+        [1, 2].map(|number| Checked::Trusted(staging(number)))
+    );
+}
+
+#[tokio::test]
+async fn deleting_a_connection_takes_it_from_agents_who_stay_trusted() {
+    let (_test, connections, agents) = sample().await;
+    agents
+        .save(agent(1, &[connection_id(1), connection_id(2)]))
+        .await
+        .unwrap();
+    connections.delete(connection_id(1)).await.unwrap();
+    assert_eq!(
+        agents.load_agents().await.unwrap(),
+        [Checked::Trusted(agent(1, &[connection_id(2)]))]
+    );
+    assert_eq!(agents.load_temporary_grants().await.unwrap(), []);
+    assert_eq!(
+        connections.load_levels().await.unwrap(),
+        [Checked::Trusted(staging(2))]
+    );
+}
+
+#[tokio::test]
+async fn marking_an_agent_used_changes_only_that() {
+    let (_test, _connections, agents) = sample().await;
+    let at = NOW + Duration::DAY;
+    let used = AgentUse {
+        agent: agent_id(1),
+        at,
+    };
+    agents.mark_used(used).await.unwrap();
+    assert_eq!(
+        agents.load_agents().await.unwrap(),
+        [Checked::Trusted(Agent {
+            last_used_at: at,
+            ..agent(1, &[connection_id(1)])
+        })]
+    );
+    assert_eq!(
+        agents.load_temporary_grants().await.unwrap(),
+        [Checked::Trusted(grant())]
+    );
+}
+
+#[tokio::test]
+async fn deleting_an_agent_ends_its_grants() {
+    let (_test, _connections, agents) = sample().await;
+    agents.delete(agent_id(1)).await.unwrap();
+    assert_eq!(agents.load_agents().await.unwrap(), []);
+    assert_eq!(agents.load_temporary_grants().await.unwrap(), []);
+}
+
+#[tokio::test]
+async fn a_temporary_grant_can_be_replaced_and_stopped() {
+    let (_test, _connections, agents) = sample().await;
+    let longer = TemporaryGrant {
+        until: NOW + Duration::DAY,
+        ..grant()
+    };
+    agents.save_temporary_grant(longer.clone()).await.unwrap();
+    assert_eq!(
+        agents.load_temporary_grants().await.unwrap(),
+        [Checked::Trusted(longer)]
+    );
+    let id = GrantId {
+        agent: agent_id(1),
+        connection: connection_id(1),
+    };
+    agents.delete_temporary_grant(id).await.unwrap();
+    assert_eq!(agents.load_temporary_grants().await.unwrap(), []);
+}
+
+#[tokio::test]
+async fn levels_start_from_the_environment_and_then_stay() {
+    let test = TestStore::new().await;
+    let connections = Connections::new(test.store.clone());
+    let production = Connection {
+        environment: Environment::Production,
+        ..connection(1)
+    };
+    connections.create(production).await.unwrap();
+    let expected = AccessLevels {
+        connection: connection_id(1),
+        levels: Levels::for_environment(Environment::Production),
+    };
+    assert_eq!(
+        connections.load_levels().await.unwrap(),
+        [Checked::Trusted(expected)]
+    );
+
+    let development = Connection {
+        environment: Environment::Development,
+        ..connection(1)
+    };
+    connections.update(development).await.unwrap();
+    assert_eq!(
+        connections.load_levels().await.unwrap(),
+        [Checked::Trusted(expected)]
+    );
+
+    let edited = AccessLevels {
+        levels: Levels {
+            read: Effect::Allow,
+            ..expected.levels
+        },
+        ..expected
+    };
+    connections.set_levels(edited).await.unwrap();
+    assert_eq!(
+        connections.load_levels().await.unwrap(),
+        [Checked::Trusted(edited)]
+    );
+}
+
+/// As after an update of the app that writes the same identity in another way.
+#[tokio::test]
+async fn marking_an_agent_used_keeps_its_identity_as_saved() {
+    let (test, _connections, agents) = sample().await;
+    test.execute(
+        r#"update agents set
+               identity = replace(identity, '{"kind"', '{ "kind"'),
+               seal = cast(replace(cast(seal as text), '{\"kind\"', '{ \"kind\"') as blob)"#,
+    );
+    let used = AgentUse {
+        agent: agent_id(1),
+        at: NOW + Duration::DAY,
+    };
+    agents.mark_used(used).await.unwrap();
+    assert_eq!(
+        agents.load_agents().await.unwrap(),
+        [Checked::Trusted(Agent {
+            last_used_at: used.at,
+            ..agent(1, &[connection_id(1)])
+        })]
+    );
+}
+
+#[tokio::test]
+async fn marking_an_agent_used_ignores_other_agents() {
+    let (test, _connections, agents) = sample().await;
+    agents.save(agent(2, &[])).await.unwrap();
+    test.execute(&format!(
+        "update agents set id = 'unreadable' where id = '{}'",
+        agent_id(2).0
+    ));
+    let used = AgentUse {
+        agent: agent_id(1),
+        at: NOW,
+    };
+    agents.mark_used(used).await.unwrap();
+    test.execute("delete from agents where id = 'unreadable'");
+    assert_eq!(
+        agents.load_agents().await.unwrap(),
+        [Checked::Trusted(Agent {
+            last_used_at: NOW,
+            ..agent(1, &[connection_id(1)])
+        })]
+    );
+}

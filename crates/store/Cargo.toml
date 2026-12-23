@@ -4,5 +4,20 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[dependencies]
+datawicket-access.workspace = true
+datawicket-core.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+time.workspace = true
+tokio = { workspace = true, features = ["rt"] }
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
 [lints]
 workspace = true

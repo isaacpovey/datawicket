@@ -1,0 +1,221 @@
+use std::collections::BTreeSet;
+
+use datawicket_core::{
+    agent::AgentIdentity,
+    connection::{AgentId, ConnectionId},
+    seal::Seal,
+};
+use rusqlite::{Row, params};
+use serde::Serialize;
+use time::OffsetDateTime;
+
+use crate::{
+    Area, Checked, Store, StoreError,
+    column::{Json, Text, Timestamp},
+    store::{Scope, require_row_changed},
+};
+
+#[derive(Clone)]
+pub struct Agents {
+    pub(crate) store: Store,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Agent {
+    pub id: AgentId,
+    pub name: String,
+    pub identity: AgentIdentity,
+    pub created_at: OffsetDateTime,
+    pub last_used_at: OffsetDateTime,
+    pub blocked: bool,
+    pub connections: BTreeSet<ConnectionId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgentUse {
+    pub agent: AgentId,
+    pub at: OffsetDateTime,
+}
+
+struct StoredAgent {
+    agent: Agent,
+    /// Sealed as the saved text, so a new field in `AgentIdentity` does not break old seals.
+    identity: String,
+    seal: Seal,
+}
+
+impl Agents {
+    pub fn new(store: Store) -> Self {
+        Self { store }
+    }
+
+    pub async fn load_agents(&self) -> Result<Vec<Checked<Agent, AgentId>>, StoreError> {
+        self.store.read(load_agents).await
+    }
+
+    /// Adds the agent or replaces everything about it, whether or not its seal was good.
+    pub async fn save(&self, agent: Agent) -> Result<(), StoreError> {
+        self.store
+            .write(&[Area::Agents], move |scope| write_agent(scope, &agent))
+            .await
+    }
+
+    pub async fn mark_used(&self, used: AgentUse) -> Result<(), StoreError> {
+        self.store
+            .write(&[Area::Agents], move |scope| mark_used(scope, used))
+            .await
+    }
+
+    /// Takes its temporary grants with it.
+    pub async fn delete(&self, id: AgentId) -> Result<(), StoreError> {
+        self.store
+            .write(&[Area::Agents], move |scope| {
+                let deleted = scope
+                    .sql
+                    .execute("delete from agents where id = ?1", [Text(id)])?;
+                require_row_changed(deleted)
+            })
+            .await
+    }
+}
+
+/// Agents whose seal is good. Only these may be sealed again without asking the user.
+pub(crate) fn trusted_agents(scope: &Scope<'_>) -> Result<Vec<Agent>, StoreError> {
+    let trusted = load_agents(scope)?
+        .into_iter()
+        .filter_map(|checked| match checked {
+            Checked::Trusted(agent) => Some(agent),
+            Checked::Tampered(_) => None,
+        })
+        .collect();
+    Ok(trusted)
+}
+
+fn load_agents(scope: &Scope<'_>) -> Result<Vec<Checked<Agent, AgentId>>, StoreError> {
+    let mut statement = scope.sql.prepare("select * from agents order by id")?;
+    let agents = statement.query_and_then([], |row| {
+        Ok(match check_agent(scope, row)? {
+            Checked::Trusted(stored) => Checked::Trusted(stored.agent),
+            Checked::Tampered(id) => Checked::Tampered(id),
+        })
+    })?;
+    agents.collect()
+}
+
+fn check_agent(
+    scope: &Scope<'_>,
+    row: &Row<'_>,
+) -> Result<Checked<StoredAgent, AgentId>, StoreError> {
+    let Text(id) = row.get("id")?;
+    let connections = connections_of(scope, id)?;
+    match connections.and_then(|connections| read_agent(row, connections)) {
+        Ok(stored)
+            if scope.is_sealed(&content(&stored.agent, &stored.identity), &stored.seal)? =>
+        {
+            Ok(Checked::Trusted(stored))
+        }
+        Ok(_) | Err(_) => Ok(Checked::Tampered(id)),
+    }
+}
+
+/// The inner error is an id that is not one, which only an outside change can cause.
+fn connections_of(
+    scope: &Scope<'_>,
+    agent: AgentId,
+) -> Result<rusqlite::Result<BTreeSet<ConnectionId>>, StoreError> {
+    let mut statement = scope
+        .sql
+        .prepare_cached("select connection_id from agent_connections where agent_id = ?1")?;
+    let ids: Vec<_> = statement
+        .query_map([Text(agent)], |row| Ok(row.get(0)))?
+        .collect::<Result<_, _>>()?;
+    Ok(ids.into_iter().map(|id| id.map(|Text(id)| id)).collect())
+}
+
+fn read_agent(row: &Row<'_>, connections: BTreeSet<ConnectionId>) -> rusqlite::Result<StoredAgent> {
+    let Json(identity) = row.get("identity")?;
+    Ok(StoredAgent {
+        agent: Agent {
+            id: row.get::<_, Text<_>>("id")?.0,
+            name: row.get("name")?,
+            identity,
+            created_at: row.get::<_, Timestamp>("created_at")?.0,
+            last_used_at: row.get::<_, Timestamp>("last_used_at")?.0,
+            blocked: row.get("blocked")?,
+            connections,
+        },
+        identity: row.get("identity")?,
+        seal: Seal(row.get("seal")?),
+    })
+}
+
+pub(crate) fn write_agent(scope: &Scope<'_>, agent: &Agent) -> Result<(), StoreError> {
+    let identity = serde_json::to_string(&agent.identity)?;
+    scope.sql.execute(
+        "insert into agents (id, name, identity, created_at, last_used_at, blocked, seal)
+         values (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         on conflict (id) do update set
+             name = excluded.name, identity = excluded.identity, created_at = excluded.created_at,
+             last_used_at = excluded.last_used_at, blocked = excluded.blocked, seal = excluded.seal",
+        params![
+            Text(agent.id),
+            agent.name,
+            identity,
+            Timestamp(agent.created_at),
+            Timestamp(agent.last_used_at),
+            agent.blocked,
+            scope.seal(&content(agent, &identity))?,
+        ],
+    )?;
+    scope.sql.execute(
+        "delete from agent_connections where agent_id = ?1",
+        [Text(agent.id)],
+    )?;
+    let mut statement = scope
+        .sql
+        .prepare("insert into agent_connections (agent_id, connection_id) values (?1, ?2)")?;
+    for connection in &agent.connections {
+        statement.execute(params![Text(agent.id), Text(connection)])?;
+    }
+    Ok(())
+}
+
+fn mark_used(scope: &Scope<'_>, AgentUse { agent: id, at }: AgentUse) -> Result<(), StoreError> {
+    let mut statement = scope.sql.prepare("select * from agents where id = ?1")?;
+    let checked = statement
+        .query_and_then([Text(id)], |row| check_agent(scope, row))?
+        .next()
+        .ok_or(StoreError::NotFound)??;
+    let Checked::Trusted(StoredAgent {
+        agent, identity, ..
+    }) = checked
+    else {
+        return Err(StoreError::Tampered);
+    };
+    let used = Agent {
+        last_used_at: at,
+        ..agent
+    };
+    scope.sql.execute(
+        "update agents set last_used_at = ?2, seal = ?3 where id = ?1",
+        params![
+            Text(id),
+            Timestamp(at),
+            scope.seal(&content(&used, &identity))?
+        ],
+    )?;
+    Ok(())
+}
+
+fn content(agent: &Agent, identity: &str) -> impl Serialize {
+    (
+        "agents",
+        agent.id,
+        &agent.name,
+        identity,
+        agent.created_at.unix_timestamp_nanos(),
+        agent.last_used_at.unix_timestamp_nanos(),
+        agent.blocked,
+        &agent.connections,
+    )
+}
