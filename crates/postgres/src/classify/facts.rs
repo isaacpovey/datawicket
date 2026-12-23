@@ -125,6 +125,13 @@ impl Facts {
                 .collect::<Result<_, _>>()?,
         })
     }
+
+    pub(crate) fn calls_volatile(&self) -> bool {
+        self.reached.iter().any(|reached| match &reached.thing {
+            Thing::Function(function) => function.is_volatile,
+            Thing::Relation(_) | Thing::Type => false,
+        })
+    }
 }
 
 impl Settings {

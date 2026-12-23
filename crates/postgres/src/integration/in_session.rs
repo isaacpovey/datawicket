@@ -48,7 +48,7 @@ impl Gate for Recorder {
 
 impl Console {
     /// The label of the last statement that reached the gate.
-    async fn label(&self, source: &str) -> Operation {
+    pub async fn label(&self, source: &str) -> Operation {
         let recorder = Arc::new(Recorder::default());
         let request = RunRequest {
             gate: recorder.clone(),

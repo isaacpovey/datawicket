@@ -4,12 +4,15 @@ mod decode;
 mod engine;
 mod error;
 mod outbox;
+mod preview;
 mod reader;
 mod rows;
 mod run;
 mod session;
 mod tab;
+mod table;
 mod tls;
+mod tree;
 mod url;
 
 #[cfg(test)]

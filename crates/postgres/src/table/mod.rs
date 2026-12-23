@@ -1,0 +1,80 @@
+use tokio_postgres::{
+    Client, Row,
+    types::{ToSql, Type},
+};
+
+const RELATION: &str = include_str!("relation.sql");
+const UNIQUE_KEYS: &str = include_str!("unique_keys.sql");
+
+/// What the server says about a relation with columns.
+pub(crate) struct Table {
+    pub columns: Vec<TableColumn>,
+    pub unique_keys: Vec<UniqueKey>,
+    /// `false` for a view or a foreign table.
+    pub is_table: bool,
+    /// A rule can turn a change to this table into anything else.
+    pub has_rules: bool,
+}
+
+pub(crate) struct TableColumn {
+    pub name: String,
+    /// Can be used in a cast.
+    pub type_name: String,
+}
+
+pub(crate) struct UniqueKey {
+    pub columns: Vec<String>,
+    pub is_primary: bool,
+}
+
+pub(crate) struct TableName<'a> {
+    pub schema: Option<&'a str>,
+    pub name: &'a str,
+}
+
+impl Table {
+    /// `None` when there is no such relation.
+    pub(crate) async fn look_up(
+        client: &Client,
+        name: &TableName<'_>,
+    ) -> Result<Option<Self>, tokio_postgres::Error> {
+        let asked: [(&(dyn ToSql + Sync), Type); 2] =
+            [(&name.schema, Type::TEXT), (&name.name, Type::TEXT)];
+        let (relation, unique_keys) = tokio::try_join!(
+            client.query_typed_opt(RELATION, &asked),
+            client.query_typed(UNIQUE_KEYS, &asked),
+        )?;
+        let Some(relation) = relation else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            columns: columns(&relation)?,
+            unique_keys: unique_keys
+                .iter()
+                .map(unique_key)
+                .collect::<Result<_, _>>()?,
+            is_table: relation.try_get("is_table")?,
+            has_rules: relation.try_get("has_rules")?,
+        }))
+    }
+
+    pub(crate) fn column(&self, name: &str) -> Option<&TableColumn> {
+        self.columns.iter().find(|column| column.name == name)
+    }
+}
+
+fn columns(relation: &Row) -> Result<Vec<TableColumn>, tokio_postgres::Error> {
+    let names: Vec<String> = relation.try_get("columns")?;
+    let type_names: Vec<String> = relation.try_get("type_names")?;
+    let columns = names.into_iter().zip(type_names);
+    Ok(columns
+        .map(|(name, type_name)| TableColumn { name, type_name })
+        .collect())
+}
+
+fn unique_key(row: &Row) -> Result<UniqueKey, tokio_postgres::Error> {
+    Ok(UniqueKey {
+        columns: row.try_get("columns")?,
+        is_primary: row.try_get("is_primary")?,
+    })
+}

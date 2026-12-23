@@ -5,6 +5,7 @@ mod in_session;
 mod labels;
 mod memory;
 mod notices;
+mod preview;
 mod read_only;
 mod run;
 mod server;

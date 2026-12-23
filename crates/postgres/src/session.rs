@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    pin::pin,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
@@ -22,8 +23,9 @@ use tokio_postgres::Client;
 use crate::{
     classify::statements,
     connection::{CONNECT_TIMEOUT, Connection, Connector},
-    error::during_own_query,
+    error::{PostgresError, during_own_query},
     outbox::Channel,
+    preview,
     tab::{Tab, TabRun},
 };
 
@@ -38,8 +40,10 @@ pub(crate) struct PostgresSession {
 }
 
 struct Connections {
-    /// For everything that does not belong to a tab.
+    /// For everything that does not belong to a tab or need a transaction.
     shared: Arc<Client>,
+    /// For one transaction at a time, because everyone's queries mix on the shared one.
+    spare: Option<Connection>,
     tabs: HashMap<TabId, Tab>,
 }
 
@@ -51,6 +55,7 @@ impl PostgresSession {
             server,
             connections: Mutex::new(Some(Connections {
                 shared: Arc::new(client),
+                spare: None,
                 tabs: HashMap::new(),
             })),
         })
@@ -61,6 +66,34 @@ impl PostgresSession {
             Some(connections) => Ok(Arc::clone(&connections.shared)),
             None => Err(EngineError::Lost),
         }
+    }
+
+    /// Lends a connection that nobody else uses meanwhile. It is only used again after a
+    /// success, so whatever a failure left behind ends with it.
+    async fn with_spare<T>(
+        &self,
+        work: impl AsyncFnOnce(&mut Client) -> Result<T, PostgresError>,
+    ) -> Result<T, EngineError> {
+        let spare = self
+            .connections()
+            .as_mut()
+            .ok_or(EngineError::Lost)?
+            .spare
+            .take()
+            .filter(|spare| !spare.client.is_closed());
+        let mut spare = match spare {
+            Some(spare) => spare,
+            None => self.connector.open().await?,
+        };
+        let outcome = {
+            let done = pin!(work(&mut spare.client));
+            spare.link.discard_notices_during(done).await
+        };
+        let outcome = outcome.map_err(|error| during_own_query(&error, preview::TIME_LIMIT))?;
+        if let Some(connections) = self.connections().as_mut() {
+            connections.spare = Some(spare);
+        }
+        Ok(outcome)
     }
 
     fn runs_of(&self, tab: TabId) -> Result<mpsc::Sender<TabRun>, EngineError> {
@@ -128,7 +161,7 @@ impl Session for PostgresSession {
         let operations = timeout(LABEL_TIMEOUT, labels)
             .await
             .or(Err(EngineError::TimedOut(LABEL_TIMEOUT)))?
-            .map_err(|error| during_own_query(error, LABEL_TIMEOUT))?;
+            .map_err(|error| during_own_query(&error.into(), LABEL_TIMEOUT))?;
         Ok(Prepared {
             operations,
             complete: true,
@@ -151,8 +184,12 @@ impl Session for PostgresSession {
         })
     }
 
-    async fn preview(&self, _operation: &Operation) -> Result<Preview, EngineError> {
-        unsupported("previews")
+    async fn preview(&self, operation: &Operation) -> Result<Preview, EngineError> {
+        let work = async |client: &mut Client| preview::preview(client, operation).await;
+        match self.with_spare(work).await {
+            Err(EngineError::TimedOut(_)) => Ok(preview::unknown()),
+            outcome => outcome,
+        }
     }
 
     fn plan_edits(&self, _edits: &[RowEdit]) -> Result<Vec<PlannedEdit>, EngineError> {

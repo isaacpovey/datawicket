@@ -19,11 +19,13 @@ pub(crate) enum PostgresError {
     Parameters,
     #[error("the server lost the query's portal")]
     MissingPortal,
+    #[error("SQL that cannot be written again")]
+    NotRebuilt,
 }
 
 /// For a query the user did not write.
-pub(crate) fn during_own_query(error: tokio_postgres::Error, time_limit: Duration) -> EngineError {
-    PostgresError::Server(error).during(&Attempt {
+pub(crate) fn during_own_query(error: &PostgresError, time_limit: Duration) -> EngineError {
+    error.during(&Attempt {
         source: "",
         start: 0,
         time_limit,
@@ -43,7 +45,11 @@ impl PostgresError {
     pub(crate) fn leaves_connection_usable(&self) -> bool {
         match self {
             Self::Server(error) => error.as_db_error().is_some_and(|error| !is_fatal(error)),
-            Self::Cancelled | Self::TimedOut | Self::OpenTransaction | Self::Parameters => true,
+            Self::Cancelled
+            | Self::TimedOut
+            | Self::OpenTransaction
+            | Self::Parameters
+            | Self::NotRebuilt => true,
             Self::Unresponsive | Self::MissingPortal => false,
         }
     }
@@ -57,7 +63,9 @@ impl PostgresError {
             Self::Cancelled => EngineError::Cancelled,
             Self::TimedOut => EngineError::TimedOut(attempt.time_limit),
             Self::Unresponsive => EngineError::Lost,
-            Self::OpenTransaction | Self::Parameters => EngineError::Unsupported(self.to_string()),
+            Self::OpenTransaction | Self::Parameters | Self::NotRebuilt => {
+                EngineError::Unsupported(self.to_string())
+            }
             Self::MissingPortal => EngineError::Driver(self.to_string()),
         }
     }
