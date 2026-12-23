@@ -38,7 +38,7 @@ Rules for the agent:
 
 ## Tasks
 
-Issue numbers match task numbers: T05 is #5. Everything in a wave can run at the same time once its dependencies are merged.
+Issue numbers match task numbers: T05 is #5. T29 was added later and is #41. Everything in a wave can run at the same time once its dependencies are merged.
 
 | Issue | Task | Needs | Size |
 |---|---|---|---|
@@ -68,8 +68,9 @@ Issue numbers match task numbers: T05 is #5. Everything in a wave can run at the
 | [#20](https://github.com/isaacpovey/datawicket/issues/20) | [T20 Table and collection data](tasks/T20-data-view.md) | T10 to T13, T16 | L |
 | [#21](https://github.com/isaacpovey/datawicket/issues/21) | [T21 Structure and schema views](tasks/T21-structure.md) | T10, T12, T16 | M |
 | [#22](https://github.com/isaacpovey/datawicket/issues/22) | [T22 Palette, history and saved queries](tasks/T22-palette.md) | T16 | M |
+| [#41](https://github.com/isaacpovey/datawicket/issues/41) | [T29 Script process](tasks/T29-script-process.md) | T07 | M |
 | | **Wave 4: agents** | | |
-| [#23](https://github.com/isaacpovey/datawicket/issues/23) | [T23 Broker and approvals](tasks/T23-broker.md) | T09, T11, T13, T14 | L |
+| [#23](https://github.com/isaacpovey/datawicket/issues/23) | [T23 Broker and approvals](tasks/T23-broker.md) | T09, T11, T13, T14, T29 | L |
 | [#24](https://github.com/isaacpovey/datawicket/issues/24) | [T24 MCP tools](tasks/T24-mcp.md) | T23 | M |
 | [#25](https://github.com/isaacpovey/datawicket/issues/25) | [T25 Agents page and connect sheet](tasks/T25-agents-ui.md) | T15, T23 | M |
 | [#26](https://github.com/isaacpovey/datawicket/issues/26) | [T26 Approvals and background use](tasks/T26-approvals-ui.md) | T16, T23 | M |

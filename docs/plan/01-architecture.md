@@ -152,7 +152,8 @@ Compiled together on macOS 27 with cargo 1.100:
 | gpui-component | 1.1.0 | Table, tree, editor, command, dialog, sidebar. Pin exactly |
 | tokio-postgres | 0.7.19 | with tokio-postgres-rustls 0.14.0 |
 | mongodb | 3.11.0 | no default features, which bring in bson 2; `aws-auth`, `bson-3`, `compat-3-3-0`, `dns-resolver`, `rustls-tls` |
-| rquickjs | 0.15.0 | |
+| rquickjs | 0.15.0 | feature `macro` |
+| tree-sitter, tree-sitter-javascript | 0.27.3, 0.23.1 | The grammar must be the version gpui-component uses. Two copies would clash at link time |
 | pg_query | 18.1.0 | Postgres's own parser |
 | rmcp | 3.17.0 | features `server`, `transport-async-rw` |
 | russh | 0.67.1 | crypto from `aws-lc-rs`, default features off |
