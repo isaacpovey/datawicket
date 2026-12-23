@@ -22,6 +22,7 @@ on_each_version!(
     rows_before_and_after,
     new_rows,
     nothing_volatile_is_called,
+    nothing_volatile_is_planned,
     everything_else_is_an_estimate,
     names_that_need_quotes,
     another_tab_may_mean_another_table,
@@ -237,11 +238,7 @@ async fn nothing_volatile_is_called(server: Server) {
         .setup(
             "create function quietly(int) returns int language plpgsql volatile as
              $$ begin perform pg_sleep(60); return $1; end $$;
-             create view slow_orders as select quietly(id) as id from orders;
-             create function planned() returns bigint language sql immutable
-             begin atomic select nextval('orders_id_seq'); end;
-             create domain checked as int check (quietly(value) > 0);
-             create table lines (id int, amount checked)",
+             create view slow_orders as select quietly(id) as id from orders",
         )
         .await;
     for (source, matched) in [
@@ -277,7 +274,21 @@ async fn nothing_volatile_is_called(server: Server) {
             "{source}"
         );
     }
-    // The planner may call it, so not even an estimate is safe.
+}
+
+/// Not even an estimate is safe when the planner may call it.
+async fn nothing_volatile_is_planned(server: Server) {
+    let console = Console::with_orders(&server).await;
+    console
+        .setup(
+            "create function planned() returns bigint language sql immutable
+             begin atomic select nextval('orders_id_seq'); end;
+             create function quietly(int) returns int language plpgsql volatile as
+             $$ begin perform pg_sleep(60); return $1; end $$;
+             create domain checked as int check (quietly(value) > 0);
+             create table lines (id int, amount checked)",
+        )
+        .await;
     for source in [
         "select planned()",
         "delete from orders where id = planned()",
