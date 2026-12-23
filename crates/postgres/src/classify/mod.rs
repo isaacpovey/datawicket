@@ -13,7 +13,7 @@ use facts::Facts;
 pub(crate) use parse::{Parsed, parse_one, read};
 
 /// Splits a source into statements and reads each one, without asking the server.
-/// The parser blocks, and takes seconds for the largest source it accepts.
+/// That blocks, for a good part of a second with the largest source it accepts.
 pub(crate) async fn statements(source: String) -> Vec<Parsed> {
     let whole = source.clone();
     let reading = tokio::task::spawn_blocking(move || read(&source));

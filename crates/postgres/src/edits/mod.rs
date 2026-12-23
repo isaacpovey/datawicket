@@ -14,6 +14,7 @@ use crate::{
     classify,
     error::{PostgresError, during_own_query},
     table::{Table, TableName},
+    tree,
 };
 
 /// Mostly for waiting until someone else's transaction lets go of a row.
@@ -24,7 +25,7 @@ pub(crate) fn plan(edits: &[RowEdit]) -> Result<Vec<PlannedEdit>, EngineError> {
         .iter()
         .map(|edit| {
             Ok(PlannedEdit {
-                source: statement(edit, &mut Literals)?,
+                source: tree::to_shown_sql(statement(edit, &mut Literals)?)?,
             })
         })
         .collect::<Result<_, PostgresError>>()
@@ -71,13 +72,13 @@ struct Prepared {
 
 impl Prepared {
     async fn of(edit: &RowEdit, client: &Client) -> Result<Self, PostgresError> {
-        let shown = statement(edit, &mut Literals)?;
+        let shown = tree::to_shown_sql(statement(edit, &mut Literals)?)?;
         let table = table(edit, client).await?;
         let mut parameters = Parameters {
             table: &table,
             bound: vec![],
         };
-        let sql = statement(edit, &mut parameters)?;
+        let sql = tree::to_sql(statement(edit, &mut parameters)?)?;
         let bound = parameters.bound;
         let label = classify::label_one(&sql, client).await?;
         Ok(Self {

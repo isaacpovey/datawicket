@@ -27,6 +27,7 @@ on_each_version!(
     rows_without_a_key,
     keys_that_are_not_primary,
     names_and_values_that_need_quotes,
+    a_long_value,
     the_gate_sees_what_the_user_saw,
     values_the_column_refuses,
 );
@@ -340,6 +341,20 @@ async fn names_and_values_that_need_quotes(server: Server) {
         .await;
     let planned = console.session.plan_edits(&[change]).unwrap();
     assert_eq!(console.run(&planned[0].source).await.affected, [Some(1)]);
+}
+
+async fn a_long_value(server: Server) {
+    let console = Console::open(&server).await;
+    console.setup(ORDERS).await;
+    let status = text(&"/*".repeat(1024 * 1024));
+    let change = RowChange::Update {
+        key: id(1),
+        fields: vec![field(("status", text("open"), status.clone()))],
+    };
+    let edits = vec![edit("orders", change)];
+    assert!(console.session.plan_edits(&edits).is_ok());
+    assert_eq!(console.save(edits).await, Ok(()));
+    assert_eq!(console.statuses().await[0], status);
 }
 
 /// Refuses the second operation.

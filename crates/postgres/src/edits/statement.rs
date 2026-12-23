@@ -93,9 +93,12 @@ fn byte_order(text: Node) -> Node {
     })))
 }
 
-pub(super) fn statement(edit: &RowEdit, values: &mut impl Values) -> Result<String, PostgresError> {
+pub(super) fn statement(
+    edit: &RowEdit,
+    values: &mut impl Values,
+) -> Result<NodeEnum, PostgresError> {
     let relation = Some(relation(&edit.object)?);
-    tree::to_sql(match &edit.change {
+    Ok(match &edit.change {
         RowChange::Insert { fields } => NodeEnum::InsertStmt(Box::new(InsertStmt {
             relation,
             cols: fields

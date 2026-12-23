@@ -27,22 +27,36 @@ const POSITIONS: &[&str] = &[
 
 /// Fails when the SQL does not mean the same as the tree.
 pub(crate) fn to_sql(statement: NodeEnum) -> Result<String, PostgresError> {
-    let tree = ParseResult {
+    let tree = only(statement);
+    let sql = write(&tree)?;
+    let read_back = pg_query::parse(&sql, ParserOptions::default())
+        .or(Err(PostgresError::NotRebuilt))?
+        .protobuf;
+    match (meaning(&read_back), meaning(&tree)) {
+        (Some(written), Some(meant)) if written == meant => Ok(sql),
+        _ => Err(PostgresError::NotRebuilt),
+    }
+}
+
+/// SQL that is only shown. It is not read back, because it may hold a value of any size and is
+/// written on the UI thread.
+pub(crate) fn to_shown_sql(statement: NodeEnum) -> Result<String, PostgresError> {
+    write(&only(statement))
+}
+
+fn only(statement: NodeEnum) -> ParseResult {
+    ParseResult {
         version: 0,
         stmts: vec![RawStmt {
             stmt: Some(Box::new(node(statement))),
             stmt_location: 0,
             stmt_len: 0,
         }],
-    };
-    let rebuilt = || {
-        let sql = pg_query::deparse(&tree, DeparseOptions::default()).ok()?;
-        let read_back = pg_query::parse(&sql, ParserOptions::default())
-            .ok()?
-            .protobuf;
-        (meaning(&read_back)? == meaning(&tree)?).then_some(sql)
-    };
-    rebuilt().ok_or(PostgresError::NotRebuilt)
+    }
+}
+
+fn write(tree: &ParseResult) -> Result<String, PostgresError> {
+    pg_query::deparse(tree, DeparseOptions::default()).or(Err(PostgresError::NotRebuilt))
 }
 
 fn meaning(tree: &ParseResult) -> Option<Json> {
