@@ -31,7 +31,7 @@ Source: `https://github.com/0xErwin1/dbflux`, commit `9494af22a552e5fe50c557373b
 
 - Sign the **real** RDS host and port, even when the socket goes to a tunnel on 127.0.0.1.
 - For Postgres through a tunnel, keep `host` as the RDS name and set `hostaddr` to 127.0.0.1. TLS then checks the right name.
-- URL-encode the database user before signing. The SDK inserts it as is.
+- Pass the database user to the SDK as is. `aws-sdk-rds` 1.171.0 URL-encodes it, so encoding it first signs the wrong name.
 - A named profile must beat `AWS_ACCESS_KEY_ID` in the environment. Otherwise you sign in to the wrong account.
 - RDS tokens last 15 minutes and are only checked at sign-in. Make one per connection; never cache.
 - IAM always needs verified TLS. Refuse to save anything else.
