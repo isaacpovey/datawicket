@@ -4,7 +4,7 @@ use datawicket_core::{
     browse::{BrowseRequest, Page, PageContent},
     catalog::ObjectKind,
     engine::Gate,
-    operation::Operation,
+    operation::{Operation, Trait},
     value::Value,
 };
 use mongodb::bson::{Document, RawDocument, RawDocumentBuf, doc};
@@ -100,6 +100,10 @@ impl Catalog {
         let object = &reading.request.object;
         let Label { risk, traits, .. } =
             filter_label(&reading.filter).and(Label::of_reading(in_view));
+        // Often a typing mistake, which a refusal would not explain
+        if traits.contains(&Trait::NotUnderstood) {
+            return Err(CatalogError::UnknownOperator);
+        }
         Ok(Operation {
             summary: format!("find {}", Namespace::of(object)?.collection),
             source: self.source(reading)?,

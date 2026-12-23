@@ -32,6 +32,8 @@ pub(crate) enum CatalogError {
     NotDescribed,
     #[error(transparent)]
     Filter(#[from] FilterError),
+    #[error("the filter has an operator that DataWicket does not know")]
+    UnknownOperator,
     #[error(transparent)]
     Value(#[from] ValueError),
     #[error("sorting by a field whose name is empty, has a dot or starts with $")]
@@ -77,6 +79,11 @@ impl CatalogError {
                 position: None,
             },
             Self::Filter(error) => error.into(),
+            Self::UnknownOperator => EngineError::Query {
+                message: self.to_string(),
+                code: None,
+                position: None,
+            },
             Self::AnswerTooLarge
             | Self::NotDescribed
             | Self::Value(_)
