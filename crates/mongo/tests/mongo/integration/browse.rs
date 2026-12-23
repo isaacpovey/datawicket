@@ -159,6 +159,7 @@ async fn pages_hold_every_document_once(version: &str) {
         ("nested", "v.n"),
         ("nested", "v.n.m"),
         ("ids", "_id"),
+        ("ids", "_id.a"),
         ("names", "name"),
         ("names", "_id"),
     ] {
@@ -333,7 +334,9 @@ async fn large_values_to_sort_by(version: &str) {
     server
         .script(
             r#"for (const [_id, size] of [9, 15.9, 9, 9, 15.9].entries())
-                 db.large.insertOne({ _id, text: "x".repeat(size * 1024 * 1024) });"#,
+                 db.large.insertOne({ _id, text: "x".repeat(size * 1024 * 1024) });
+               for (const [n, size] of [9, 12, 9, 9, 12].entries())
+                 db.large_ids.insertOne({ _id: { name: "x".repeat(size * 1024 * 1024), n } });"#,
         )
         .await;
     let session = &*ready(direct(target(vec![server.address().await])), None).await;
@@ -345,4 +348,20 @@ async fn large_values_to_sort_by(version: &str) {
         let ids = Pages { session, request }.all().await;
         assert_eq!(ids, expected.map(Value::Int32));
     }
+    for (sort, expected) in [
+        (ascending(&["_id", "name"]), [0, 2, 3, 1, 4]),
+        (descending(&["_id", "name"]), [4, 1, 3, 2, 0]),
+    ] {
+        let request = sorted("large_ids", sort);
+        let ids = Pages { session, request }.all().await;
+        let numbers: Vec<_> = ids.iter().map(number_inside).collect();
+        assert_eq!(numbers, expected.map(Value::Int32));
+    }
+}
+
+fn number_inside(id: &Value) -> Value {
+    let Value::Document(fields) = id else {
+        panic!("{id:?}");
+    };
+    fields.last().unwrap().1.clone()
 }

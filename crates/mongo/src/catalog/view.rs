@@ -198,6 +198,7 @@ mod tests {
             rawdoc! { "name": "a", "type": "view" },
             rawdoc! { "name": "a", "type": "view", "options": { "pipeline": [] } },
             rawdoc! { "name": "a" },
+            rawdoc! { "name": "a", "type": "new", "options": {} },
         ] {
             assert_eq!(read_by(&listed), None);
         }

@@ -197,6 +197,9 @@ impl Answers {
     }
 
     fn page(self, order: &Order) -> Result<Page, CatalogError> {
+        if self.keys.is_next {
+            return Err(CatalogError::Malformed);
+        }
         let next = match self.kept.last() {
             Some(document) if self.has_more => {
                 let key = self.keys.last.as_deref();
@@ -259,6 +262,26 @@ mod tests {
             let source = Catalog::of("activity".to_owned()).browse_source(&request(kind, sort));
             let expected = format!("db.getCollection(\"carts\").find({{}}){expected}.limit(5)");
             assert_eq!(source.ok(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn a_document_without_its_key_is_refused() {
+        let request = request(ObjectKind::Collection, Some(("a", false)));
+        let order = Order::of(request.sort.as_ref(), CollectionKind::Collection).unwrap();
+        let document = rawdoc! { "_id": 1, "a": 2 };
+        let key = rawdoc! { "value": 2, "id": 1 };
+        for (sent, is_whole) in [
+            (&[&document, &key][..], true),
+            (&[&document], false),
+            (&[&document, &key, &document], false),
+        ] {
+            let mut answers = Answers::up_to(5, &order);
+            for answer in sent {
+                assert!(answers.take(answer).is_continue());
+            }
+            let page = answers.page(&order);
+            assert_eq!(page.is_ok(), is_whole, "{page:?}");
         }
     }
 

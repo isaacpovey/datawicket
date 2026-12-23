@@ -29,8 +29,8 @@ impl CollectionKind {
         match listed.get_str("type") {
             Ok("view") => Ok(Self::View),
             Ok("timeseries") => Ok(Self::TimeSeries),
-            Ok(_) => Ok(Self::Collection),
-            Err(_) => Err(CatalogError::Malformed),
+            Ok("collection") => Ok(Self::Collection),
+            Ok(_) | Err(_) => Err(CatalogError::Malformed),
         }
     }
 
@@ -117,7 +117,18 @@ pub(super) fn shell_database(database: &str, default_database: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use mongodb::bson::rawdoc;
+
     use super::*;
+
+    #[test]
+    fn a_kind_that_is_not_known_is_refused() {
+        let kind = |name: &str| CollectionKind::of(&rawdoc! { "type": name }).ok();
+        assert_eq!(kind("collection"), Some(CollectionKind::Collection));
+        assert_eq!(kind("timeseries"), Some(CollectionKind::TimeSeries));
+        assert_eq!(kind("view"), Some(CollectionKind::View));
+        assert_eq!(kind("new"), None);
+    }
 
     #[test]
     fn names_that_no_server_can_have_are_refused() {

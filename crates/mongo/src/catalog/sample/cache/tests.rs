@@ -104,6 +104,25 @@ async fn a_sample_that_was_taken_again_is_not_the_oldest() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn what_is_known_is_found_without_looking_at_the_rest() {
+    let source = Source::default();
+    source.recent("carts").await;
+    for number in 0..50_000 {
+        let namespace = Namespace {
+            database: "activity".to_owned(),
+            collection: format!("made_up_{number}"),
+        };
+        let empty = OnceCell::new_with(Some(Arc::new(sample(0))));
+        source.samples.slots().insert(namespace, Arc::new(empty));
+    }
+    let started = std::time::Instant::now();
+    for _ in 0..2000 {
+        assert_eq!(source.recent("carts").await, 1);
+    }
+    assert!(started.elapsed().as_secs() < 2, "{:?}", started.elapsed());
+}
+
+#[tokio::test(start_paused = true)]
 async fn samples_without_fields_have_a_limit_too() {
     let samples = Samples::default();
     for number in 0..100_000 {

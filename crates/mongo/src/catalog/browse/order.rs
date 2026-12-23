@@ -32,7 +32,18 @@ pub(super) enum Order {
 pub(super) struct ByField {
     path: String,
     direction: Direction,
-    has_ids: bool,
+    next: Next,
+}
+
+/// What says where the page after a document starts.
+#[derive(Clone, Copy)]
+enum Next {
+    /// There is no second page.
+    Nothing,
+    /// The path is inside the `_id`, so that has the value too. A key with both could be larger
+    /// than the server lets a document be.
+    Id,
+    Key,
 }
 
 /// The values of the last document of a page.
@@ -97,14 +108,17 @@ impl Order {
         };
         let path = sort_path(sort)?;
         let direction = Direction::of(sort);
-        Ok(match has_ids && path == ID {
-            true => Self::ById(direction),
-            false => Self::ByField(ByField {
-                path,
-                direction,
-                has_ids,
-            }),
-        })
+        let next = match (has_ids, sort.path.as_slice()) {
+            (false, _) => Next::Nothing,
+            (true, [name]) if name == ID => return Ok(Self::ById(direction)),
+            (true, [name, ..]) if name == ID => Next::Id,
+            (true, _) => Next::Key,
+        };
+        Ok(Self::ByField(ByField {
+            path,
+            direction,
+            next,
+        }))
     }
 
     pub(super) fn start(&self, after: Option<&PageKey>) -> Result<Start, CatalogError> {
@@ -112,16 +126,22 @@ impl Order {
             return Ok(Start::First);
         };
         let bson = |value| to_bson(value).or(Err(CatalogError::WrongPageKey));
-        match (self, values.as_slice()) {
-            (Self::AsItIs | Self::ByField(ByField { has_ids: false, .. }), []) => {
-                Err(CatalogError::NothingToPageBy)
-            }
-            (Self::ById(_), [id]) => Ok(Start::AfterId(bson(id)?)),
-            (Self::ByField(ByField { has_ids: true, .. }), [value, id]) => Ok(Start::AfterKey {
+        match (self.next(), values.as_slice()) {
+            (Next::Nothing, []) => Err(CatalogError::NothingToPageBy),
+            (Next::Id, [id]) => Ok(Start::AfterId(bson(id)?)),
+            (Next::Key, [value, id]) => Ok(Start::AfterKey {
                 value: bson(value)?,
                 id: bson(id)?,
             }),
-            (Self::AsItIs | Self::ById(_) | Self::ByField(_), _) => Err(CatalogError::WrongPageKey),
+            (Next::Nothing | Next::Id | Next::Key, _) => Err(CatalogError::WrongPageKey),
+        }
+    }
+
+    fn next(&self) -> Next {
+        match self {
+            Self::AsItIs => Next::Nothing,
+            Self::ById(_) => Next::Id,
+            Self::ByField(field) => field.next,
         }
     }
 
@@ -133,7 +153,7 @@ impl Order {
             Self::ByField(field) => {
                 let sign = field.direction.sign();
                 let mut sort = doc! { &field.path: sign };
-                if field.has_ids {
+                if field.next.has_ids() {
                     sort.insert(ID, sign);
                 }
                 Some(sort)
@@ -163,9 +183,9 @@ impl Order {
 
     /// Whether each document is followed by its key, as a result of its own.
     pub(super) fn sends_keys(&self) -> bool {
-        match self {
-            Self::ByField(field) => field.has_ids,
-            Self::ById(_) | Self::AsItIs => false,
+        match self.next() {
+            Next::Key => true,
+            Next::Nothing | Next::Id => false,
         }
     }
 
@@ -175,10 +195,10 @@ impl Order {
             Ok(Some(value)) => Ok(to_value(value)?),
             Ok(None) | Err(_) => Err(CatalogError::Malformed),
         };
-        Ok(PageKey(match self {
-            Self::AsItIs | Self::ByField(ByField { has_ids: false, .. }) => vec![],
-            Self::ById(_) => vec![value(last.document, ID)?],
-            Self::ByField(ByField { has_ids: true, .. }) => {
+        Ok(PageKey(match self.next() {
+            Next::Nothing => vec![],
+            Next::Id => vec![value(last.document, ID)?],
+            Next::Key => {
                 let key = last.key.ok_or(CatalogError::Malformed)?;
                 vec![value(key, VALUE)?, value(key, LAST)?]
             }
@@ -186,12 +206,21 @@ impl Order {
     }
 }
 
+impl Next {
+    fn has_ids(self) -> bool {
+        match self {
+            Self::Nothing => false,
+            Self::Id | Self::Key => true,
+        }
+    }
+}
+
 impl ByField {
     /// A filter's `$gt` only finds values of the same type, and a sort has its own rules for
     /// arrays and missing fields. So each document gets one key, and both use that.
     fn sorted(&self, start: Start) -> Vec<Document> {
-        let mut key = doc! { VALUE: sort_value(&self.path, self.direction) };
-        if self.has_ids {
+        let mut key = doc! { VALUE: sort_value(&format!("${}", self.path), self.direction) };
+        if self.next.has_ids() {
             key.insert(LAST, format!("${ID}"));
         }
         let keyed = doc! { "$replaceWith": { DOCUMENT: "$$ROOT", KEY: key } };
@@ -200,28 +229,39 @@ impl ByField {
                 let last = doc! { VALUE: value, LAST: id };
                 Some(matching(comes_after("$key", last.into(), self.direction)))
             }
-            Start::First | Start::AfterId(_) => None,
+            Start::AfterId(id) => Some(matching(self.comes_after_id(id))),
+            Start::First => None,
         };
         let sort = doc! { "$sort": { KEY: self.direction.sign() } };
         [keyed].into_iter().chain(after).chain([sort]).collect()
     }
 
+    /// For a path inside the `_id`. The server takes the value out of the last one again.
+    fn comes_after_id(&self, id: Bson) -> Document {
+        let last = format!("$$last.{}", self.path);
+        let key = doc! { VALUE: sort_value(&last, self.direction), LAST: "$$last._id" };
+        doc! { "$let": {
+            "vars": { "last": { "$literal": { ID: id } } },
+            "in": { self.direction.follows(): ["$key", key] },
+        } }
+    }
+
     /// A key can be nearly as large as its document. As one result, the two could be more than
     /// the server lets a document be.
     fn results(&self) -> Vec<Document> {
-        match self.has_ids {
-            true => vec![
+        match self.next {
+            Next::Key => vec![
                 doc! { "$project": { "both": ["$document", "$key"] } },
                 doc! { "$unwind": "$both" },
                 doc! { "$replaceWith": "$both" },
             ],
-            false => vec![doc! { "$replaceWith": "$document" }],
+            Next::Id | Next::Nothing => vec![doc! { "$replaceWith": "$document" }],
         }
     }
 }
 
 /// The value that the server would sort a document by: the first, in this direction, of all that
-/// the path leads to.
+/// the path leads to. The path starts with a `$`.
 fn sort_value(path: &str, direction: Direction) -> Document {
     let names: Vec<_> = path.split('.').collect();
     let (first, rest) = (names[0], &names[1..]);
@@ -229,7 +269,7 @@ fn sort_value(path: &str, direction: Direction) -> Document {
         0 => Bson::Undefined,
         _ => Bson::Null,
     };
-    let start = every(&format!("${first}"), &empty(rest.len()));
+    let start = every(first, &empty(rest.len()));
     let values = rest
         .iter()
         .enumerate()

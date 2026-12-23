@@ -59,6 +59,9 @@ impl Samples {
         take: impl Future<Output = Result<Sample, CatalogError>>,
     ) -> Result<Arc<Sample>, CatalogError> {
         let slot = self.slot(&wanted);
+        if let Some(known) = slot.get() {
+            return Ok(Arc::clone(known));
+        }
         let taken = slot
             .get_or_try_init(|| async { take.await.map(Arc::new) })
             .await;
