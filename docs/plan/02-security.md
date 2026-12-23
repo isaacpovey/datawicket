@@ -9,6 +9,7 @@
 | A copied token or config file | There is no token. The MCP config holds only a path |
 | Something edits our database to give itself access | Connections, grants and levels are sealed with a Keychain key |
 | Malicious text in your data steers the agent | Same as the first row. Results are marked as data |
+| While the app is closed, a program running as you takes the socket and poses as the app | None. The bridge does not check who holds the socket. That program sees what agents send and can answer falsely, but gets no access to your databases |
 
 Not covered: malware already running as you. It could drive a signed agent, or read an agent's own files. macOS gives an unsandboxed app no real defence against that, so we do not claim one.
 
@@ -36,15 +37,17 @@ This takes 5 to 30 ms. The first time macOS sees a certificate it also asks Appl
 | Identity | When | Saved as | Lapses after |
 |---|---|---|---|
 | Verified | Signed with a Developer ID, and not an interpreter | Team id + signing identifier | 90 days unused |
-| Unverified | Unsigned, ad hoc signed, or an interpreter (`node`, `python`, `bun`, `deno`, `ruby`, `java`, `perl`, `php` and shells that are not Apple's) | Path + code hash + script path | 30 days unused, or when the file changes |
+| Unverified | Signed ad hoc or without a Developer ID, or an interpreter (`node`, `python`, `bun`, `deno`, `ruby`, `java`, `perl`, `php` and shells that are not Apple's) | Path + code hash + script path | 30 days unused, or when the file changes |
 
 - The requirement for a verified agent is `anchor apple generic and identifier "<id>" and certificate leaf[subject.OU] = "<team>"`, plus Apple's two marks for a Developer ID certificate. Without those marks a free development certificate would do.
-- An interpreter is never verified, because its signature says nothing about the script it runs. The script is the first argument after a few options known to be harmless. Any other option, inline code or no script is refused, and so is a script that was changed after the agent started.
+- A program with no signature, or one that no longer matches its file, is refused.
+- An interpreter is never verified, because its signature says nothing about the script it runs. The script is the first argument after a few options known to be harmless, and needs a dot or a slash in its name, because a bare word can be a command of the interpreter. Any other option, inline code or no script is refused, and so is a script that was changed after the agent started.
 - If the parent has exited or cannot be read, refuse the connection.
 - Every process on the way up is identified by audit token. The kernel gives a process a new version each time it runs another program, and keeps the version its parent had when it was created. If the two differ, refuse: the id was reused, or a program started the bridge and then turned into a trusted agent.
-- Tools that are part of macOS, such as `xargs`, are refused. Access given to one would cover everything started through it.
+- Tools that are part of macOS, such as `xargs`, are refused. Access given to one would cover everything started through it. Apple's own interpreters, such as `perl`, are the exception: they are Unverified and tied to their script, like any other.
 - The connection ends when the agent exits or runs another program.
-- **Known limit: a script can pass for another script of the same interpreter.** macOS does not record which script a process runs. The app reads it from the process's arguments, which the process can overwrite. Settings such as `NODE_OPTIONS` and the files a script imports are not checked either. The connect sheet should say that access for a script is weaker than access for a signed agent.
+- **Known limit: every program an agent starts can use that agent's access.** A program the agent started can turn into the bridge (`exec`), and the bridge's parent is then the agent. A program that connects by itself first and then turns into the bridge can also be accepted, but gains nothing more than that. The connect sheet should say that access covers what the agent runs.
+- **Known limit: a script can pass for any other script of the same interpreter.** macOS does not record which script a process runs. The app reads the path from the process's arguments, which the process can overwrite, and opens the file later, when a symlink on that path can already point elsewhere. The hash shows which file was found, not which code ran. Settings such as `NODE_OPTIONS` and the files a script imports are not checked either. So a script's identity tells honest scripts apart and stops nothing hostile. The connect sheet should say that access for a script is weaker than access for a signed agent.
 
 Development builds have no Developer ID. In debug builds only, step 3 compares the bridge's path with the one next to the app binary, and `DATAWICKET_DEV_LINK_FOLDER` moves the socket.
 

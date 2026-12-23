@@ -22,5 +22,5 @@ A program connects to the app's socket and the app knows for certain which agent
 - [ ] Run from Claude Code and from Codex, it reports the right team and identifier. Paste the output in the PR.
 - [ ] A copy of the agent signed ad hoc comes out as Unverified.
 - [ ] A Node script comes out as Unverified with the script's path. Editing the script file does not match the old grant (`ScriptIdentity` has its hash).
-- [ ] A program that connects to the socket directly, without the bridge, is refused.
+- [ ] A program that connects to the socket directly, without the bridge, is refused. If it turns into the bridge right after connecting it may be accepted, but it gets only what turning into the bridge first would have given it. See the known limits in `02-security.md`.
 - [ ] Identification takes under 50 ms.
