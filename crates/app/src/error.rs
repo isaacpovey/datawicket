@@ -1,0 +1,46 @@
+use std::{fmt::Display, io};
+
+use datawicket_ui::UiError;
+use thiserror::Error;
+
+/// Why the app could not start or show its window. Shown to the user as it is.
+#[derive(Debug, Error)]
+pub enum AppError {
+    #[error("\"{0}\" is not an option. Use --background or --gallery.")]
+    UnknownOption(String),
+    #[error("Your home folder could not be found.")]
+    NoHomeFolder,
+    #[error("The DataWicket folder in Application Support cannot be used: {0}")]
+    Folder(#[source] io::Error),
+    #[error("Another copy is running but does not answer. Quit it, then try again. ({0})")]
+    OtherCopySilent(#[source] io::Error),
+    #[error("Opening DataWicket a second time will not show its window any more: {0}")]
+    StoppedListening(#[source] io::Error),
+    #[error("Background work could not be started: {0}")]
+    Runtime(#[source] io::Error),
+    #[error(transparent)]
+    Ui(#[from] UiError),
+    #[error("The menu bar icon could not be drawn: {reason}")]
+    MenuBarGlyph { reason: String },
+    #[error("The menu bar icon could not be shown: {0}")]
+    MenuBar(#[from] tray_icon::Error),
+    #[error("The menu bar menu could not be made: {0}")]
+    MenuBarMenu(#[from] tray_icon::menu::Error),
+    #[error("macOS did not open the window: {reason}")]
+    Window { reason: String },
+}
+
+impl AppError {
+    /// GPUI and its SVG renderer return errors that can only be shown.
+    pub fn window(error: &impl Display) -> Self {
+        Self::Window {
+            reason: error.to_string(),
+        }
+    }
+
+    pub fn menu_bar_glyph(error: &impl Display) -> Self {
+        Self::MenuBarGlyph {
+            reason: error.to_string(),
+        }
+    }
+}

@@ -1,0 +1,129 @@
+use datawicket_core::APP_NAME;
+use gpui::{
+    ActivationPolicy, App, AppContext, Bounds, Global, TitlebarOptions, WindowBounds, WindowHandle,
+    WindowOptions, point, px, size,
+};
+use gpui_component::Root;
+use tokio::sync::watch;
+
+use crate::{
+    alert::{self, Afterwards},
+    error::AppError,
+    shell::{SavedLayout, Shell},
+};
+
+enum MainWindow {
+    Closed,
+    Opening,
+    Open(WindowHandle<Root>),
+}
+
+struct MainWindowState {
+    window: MainWindow,
+    layout: watch::Sender<SavedLayout>,
+}
+
+impl Global for MainWindowState {}
+
+/// `layout` holds what the last window looked like, and gets every change to it.
+pub fn init(layout: watch::Sender<SavedLayout>, cx: &mut App) {
+    cx.set_global(MainWindowState {
+        window: MainWindow::Closed,
+        layout,
+    });
+    cx.set_activation_policy(activation_policy(0));
+    cx.on_window_closed(|cx, closed| {
+        let state = cx.global_mut::<MainWindowState>();
+        if matches!(state.window, MainWindow::Open(window) if window.window_id() == closed) {
+            state.window = MainWindow::Closed;
+        }
+        cx.set_activation_policy(activation_policy(cx.windows().len()));
+    })
+    .detach();
+}
+
+/// In the Dock and the app switcher only while there is a window to switch to.
+fn activation_policy(open_windows: usize) -> ActivationPolicy {
+    match open_windows {
+        0 => ActivationPolicy::Accessory,
+        _ => ActivationPolicy::Regular,
+    }
+}
+
+/// Brings the window to the front, opening it first if needed.
+pub fn open(cx: &mut App) {
+    // The Dock can ask while an alert is still saying why the app could not start.
+    let Some(state) = cx.try_global::<MainWindowState>() else {
+        return;
+    };
+    match state.window {
+        MainWindow::Opening => {}
+        MainWindow::Open(window) => bring_to_front(window, cx),
+        MainWindow::Closed => open_new(cx),
+    }
+}
+
+fn bring_to_front(window: WindowHandle<Root>, cx: &mut App) {
+    cx.activate(true);
+    if let Err(error) = window.update(cx, |_, window, _| window.activate_window()) {
+        alert::show(AppError::window(&error), Afterwards::KeepRunning, cx);
+    }
+}
+
+fn open_new(cx: &mut App) {
+    // A window can only come to the front once the app is a regular one.
+    cx.set_activation_policy(ActivationPolicy::Regular);
+    let state = cx.global_mut::<MainWindowState>();
+    state.window = MainWindow::Opening;
+    let layout = state.layout.clone();
+    let options = window_options(layout.borrow().window);
+    let opening = cx.open_window(options, move |window, cx| {
+        let shell = cx.new(|cx| Shell::new(layout, window, cx));
+        datawicket_ui::window_root(shell, window, cx)
+    });
+    cx.spawn(async move |cx| {
+        let opened = opening.await;
+        cx.update(|cx| match opened {
+            Ok(window) => {
+                cx.global_mut::<MainWindowState>().window = MainWindow::Open(window);
+                bring_to_front(window, cx);
+            }
+            Err(error) => {
+                cx.global_mut::<MainWindowState>().window = MainWindow::Closed;
+                cx.set_activation_policy(activation_policy(cx.windows().len()));
+                alert::show(AppError::window(&error), Afterwards::KeepRunning, cx);
+            }
+        });
+    })
+    .detach();
+}
+
+fn window_options(bounds: Option<WindowBounds>) -> WindowOptions {
+    let default_bounds = WindowBounds::Windowed(Bounds::new(
+        point(px(120.), px(80.)),
+        size(px(1440.), px(900.)),
+    ));
+    WindowOptions {
+        window_bounds: Some(bounds.unwrap_or(default_bounds)),
+        window_min_size: Some(size(px(880.), px(520.))),
+        titlebar: Some(TitlebarOptions {
+            title: Some(APP_NAME.into()),
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(16.), px(15.))),
+        }),
+        app_owns_titlebar_drag: true,
+        ..WindowOptions::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leaves_the_dock_with_the_last_window() {
+        assert_eq!(activation_policy(0), ActivationPolicy::Accessory);
+        assert_eq!(activation_policy(1), ActivationPolicy::Regular);
+        assert_eq!(activation_policy(2), ActivationPolicy::Regular);
+    }
+}

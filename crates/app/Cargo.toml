@@ -6,8 +6,21 @@ license.workspace = true
 
 [dependencies]
 datawicket-core.workspace = true
+datawicket-ui.workspace = true
 gpui.workspace = true
+gpui-component.workspace = true
 gpui_platform.workspace = true
+objc2.workspace = true
+objc2-app-kit = { workspace = true, features = ["NSAlert", "NSApplication", "NSResponder"] }
+objc2-foundation = { workspace = true, features = ["NSString"] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["net", "rt-multi-thread"] }
+tokio-util = { workspace = true, features = ["rt"] }
+tray-icon.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
 
 [lints]
 workspace = true

@@ -1,0 +1,172 @@
+use datawicket_core::APP_NAME;
+use datawicket_ui::{Button, shortcut_text};
+use gpui::{Action, App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, Window, actions};
+use gpui_component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
+
+actions!(
+    datawicket,
+    [
+        SearchOrJump,
+        RunStatement,
+        RunAll,
+        CancelRun,
+        NewQuery,
+        CloseTab,
+        Save,
+        Find,
+        ToggleSidebar,
+        ToggleDetails,
+        EditCell,
+        OpenRow,
+        CancelEdit,
+        CopyCells,
+        CopyCellsAs,
+        ShowApprovals,
+        ShowHistory,
+        ShowSavedQueries,
+        ShowSettings,
+        CloseWindow,
+        Minimize,
+        Zoom,
+        Hide,
+        HideOthers,
+        ShowAll,
+        Quit,
+    ]
+);
+
+/// Opens the tab at this position, counted from one as on the keyboard.
+#[derive(Debug, Clone, PartialEq, Action)]
+#[action(namespace = datawicket, no_json)]
+pub struct GoToTab(pub usize);
+
+/// The key context a grid sets, so that plain keys only act on cells.
+const GRID: Option<&str> = Some("Grid");
+
+pub fn init(cx: &mut App) {
+    cx.bind_keys(shortcuts());
+    cx.set_menus(menus());
+    cx.on_action(|_: &Hide, cx| cx.hide());
+    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    cx.on_action(|_: &Quit, cx| cx.quit());
+}
+
+fn shortcuts() -> Vec<KeyBinding> {
+    let everywhere = [
+        KeyBinding::new("cmd-k", SearchOrJump, None),
+        KeyBinding::new("cmd-enter", RunStatement, None),
+        KeyBinding::new("shift-cmd-enter", RunAll, None),
+        KeyBinding::new("cmd-.", CancelRun, None),
+        KeyBinding::new("cmd-t", NewQuery, None),
+        KeyBinding::new("cmd-w", CloseTab, None),
+        KeyBinding::new("cmd-s", Save, None),
+        KeyBinding::new("cmd-f", Find, None),
+        KeyBinding::new("cmd-b", ToggleSidebar, None),
+        KeyBinding::new("alt-cmd-b", ToggleDetails, None),
+        KeyBinding::new("shift-cmd-a", ShowApprovals, None),
+        KeyBinding::new("cmd-,", ShowSettings, None),
+        KeyBinding::new("shift-cmd-w", CloseWindow, None),
+        KeyBinding::new("cmd-m", Minimize, None),
+        KeyBinding::new("cmd-h", Hide, None),
+        KeyBinding::new("alt-cmd-h", HideOthers, None),
+        KeyBinding::new("cmd-q", Quit, None),
+    ];
+    let in_a_grid = [
+        KeyBinding::new("enter", EditCell, GRID),
+        KeyBinding::new("space", OpenRow, GRID),
+        KeyBinding::new("escape", CancelEdit, GRID),
+        KeyBinding::new("cmd-c", CopyCells, GRID),
+        KeyBinding::new("alt-cmd-c", CopyCellsAs, GRID),
+    ];
+    let tabs = [
+        "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9",
+    ]
+    .into_iter()
+    .zip(1..)
+    .map(|(keys, number)| KeyBinding::new(keys, GoToTab(number), None));
+    everywhere
+        .into_iter()
+        .chain(in_a_grid)
+        .chain(tabs)
+        .collect()
+}
+
+/// macOS greys out an item while nothing on screen handles its action.
+fn menus() -> Vec<Menu> {
+    vec![
+        app_menu(),
+        Menu::new("File").items([
+            MenuItem::action("New Query", NewQuery),
+            MenuItem::separator(),
+            MenuItem::action("Save", Save),
+            MenuItem::separator(),
+            MenuItem::action("Close Tab", CloseTab),
+            MenuItem::action("Close Window", CloseWindow),
+        ]),
+        Menu::new("Edit").items([
+            MenuItem::os_action("Undo", Undo, OsAction::Undo),
+            MenuItem::os_action("Redo", Redo, OsAction::Redo),
+            MenuItem::separator(),
+            MenuItem::os_action("Cut", Cut, OsAction::Cut),
+            MenuItem::os_action("Copy", Copy, OsAction::Copy),
+            MenuItem::os_action("Paste", Paste, OsAction::Paste),
+            MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+            MenuItem::separator(),
+            MenuItem::action("Copy Cells", CopyCells),
+            MenuItem::action("Copy Cells As…", CopyCellsAs),
+            MenuItem::separator(),
+            MenuItem::action("Find", Find),
+        ]),
+        Menu::new("View").items([
+            MenuItem::action("Search or Jump To…", SearchOrJump),
+            MenuItem::action("Approvals", ShowApprovals),
+            MenuItem::action("History", ShowHistory),
+            MenuItem::action("Saved Queries", ShowSavedQueries),
+            MenuItem::separator(),
+            MenuItem::action("Show or Hide Sidebar", ToggleSidebar),
+            MenuItem::action("Show or Hide Details", ToggleDetails),
+        ]),
+        Menu::new("Query").items([
+            MenuItem::action("Run Statement", RunStatement),
+            MenuItem::action("Run All", RunAll),
+            MenuItem::action("Cancel", CancelRun),
+        ]),
+        Menu::new("Window").items([
+            MenuItem::action("Minimize", Minimize),
+            MenuItem::action("Zoom", Zoom),
+        ]),
+    ]
+}
+
+fn app_menu() -> Menu {
+    Menu::new(APP_NAME).items([
+        MenuItem::action("Settings…", ShowSettings),
+        MenuItem::separator(),
+        MenuItem::os_submenu("Services", SystemMenuType::Services),
+        MenuItem::separator(),
+        MenuItem::action(format!("Hide {APP_NAME}"), Hide),
+        MenuItem::action("Hide Others", HideOthers),
+        MenuItem::action("Show All", ShowAll),
+        MenuItem::separator(),
+        MenuItem::action(format!("Quit {APP_NAME}"), Quit),
+    ])
+}
+
+/// The keys bound to an action, to show next to its name.
+pub fn shortcut_of(action: &dyn Action, window: &Window) -> Option<String> {
+    let binding = window.highest_precedence_binding_for_action(action)?;
+    let [keystroke] = binding.keystrokes() else {
+        return None;
+    };
+    Some(shortcut_text(keystroke.inner()))
+}
+
+/// A button that runs an action and shows its shortcut.
+pub fn button_for(action: impl Action, button: Button, window: &Window) -> Button {
+    let button = match shortcut_of(&action, window) {
+        Some(shortcut) => button.shortcut(shortcut),
+        None => button,
+    };
+    button.on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+}
