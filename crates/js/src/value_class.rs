@@ -8,6 +8,7 @@ use rquickjs::{
     function::{Constructor, Rest, This},
     object::Property,
 };
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
@@ -142,8 +143,9 @@ struct ClassDefinition {
 
 const OBJECT_ID: ClassDefinition = ClassDefinition {
     name: "ObjectId",
-    expects: "24 hexadecimal digits",
+    expects: "24 hexadecimal digits, or nothing for a new id",
     parse: |arguments| match arguments {
+        [] => new_object_id(),
         [Value::Text(text)] => parse_object_id(text),
         [id @ Value::ObjectId(_)] => Some(id.clone()),
         _ => None,
@@ -183,8 +185,9 @@ const NUMBER_DECIMAL: ClassDefinition = ClassDefinition {
 
 const UUID: ClassDefinition = ClassDefinition {
     name: "UUID",
-    expects: "32 hexadecimal digits",
+    expects: "32 hexadecimal digits, or nothing for a new id",
     parse: |arguments| match arguments {
+        [] => Some(Value::Uuid(Uuid::new_v4())),
         [Value::Text(text)] => Uuid::try_parse(text).ok().map(Value::Uuid),
         [uuid @ Value::Uuid(_)] => Some(uuid.clone()),
         _ => None,
@@ -230,11 +233,25 @@ fn define_class<'js>(
     Ok(prototype)
 }
 
+/// The time in seconds, then random bytes.
+fn new_object_id() -> Option<Value> {
+    let seconds = u32::try_from(OffsetDateTime::now_utc().unix_timestamp()).ok()?;
+    let (_, random) = Uuid::new_v4().as_u64_pair();
+    let id = (u128::from(seconds) << 64) | u128::from(random);
+    Some(object_id(id))
+}
+
+fn object_id(id: u128) -> Value {
+    let [_, _, _, _, id @ ..] = id.to_be_bytes();
+    Value::ObjectId(id)
+}
+
 fn parse_object_id(text: &str) -> Option<Value> {
     let is_hex = text.len() == 24 && text.bytes().all(|byte| byte.is_ascii_hexdigit());
-    let digits = u128::from_str_radix(text, 16).ok().filter(|_| is_hex)?;
-    let [_, _, _, _, id @ ..] = digits.to_be_bytes();
-    Some(Value::ObjectId(id))
+    u128::from_str_radix(text, 16)
+        .ok()
+        .filter(|_| is_hex)
+        .map(object_id)
 }
 
 fn is_decimal(text: &str) -> bool {

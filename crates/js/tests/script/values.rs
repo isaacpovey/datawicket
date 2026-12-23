@@ -169,6 +169,29 @@ async fn value_classes_behave_like_classes() {
 }
 
 #[tokio::test]
+async fn ids_without_arguments_are_new_each_time() {
+    let cases = [
+        ("ObjectId() instanceof ObjectId", "true"),
+        ("new ObjectId() instanceof ObjectId", "true"),
+        ("ObjectId().toString().length", "24"),
+        ("ObjectId().equals(ObjectId())", "false"),
+        (
+            "Math.abs(parseInt(ObjectId().toString().slice(0, 8), 16) - Date.now() / 1000) < 60",
+            "true",
+        ),
+        ("UUID() instanceof UUID", "true"),
+        ("UUID().equals(UUID())", "false"),
+    ];
+    for (source, expected) in cases {
+        assert_eq!(
+            prints(&format!("print({source})")).await,
+            [expected],
+            "{source}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn value_classes_refuse_what_they_cannot_hold() {
     let refused = [
         "ObjectId('not an id')",
@@ -176,8 +199,10 @@ async fn value_classes_refuse_what_they_cannot_hold() {
         "ObjectId('+750c1f8a1b2c3d4e5f60718')",
         "ObjectId('żżżżżżżżżżżż')",
         "ObjectId(12)",
-        "ObjectId()",
         "ObjectId(undefined)",
+        "ObjectId({}.missingId)",
+        "new ObjectId({}.missingId)",
+        "ObjectId(null)",
         "NumberLong('9223372036854775808')",
         "NumberLong(9007199254740992)",
         "NumberLong(1.5)",
@@ -189,6 +214,8 @@ async fn value_classes_refuse_what_they_cannot_hold() {
         "NumberDecimal('1e')",
         "NumberDecimal('1; drop')",
         "UUID('nope')",
+        "UUID(undefined)",
+        "UUID({}.missingId)",
         "BinData(0, '!')",
         "BinData(5, 'AAEC')",
     ];
