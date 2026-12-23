@@ -27,19 +27,19 @@ const MEMORY_BYTES: i64 = 256 * 1024 * 1024;
 const CPU_NANOS: i64 = 1_000_000_000;
 const START_TIME: Duration = Duration::from_secs(60);
 
-/// How many server processes the app has, and how many of them sleep. The statement itself is
+/// How many server processes the app has, and how many of them sleep. The statement itself can be
 /// hidden behind the cursor that reads its rows.
 const PROCESSES: &str = "select count(*), count(*) filter (where wait_event = 'PgSleep') \
     from pg_stat_activity where application_name = 'DataWicket'";
 
-struct Server {
+pub struct Server {
     _container: ContainerAsync<GenericImage>,
     port: u16,
     watching: Client,
 }
 
 impl Server {
-    async fn start(version: &str) -> Self {
+    pub async fn start(version: &str) -> Self {
         let container = GenericImage::new("postgres", version)
             .with_exposed_port(5432.tcp())
             .with_env_var("POSTGRES_USER", "shop")
@@ -59,7 +59,7 @@ impl Server {
         }
     }
 
-    fn connection(&self) -> Connection {
+    pub fn connection(&self) -> Connection {
         Connection {
             engine: EngineId("postgres".to_owned()),
             target: Target {
@@ -76,7 +76,17 @@ impl Server {
         }
     }
 
-    async fn processes(&self) -> (i64, i64) {
+    pub async fn execute(&self, sql: &str) {
+        self.watching.batch_execute(sql).await.unwrap();
+    }
+
+    /// The first column.
+    pub async fn texts(&self, sql: &str) -> Vec<String> {
+        let rows = self.watching.query(sql, &[]).await.unwrap();
+        rows.iter().map(|row| row.get(0)).collect()
+    }
+
+    pub async fn processes(&self) -> (i64, i64) {
         let row = self.watching.query_one(PROCESSES, &[]).await.unwrap();
         (row.get(0), row.get(1))
     }

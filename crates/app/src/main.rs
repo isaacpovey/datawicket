@@ -9,6 +9,7 @@ mod grid;
 mod launch;
 mod main_window;
 mod menu_bar;
+mod quitting;
 mod saved_tabs;
 mod services;
 mod shell;
@@ -19,8 +20,7 @@ mod test_world;
 use std::{env, path::PathBuf};
 
 use datawicket_core::APP_NAME;
-use datawicket_runtime::Connections;
-use datawicket_store::{Store, StoreError, Tabs};
+use datawicket_store::{Connections as ConnectionStore, Store, StoreError, Tabs};
 use datawicket_ui::Assets;
 use gpui::{App, AppContext, Application, QuitMode};
 use tokio::{
@@ -33,9 +33,10 @@ use crate::{
     alert::Afterwards,
     bridge::Bridge,
     connections::Backend,
-    console::Exports,
+    console::Workers,
     error::AppError,
     launch::Launch,
+    quitting::{Saving, Unfinished},
     saved_tabs::{Restored, TabSaver},
     services::{KnownConnection, KnownConnections, Services},
     shell::{SavedLayout, SavedTab},
@@ -82,7 +83,6 @@ fn run_first_copy(launch: Launch, copy: FirstCopy) -> Result<(), AppError> {
     let application = application();
     application.on_reopen(main_window::open);
     application.run(move |cx| {
-        close_on_quit(backend.connections.clone(), cx);
         let opened = set_up((backend, saved, &bridge), cx).map(|()| {
             open_window_on_request(requests, &bridge, cx);
             if launch == Launch::WithWindow {
@@ -129,16 +129,21 @@ fn set_up(
     let services = Services {
         bridge: bridge.clone(),
         connections: backend.connections,
-        exports: Exports::default(),
+        workers: Workers::default(),
+        saved: ConnectionStore::new(backend.store.clone()),
         known: cx.new(|cx| KnownConnections::new(saved.connections, (list, bridge), cx)),
     };
-    end_exports_on_quit(services.exports.clone(), cx);
     let Restored { tabs, unreadable } = saved.tabs;
     let layout = watch::Sender::new(SavedLayout {
         tabs: tabs.clone(),
         ..SavedLayout::default()
     });
-    save_tabs((backend.store, tabs, layout.subscribe()), bridge, cx);
+    let unfinished = Unfinished {
+        workers: services.workers.clone(),
+        connections: services.connections.clone(),
+        saving: save_tabs((backend.store, tabs, layout.subscribe()), bridge, cx),
+    };
+    unfinished.finish_on_quit(bridge, cx);
     main_window::init(layout, services, cx);
     if !unreadable.is_empty() {
         let error = AppError::TabsNotRestored(unreadable);
@@ -151,7 +156,7 @@ fn save_tabs(
     (store, saved, layout): (Store, Vec<SavedTab>, watch::Receiver<SavedLayout>),
     bridge: &Bridge,
     cx: &App,
-) {
+) -> Saving {
     let finish = CancellationToken::new();
     let (failures, mut failed) = mpsc::channel(1);
     let saver = TabSaver {
@@ -161,18 +166,6 @@ fn save_tabs(
         finish: finish.clone(),
         failures,
     };
-    let mut saving = Some(bridge.run(saver.save_changes()));
-    cx.on_app_quit(move |_| {
-        finish.cancel();
-        let saving = saving.take();
-        async move {
-            if let Some(saving) = saving {
-                // The app is gone before anybody could read about a failure.
-                saving.await.unwrap_or(());
-            }
-        }
-    })
-    .detach();
     cx.spawn(async move |cx| {
         while let Some(error) = failed.recv().await {
             cx.update(|cx| {
@@ -181,22 +174,10 @@ fn save_tabs(
         }
     })
     .detach();
-}
-
-fn close_on_quit(connections: Connections, cx: &App) {
-    cx.on_app_quit(move |_| {
-        let connections = connections.clone();
-        async move { connections.shut_down().await }
-    })
-    .detach();
-}
-
-fn end_exports_on_quit(exports: Exports, cx: &App) {
-    cx.on_app_quit(move |_| {
-        let exports = exports.clone();
-        async move { exports.shut_down().await }
-    })
-    .detach();
+    Saving {
+        finish,
+        saved: bridge.run(saver.save_changes()),
+    }
 }
 
 fn open_window_on_request(requests: WindowRequests, bridge: &Bridge, cx: &App) {

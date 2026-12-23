@@ -112,11 +112,11 @@ impl Console {
         if let Some((work, time)) = self.visible_work() {
             let rows = match (&work.kind, &self.shown) {
                 (WorkKind::Export(rows), _) => *rows.borrow(),
-                (WorkKind::Run, Some(shown)) if shown.finished.is_none() => shown.results.rows(),
-                (WorkKind::Run, _) => 0,
+                (WorkKind::Run(_), Some(shown)) if shown.finished.is_none() => shown.results.rows(),
+                (WorkKind::Run(_), _) => 0,
             };
             let verb = match work.kind {
-                WorkKind::Run => "Running",
+                WorkKind::Run(_) => "Running",
                 WorkKind::Export(_) => "Exporting",
             };
             return line

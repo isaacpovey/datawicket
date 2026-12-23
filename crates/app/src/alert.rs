@@ -36,6 +36,12 @@ pub fn show_before_launch(error: &AppError) {
     run_alert(error);
 }
 
+/// There is no event loop left to come back to, so this holds the app until it was read.
+pub fn show_while_quitting(error: &AppError, cx: &App) {
+    cx.activate(true);
+    run_alert(error);
+}
+
 fn run_alert(error: &AppError) {
     let Some(main_thread) = MainThreadMarker::new() else {
         return;

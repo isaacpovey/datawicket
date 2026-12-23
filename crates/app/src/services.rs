@@ -13,7 +13,7 @@ use tokio::sync::{broadcast::error::RecvError, mpsc};
 use crate::{
     alert::{self, Afterwards},
     bridge::Bridge,
-    console::Exports,
+    console::Workers,
     error::AppError,
 };
 
@@ -22,7 +22,8 @@ use crate::{
 pub struct Services {
     pub bridge: Bridge,
     pub connections: Connections,
-    pub exports: Exports,
+    pub workers: Workers,
+    pub saved: ConnectionStore,
     pub known: Entity<KnownConnections>,
 }
 
@@ -33,6 +34,7 @@ pub struct KnownConnection {
     pub environment: Environment,
     pub face: ConnectionFace,
     pub engine: Arc<dyn Engine>,
+    pub saved: Connection,
 }
 
 /// The saved connections, in the order they are listed. Follows every change to them.
@@ -69,10 +71,11 @@ impl ConnectionList {
             environment: connection.environment,
             face: ConnectionFace {
                 logo: Logo::try_from(engine.descriptor().logo).ok()?,
-                name: SharedString::from(connection.name),
+                name: SharedString::from(connection.name.clone()),
                 environment: connection.environment,
             },
             engine: Arc::clone(engine),
+            saved: connection,
         })
     }
 

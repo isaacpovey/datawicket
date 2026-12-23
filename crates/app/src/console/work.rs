@@ -4,7 +4,7 @@ use gpui::{Context, Task};
 use tokio::sync::watch;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
-use super::Console;
+use super::{Console, access::Access};
 
 /// Showing progress for something that ends sooner would only flicker.
 const SHOWN_AFTER: Duration = Duration::from_millis(200);
@@ -22,7 +22,7 @@ pub struct Work {
 }
 
 pub enum WorkKind {
-    Run,
+    Run(Access),
     /// Holds the number of rows written so far.
     Export(watch::Receiver<u64>),
 }
@@ -69,6 +69,14 @@ impl Work {
     /// The rest of the work goes on, to hear from the server that it stopped.
     pub fn cancel(&self) {
         self.cancel.cancel();
+    }
+
+    pub fn cancellation(&self) -> CancellationToken {
+        self.cancel.clone()
+    }
+
+    pub fn may_write(&self) -> bool {
+        matches!(self.kind, WorkKind::Run(Access::Writable))
     }
 
     pub fn is_cancelling(&self) -> bool {

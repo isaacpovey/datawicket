@@ -3,7 +3,7 @@ use datawicket_runtime::ConnectionError;
 use datawicket_ui::Severity;
 use gpui::SharedString;
 
-use super::export::ExportError;
+use super::{export::ExportError, run_error::RunError};
 
 /// The server writes some of this text, and laying out a lot of it would hold up the window.
 const MESSAGE_CHARACTERS: usize = 2_000;
@@ -34,7 +34,14 @@ impl Problem {
     pub fn other_connection() -> Self {
         Self::needs_attention(
             "Nothing was exported",
-            "The tab moved to another connection. Run the statement there first.",
+            "These rows came from another connection, or it was changed since. Run the statement again first.",
+        )
+    }
+
+    pub fn connection_changed() -> Self {
+        Self::needs_attention(
+            "The run was stopped",
+            "The settings of this connection were changed. Look at them before you run it again.",
         )
     }
 
@@ -46,7 +53,12 @@ impl Problem {
         )
     }
 
-    pub fn of_run(error: &ConnectionError) -> Self {
+    pub fn of_run(error: &RunError) -> Self {
+        let error = match error {
+            RunError::Connection(error) => error,
+            RunError::ConnectionChanged => return Self::connection_changed(),
+            RunError::NoAnswer => return Self::no_answer(),
+        };
         match error {
             ConnectionError::Engine(error) => of_engine(error),
             ConnectionError::Store(_)
@@ -64,10 +76,10 @@ impl Problem {
 
     pub fn of_export(error: &ExportError) -> Self {
         let message = match error {
-            ExportError::Connection(ConnectionError::Engine(EngineError::Refused(_))) => {
-                "An export runs the statement again, and this one may change data.".to_owned()
-            }
-            ExportError::Connection(error) => return Self::of_run(error).titled("Export failed"),
+            ExportError::Run(RunError::Connection(ConnectionError::Engine(
+                EngineError::Refused(_),
+            ))) => "An export runs the statement again, and this one may change data.".to_owned(),
+            ExportError::Run(error) => return Self::of_run(error).titled("Export failed"),
             ExportError::File(_) | ExportError::NoRows | ExportError::Incomplete => {
                 sentence(&error.to_string())
             }
@@ -176,7 +188,7 @@ mod tests {
 
     #[test]
     fn a_long_message_from_the_server_is_cut() {
-        let problem = Problem::of_run(&ConnectionError::Engine(EngineError::Query {
+        let problem = Problem::of_run(&RunError::from(EngineError::Query {
             message: "é".repeat(100_000),
             code: None,
             position: None,

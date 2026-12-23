@@ -1,4 +1,4 @@
-use std::{cell::Cell, ops::Range, rc::Rc};
+use std::{cell::Cell, ops::Range, rc::Rc, sync::Arc};
 
 use datawicket_core::{engine::Column, value::Value};
 use gpui::{
@@ -129,6 +129,24 @@ impl Open<'_> {
         self.cx.run_until_parked();
         self.cx.read_from_clipboard()?.text()
     }
+}
+
+#[gpui::test]
+fn a_copy_shares_the_rows_until_more_come(cx: &mut TestAppContext) {
+    let mut open = open(cx);
+    open.cx.simulate_keystrokes("cmd-a");
+    let shares = |open: &mut Open, cells: &Cells| {
+        open.grid.read_with(open.cx, |grid, cx| {
+            Arc::ptr_eq(&grid.rows(cx).rows, &cells.rows)
+        })
+    };
+    let cells = open
+        .grid
+        .read_with(open.cx, |grid, cx| grid.rows(cx).selected_cells().unwrap());
+    assert!(shares(&mut open, &cells));
+    open.grid.update(open.cx, |grid, cx| grid.push(rows(1), cx));
+    assert!(!shares(&mut open, &cells));
+    assert_eq!(cells.text(&TabSeparated).lines().count(), 500);
 }
 
 #[gpui::test]

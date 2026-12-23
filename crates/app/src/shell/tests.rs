@@ -282,7 +282,7 @@ async fn after_quitting(tabs: &Tabs, layout: watch::Receiver<SavedLayout>) -> Ve
         finish,
         failures,
     };
-    saver.save_changes().await;
+    saver.save_changes().await.unwrap();
     saved_tabs::load(tabs).await.unwrap().tabs
 }
 

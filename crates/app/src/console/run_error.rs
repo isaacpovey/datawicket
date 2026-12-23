@@ -1,0 +1,20 @@
+use datawicket_core::engine::EngineError;
+use datawicket_runtime::ConnectionError;
+
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum RunError {
+    #[error(transparent)]
+    Connection(#[from] ConnectionError),
+    /// What was allowed or answered in the tab was about another server or environment.
+    #[error("the connection was changed")]
+    ConnectionChanged,
+    /// Nobody said how it ended.
+    #[error("the run stopped without an answer")]
+    NoAnswer,
+}
+
+impl From<EngineError> for RunError {
+    fn from(error: EngineError) -> Self {
+        Self::Connection(error.into())
+    }
+}

@@ -1,6 +1,5 @@
 use std::{
     collections::{HashMap, HashSet},
-    ops::Range,
     sync::Arc,
 };
 
@@ -8,10 +7,11 @@ use datawicket_core::{engine::Column, value::Value};
 
 use super::{
     json::{write_json, write_quoted},
+    selection::Block,
     text::full_text,
 };
 
-/// Shared, so that copying many rows can happen away from the UI thread.
+/// Shared, because a grid that gets more rows during a copy needs a list of its own.
 pub type Row = Arc<[Value]>;
 
 /// A way to write rows as text. The same one serves the clipboard and files, and the owner of a
@@ -43,18 +43,19 @@ pub struct RowOf<'a> {
 }
 
 #[derive(Debug, Clone)]
+/// Shares the rows with the grid, so that making it takes no time however many are selected.
 pub struct Cells {
-    pub columns: Vec<Column>,
-    pub rows: Vec<Row>,
-    /// The part of each row that belongs to `columns`.
-    pub within: Range<usize>,
+    pub columns: Arc<Vec<Column>>,
+    pub rows: Arc<Vec<Row>>,
+    pub block: Block,
 }
 
 impl Cells {
     pub fn text(&self, format: &dyn RowFormat) -> String {
-        let labels = format.labels(&self.columns);
+        let columns = self.columns.get(self.block.columns.clone());
+        let labels = format.labels(columns.unwrap_or(&[]));
         let mut text = format.start(&labels);
-        for (position, row) in self.rows.iter().enumerate() {
+        for (position, row) in self.rows().iter().enumerate() {
             let row = RowOf {
                 labels: &labels,
                 values: self.values(row),
@@ -68,7 +69,7 @@ impl Cells {
 
     /// Tab-separated, which is what spreadsheets take. A single cell is copied as it is.
     pub fn plain_text(&self) -> String {
-        if let [row] = self.rows.as_slice()
+        if let [row] = self.rows()
             && let [value] = self.values(row)
         {
             return full_text(value);
@@ -76,9 +77,13 @@ impl Cells {
         self.text(&TabSeparated)
     }
 
+    fn rows(&self) -> &[Row] {
+        self.rows.get(self.block.rows.clone()).unwrap_or(&[])
+    }
+
     /// A row the server cut short has no values past its end.
     fn values<'a>(&self, row: &'a Row) -> &'a [Value] {
-        row.get(self.within.clone()).unwrap_or(&[])
+        row.get(self.block.columns.clone()).unwrap_or(&[])
     }
 }
 
@@ -271,9 +276,12 @@ mod tests {
     /// Columns `id` and `note`.
     fn cells(rows: &[[Value; 2]]) -> Cells {
         Cells {
-            columns: vec![column("id"), column("note")],
-            rows: rows.iter().map(|row| Row::from(row.clone())).collect(),
-            within: 0..2,
+            columns: vec![column("id"), column("note")].into(),
+            rows: Arc::new(rows.iter().map(|row| Row::from(row.clone())).collect()),
+            block: Block {
+                rows: 0..rows.len(),
+                columns: 0..2,
+            },
         }
     }
 
@@ -301,9 +309,8 @@ mod tests {
     #[test]
     fn csv_quotes_column_names_too() {
         let cells = Cells {
-            columns: vec![column("a,b"), column("")],
-            rows: vec![],
-            within: 0..2,
+            columns: vec![column("a,b"), column("")].into(),
+            ..cells(&[])
         };
         assert_eq!(cells.text(&Csv), "\"a,b\",\"\"\n");
     }
@@ -329,8 +336,10 @@ mod tests {
             (Value::Null, "null"),
         ] {
             let one = Cells {
-                columns: vec![column("note")],
-                within: 1..2,
+                block: Block {
+                    rows: 0..1,
+                    columns: 1..2,
+                },
                 ..cells(&[[Value::Int32(1), value]])
             };
             assert_eq!(one.plain_text(), expected);
@@ -340,8 +349,10 @@ mod tests {
     #[test]
     fn only_the_selected_columns_are_copied() {
         let second = Cells {
-            columns: vec![column("note")],
-            within: 1..2,
+            block: Block {
+                rows: 0..2,
+                columns: 1..2,
+            },
             ..cells(&[[Value::Int32(1), text("a")], [Value::Int32(2), text("b")]])
         };
         assert_eq!(second.text(&Csv), "note\na\nb\n");
@@ -352,7 +363,7 @@ mod tests {
     fn json_is_a_list_of_objects_with_a_key_for_every_column() {
         assert_eq!(cells(&[]).text(&Json), "[\n]\n");
         let twice = Cells {
-            columns: vec![column("id"), column("id")],
+            columns: vec![column("id"), column("id")].into(),
             ..cells(&[
                 [Value::Int32(1), Value::Null],
                 [Value::Int32(2), text("\"")],

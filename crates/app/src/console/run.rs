@@ -22,6 +22,7 @@ use super::{
     problem::Problem,
     question::Question,
     results::{Ending, Results},
+    run_error::RunError,
     runner::{Prepare, Runner, Update},
     statement::{NoSource, Source, Wanted, find_source, word_at},
     work::{Start, Work, WorkKind},
@@ -75,8 +76,8 @@ impl From<Problem> for NotRun {
     }
 }
 
-impl From<ConnectionError> for NotRun {
-    fn from(error: ConnectionError) -> Self {
+impl From<RunError> for NotRun {
+    fn from(error: RunError) -> Self {
         match Ending::from(error) {
             Ending::Failed(error) => Self::Problem(Problem::of_run(&error)),
             Ending::Cancelled | Ending::Finished(_) => Self::Declined,
@@ -86,7 +87,7 @@ impl From<ConnectionError> for NotRun {
 
 impl Console {
     /// Cancels a run that is still going. An export can take minutes, so only Cancel ends one.
-    pub(super) fn run(&mut self, scope: Scope, (window, cx): (&mut Window, &mut Context<Self>)) {
+    pub fn run(&mut self, scope: Scope, (window, cx): (&mut Window, &mut Context<Self>)) {
         if self.work.as_ref().is_some_and(Work::is_export) {
             return;
         }
@@ -94,7 +95,7 @@ impl Console {
             return;
         };
         self.end_work();
-        let cancel = plan.cancel.clone();
+        let (access, cancel) = (plan.access, plan.cancel.clone());
         let steps = cx.spawn_in(window, async move |console, cx| {
             let ended = follow(&console, plan, cx).await;
             // The tab was closed.
@@ -103,7 +104,7 @@ impl Console {
                 .unwrap_or(());
         });
         let start = Start {
-            kind: WorkKind::Run,
+            kind: WorkKind::Run(access),
             cancel,
             steps,
         };
@@ -112,8 +113,7 @@ impl Console {
     }
 
     fn plan(&self, scope: Scope, cx: &Context<Self>) -> Option<Plan> {
-        let access = self.access(cx)?;
-        let connection = self.connection(cx)?;
+        let link = self.link.as_ref()?;
         let editor = self.editor.read(cx);
         let wanted = match (scope, editor.selected_range()) {
             (Scope::Everything, _) => Wanted::Exactly(0..editor.text().len()),
@@ -123,12 +123,12 @@ impl Console {
             (Scope::Statement, selected) => Wanted::Exactly(selected),
         };
         Some(Plan {
-            engine: Arc::clone(&connection.engine),
+            engine: Arc::clone(&self.connection(cx)?.engine),
             wanted,
-            access,
-            question: Question::about((access, connection.environment)),
+            access: link.access,
+            question: Question::about((link.access, link.connection.environment)),
             revision: self.revision,
-            cancel: self.link.as_ref()?.runner.cancellation(),
+            cancel: link.runner.cancellation(),
         })
     }
 
@@ -191,7 +191,9 @@ impl Console {
         {
             self.shown = None;
         }
+        let connection = self.link.as_ref().map(|link| link.connection.clone());
         self.shown.get_or_insert_with(|| Shown {
+            connection,
             results: Results::default(),
             grids: vec![],
             notices: ListState::new(0, ListAlignment::Top, px(200.)),
@@ -213,19 +215,19 @@ impl Console {
     fn show_ending(&mut self, ran: &Ran, cx: &mut Context<Self>) {
         let shown = self.shown_run();
         shown.finished = Some(Instant::now());
+        let ending = shown.results.end();
         let has_only_notices =
             shown.grids.iter().all(Option::is_none) && !shown.results.notices.is_empty();
         if has_only_notices {
             shown.page = Page::Notices;
         }
-        match shown.results.ending.clone() {
-            Some(Ending::Finished(_) | Ending::Cancelled) => {}
-            Some(Ending::Failed(error)) => {
+        match ending {
+            Ending::Finished(_) | Ending::Cancelled => {}
+            Ending::Failed(error) => {
                 let problem = Problem::of_run(&error);
                 self.underline((&error, ran, &problem.message), cx);
                 self.problem = Some(problem);
             }
-            None => self.problem = Some(Problem::no_answer()),
         }
         self.redraw_in_a_minute(cx);
     }
@@ -244,13 +246,13 @@ impl Console {
 
     fn underline(
         &self,
-        (error, ran, message): (&ConnectionError, &Ran, &SharedString),
+        (error, ran, message): (&RunError, &Ran, &SharedString),
         cx: &mut Context<Self>,
     ) {
-        let ConnectionError::Engine(EngineError::Query {
+        let RunError::Connection(ConnectionError::Engine(EngineError::Query {
             position: Some(position),
             ..
-        }) = error
+        })) = error
         else {
             return;
         };
@@ -290,9 +292,8 @@ async fn follow(
         start: source.start,
         revision: plan.revision,
     };
-    let mut updates = with_runner(console, cx, |console, runner| {
+    let mut updates = with_runner(console, cx, |runner| {
         let run = Run {
-            tab: console.tab,
             source: source.text,
             limits: FOR_THE_GRID,
             cancel: plan.cancel,
@@ -316,7 +317,7 @@ async fn agree_on_source(
     let source = find((console, plan), cx).await?;
     match plan.question {
         Question::None => {}
-        Question::BeforeHighRisk => {
+        Question::BeforeChanges => {
             let prepare = Prepare {
                 source: Arc::clone(&source.text),
                 cancel: plan.cancel.clone(),
@@ -353,12 +354,11 @@ async fn find(
 fn with_runner<T>(
     console: &WeakEntity<Console>,
     cx: &AsyncWindowContext,
-    use_runner: impl FnOnce(&Console, &Runner) -> T,
+    use_runner: impl FnOnce(&Runner) -> T,
 ) -> Result<T, NotRun> {
     console
         .read_with(cx, |console, _| {
-            let link = console.link.as_ref()?;
-            Some(use_runner(console, &link.runner))
+            Some(use_runner(&console.link.as_ref()?.runner))
         })
         .ok()
         .flatten()
@@ -370,9 +370,9 @@ async fn ask(
     (console, prepare): (&WeakEntity<Console>, Prepare),
     cx: &mut AsyncWindowContext,
 ) -> Result<(), NotRun> {
-    let dangers = with_runner(console, cx, |_, runner| runner.dangers(prepare))?
+    let dangers = with_runner(console, cx, |runner| runner.dangers(prepare))?
         .await
-        .or(Err(Problem::no_answer()))??;
+        .or(Err(RunError::NoAnswer))??;
     let Some(dangers) = dangers else {
         return Ok(());
     };

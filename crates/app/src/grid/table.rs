@@ -1,4 +1,4 @@
-use std::mem;
+use std::{mem, sync::Arc};
 
 use datawicket_core::{engine::Column, value::Value};
 use datawicket_ui::{ActiveTokens, code_text};
@@ -11,7 +11,7 @@ use gpui_component::table::{Column as TableColumn, TableDelegate, TableState};
 
 use super::{
     format::{Cells, Row},
-    selection::{Block, CellAt, GridSize, Reach, Selection, Span},
+    selection::{CellAt, GridSize, Reach, Selection, Span},
     text::{Alignment, alignment, cell_text},
     widths::{CELL_PADDING, NARROWEST, fitted_widths, has_enough_rows, row_number_width},
 };
@@ -21,8 +21,8 @@ pub const ROW_NUMBERS: usize = 1;
 
 /// The rows of a result, how wide each column is, and what is selected.
 pub struct Rows {
-    pub columns: Vec<Column>,
-    pub rows: Vec<Row>,
+    pub columns: Arc<Vec<Column>>,
+    pub rows: Arc<Vec<Row>>,
     pub selection: Option<Selection>,
     widths: Vec<Pixels>,
     /// `None` until a column has a value that is not null.
@@ -56,8 +56,8 @@ impl Rows {
         Self {
             widths: fitted_widths(&columns, &[]),
             alignments: vec![None; columns.len()],
-            columns,
-            rows: Vec::new(),
+            columns: Arc::new(columns),
+            rows: Arc::default(),
             selection: None,
             sizing: Sizing::FollowsRows,
             pointer: Pointer::Idle,
@@ -68,7 +68,7 @@ impl Rows {
     pub fn push(&mut self, rows: Vec<Vec<Value>>) -> Widths {
         let first_new = self.rows.len();
         let numbers = row_number_width(first_new);
-        self.rows.extend(rows.into_iter().map(Row::from));
+        Arc::make_mut(&mut self.rows).extend(rows.into_iter().map(Row::from));
         for (column, known) in self.alignments.iter_mut().enumerate() {
             if known.is_none() {
                 *known = self.rows[first_new..]
@@ -103,11 +103,10 @@ impl Rows {
     }
 
     pub fn selected_cells(&self) -> Option<Cells> {
-        let Block { rows, columns } = self.selection?.block(self.size());
         Some(Cells {
-            columns: self.columns.get(columns.clone())?.to_vec(),
-            rows: self.rows.get(rows)?.to_vec(),
-            within: columns,
+            columns: Arc::clone(&self.columns),
+            rows: Arc::clone(&self.rows),
+            block: self.selection?.block(self.size()),
         })
     }
 

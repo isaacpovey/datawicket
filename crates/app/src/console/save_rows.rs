@@ -1,12 +1,12 @@
 use std::{env, num::NonZeroU64, path::PathBuf, sync::Arc};
 
-use datawicket_core::{connection::ConnectionId, engine::Limits};
+use datawicket_core::{connection::Connection, engine::Limits};
 use gpui::{Context, Window};
 use tokio::sync::{oneshot::error::RecvError, watch};
 
 use super::{
     Console, Page,
-    access::Run,
+    access::{Run, is_same_place},
     export::{ExportError, Target},
     problem::Problem,
     run::TIME_LIMIT,
@@ -26,7 +26,7 @@ const EVERY_ROW: Limits = Limits {
 struct Chosen {
     target: Target,
     source: Arc<String>,
-    connection: ConnectionId,
+    connection: Connection,
 }
 
 type Written = Result<Result<u64, ExportError>, RecvError>;
@@ -38,10 +38,9 @@ impl Console {
         format: &'static dyn RowFormat,
         (window, cx): (&mut Window, &mut Context<Self>),
     ) {
-        let (Some(source), Some(link)) = (self.source_on_screen(), &self.link) else {
+        let Some((source, connection)) = self.source_on_screen() else {
             return;
         };
-        let connection = link.connection;
         let title = title_of(self.text(cx)).replace(['/', ':'], "-");
         let name = format!("{title}.{}", format.extension());
         let folder = env::home_dir().unwrap_or_default().join("Downloads");
@@ -64,13 +63,14 @@ impl Console {
         .detach();
     }
 
-    fn source_on_screen(&self) -> Option<Arc<String>> {
+    fn source_on_screen(&self) -> Option<(Arc<String>, Connection)> {
         self.grid()?;
         let shown = self.shown.as_ref()?;
         let Page::Statement(position) = shown.page else {
             return None;
         };
-        Some(Arc::clone(&shown.results.statements.get(position)?.source))
+        let statement = shown.results.statements.get(position)?;
+        Some((Arc::clone(&statement.source), shown.connection.clone()?))
     }
 
     fn write_file(&mut self, chosen: Chosen, cx: &mut Context<Self>) {
@@ -81,7 +81,7 @@ impl Console {
         } = chosen;
         self.end_work();
         let link = self.link.as_ref();
-        let Some(link) = link.filter(|link| link.connection == connection) else {
+        let Some(link) = link.filter(|link| is_same_place(&link.connection, &connection)) else {
             self.problem = Some(Problem::other_connection());
             return cx.notify();
         };
@@ -90,7 +90,6 @@ impl Console {
         let (progress, rows) = watch::channel(0);
         let written = link.runner.export(Export {
             run: Run {
-                tab: self.tab,
                 source,
                 limits: EVERY_ROW,
                 cancel: cancel.clone(),

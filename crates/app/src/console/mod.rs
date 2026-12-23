@@ -8,6 +8,7 @@ mod question;
 mod result_view;
 mod results;
 mod run;
+mod run_error;
 mod runner;
 mod save_rows;
 mod statement;
@@ -16,14 +17,15 @@ mod tests;
 mod view;
 mod words;
 mod work;
+mod workers;
 
 use std::time::Instant;
 
 use datawicket_core::{
-    connection::{ConnectionId, Environment, TabId},
+    connection::{Connection, ConnectionId},
     engine::Language,
 };
-use datawicket_runtime::{ConnectionState, Owner, SessionKey};
+use datawicket_runtime::ConnectionState;
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, ListState,
     Subscription, Task, Window,
@@ -34,13 +36,15 @@ use gpui_component::{
 };
 use tokio::sync::watch;
 
-pub use self::export::Exports;
+#[cfg(test)]
+pub use self::run::Scope;
+pub use self::workers::Workers;
 use self::{
-    access::Access,
+    access::{Access, Writes, is_same_place},
     insert::SqlInsert,
     problem::Problem,
     results::Results,
-    runner::{Runner, RunnerSetup},
+    runner::{Runner, session_key},
     work::Work,
 };
 use crate::{
@@ -53,12 +57,13 @@ use crate::{
 const FORMATS: Formats = &[&TabSeparated, &Csv, &Json, &SqlInsert];
 
 pub struct Console {
-    tab: TabId,
     services: Services,
     editor: Entity<EditorState>,
     /// Goes up with every edit.
     revision: u64,
     link: Option<Link>,
+    /// Outlives the link, because a write can still be stopping on the connection before.
+    writes: Writes,
     work: Option<Work>,
     shown: Option<Shown>,
     problem: Option<Problem>,
@@ -67,26 +72,23 @@ pub struct Console {
     layout: Layout,
     split: Entity<ResizableState>,
     _subscriptions: [Subscription; 2],
+    _writes_changed: Task<()>,
 }
 
 /// What the console holds of the connection it is on.
 struct Link {
-    connection: ConnectionId,
-    choice: Option<AccessChoice>,
+    /// As it was when the tab came to it. Another place gets another link.
+    connection: Connection,
+    access: Access,
     runner: Runner,
     state: watch::Receiver<ConnectionState>,
     _changes: [Task<()>; 2],
 }
 
-/// Goes away when the tab moves to another connection, or the connection to another environment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct AccessChoice {
-    environment: Environment,
-    access: Access,
-}
-
 /// The results of the last run that got an answer.
 struct Shown {
+    /// Where they came from.
+    connection: Option<Connection>,
     results: Results,
     /// One for each statement. `None` when it returned no rows.
     grids: Vec<Option<Entity<Grid>>>,
@@ -128,12 +130,14 @@ impl Console {
         let known = cx.observe(&services.known, |console, known, cx| {
             console.follow_connections(&known, cx);
         });
+        let writes = Writes::default();
         let mut console = Self {
-            tab: saved.id,
             services,
             editor,
             revision: 0,
             link: None,
+            _writes_changed: redraw_on_change(writes.changes(), cx),
+            writes,
             work: None,
             shown: None,
             problem: None,
@@ -154,7 +158,7 @@ impl Console {
 
     pub fn connection<'a>(&self, cx: &'a App) -> Option<&'a KnownConnection> {
         let link = self.link.as_ref()?;
-        self.services.known.read(cx).find(link.connection)
+        self.services.known.read(cx).find(link.connection.id)
     }
 
     fn text_changed(&mut self, cx: &mut Context<Self>) {
@@ -169,13 +173,18 @@ impl Console {
     }
 
     fn follow_connections(&mut self, known: &Entity<KnownConnections>, cx: &mut Context<Self>) {
-        let Some(link) = &mut self.link else {
-            return cx.notify();
+        cx.notify();
+        let Some(link) = &self.link else {
+            return;
         };
-        match known.read(cx).find(link.connection) {
-            Some(connection) => {
-                link.choice
-                    .take_if(|choice| choice.environment != connection.environment);
+        let id = link.connection.id;
+        match known.read(cx).find(id) {
+            Some(now) if is_same_place(&link.connection, &now.saved) => {}
+            Some(_) => {
+                let was_working = self.work.is_some();
+                self.end_work();
+                self.connect_to(id, cx);
+                self.problem = was_working.then(Problem::connection_changed);
             }
             None => {
                 self.link = None;
@@ -183,7 +192,6 @@ impl Console {
                 cx.emit(ContentChanged);
             }
         }
-        cx.notify();
     }
 
     /// Ends what the tab has open on the connection it was on.
@@ -191,7 +199,7 @@ impl Console {
         if self
             .link
             .as_ref()
-            .is_some_and(|link| link.connection == connection)
+            .is_some_and(|link| link.connection.id == connection)
         {
             return;
         }
@@ -206,25 +214,15 @@ impl Console {
 
     /// Nothing is opened before the first run.
     fn connect_to(&mut self, connection: ConnectionId, cx: &Context<Self>) {
-        if self.services.known.read(cx).find(connection).is_none() {
+        let Some(known) = self.services.known.read(cx).find(connection) else {
             return;
-        }
-        let key = SessionKey {
-            connection,
-            owner: Owner::Person,
         };
-        let connections = &self.services.connections;
-        let state = connections.state(key);
-        let setup = RunnerSetup {
-            connections: connections.clone(),
-            exports: self.services.exports.clone(),
-            key,
-            tab: self.tab,
-        };
-        let runner = Runner::start(&self.services.bridge, setup);
+        let connection = known.saved.clone();
+        let runner = Runner::start(&self.services, connection.clone(), self.writes.clone());
+        let state = self.services.connections.state(session_key(&connection));
         self.link = Some(Link {
+            access: Access::at_first(connection.environment),
             connection,
-            choice: None,
             _changes: [
                 redraw_on_change(state.clone(), cx),
                 redraw_on_change(runner.user.clone(), cx),
@@ -234,23 +232,25 @@ impl Console {
         });
     }
 
-    fn access(&self, cx: &App) -> Option<Access> {
-        let environment = self.connection(cx)?.environment;
-        let choice = self.link.as_ref()?.choice;
-        let chosen = choice.filter(|choice| choice.environment == environment);
-        Some(chosen.map_or(Access::at_first(environment), |choice| choice.access))
+    fn access(&self) -> Option<Access> {
+        Some(self.link.as_ref()?.access)
+    }
+
+    /// Writes were taken away, and one that was sent before may still be changing data.
+    fn is_stopping_writes(&self) -> bool {
+        self.access() == Some(Access::ReadOnly) && self.writes.are_running()
     }
 
     fn toggle_access(&mut self, cx: &mut Context<Self>) {
-        let (Some(access), Some(connection)) = (self.access(cx), self.connection(cx)) else {
+        let Some(link) = &mut self.link else {
             return;
         };
-        let choice = AccessChoice {
-            environment: connection.environment,
-            access: access.toggled(),
-        };
-        if let Some(link) = &mut self.link {
-            link.choice = Some(choice);
+        link.access = link.access.toggled();
+        if link.access == Access::ReadOnly
+            && let Some(work) = &self.work
+            && work.may_write()
+        {
+            work.cancel();
         }
         cx.notify();
     }

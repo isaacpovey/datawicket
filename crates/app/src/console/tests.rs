@@ -1,21 +1,23 @@
+mod access;
+mod on_postgres;
+
 use std::time::Duration;
 
-use datawicket_core::connection::{Connection, ConnectionId, Environment, TabId};
+use datawicket_core::connection::{Connection, ConnectionId, Environment};
 use datawicket_store::Connections as ConnectionStore;
-use gpui::{AppContext, Entity, TestAppContext, VisualTestContext};
+use gpui::{AppContext, Entity, Focusable, TestAppContext, VisualTestContext};
 use gpui_component::{Root, WindowExt};
 
 use super::{Access, Console, Page, results::Ending, run::Scope};
 use crate::{
     actions,
-    shell::{SavedTab, TabKind},
+    shell::{SavedTab, TabKind, View},
     test_world::{World, press_and_release, wait_until},
 };
 
 struct Open<'a> {
     world: &'a World,
     console: Entity<Console>,
-    tab: TabId,
     cx: &'a mut VisualTestContext,
 }
 
@@ -30,7 +32,6 @@ fn open<'a>(world: &'a World, text: &str, cx: &'a mut TestAppContext) -> Open<'a
         text: text.into(),
         ..SavedTab::new(TabKind::Console)
     };
-    let tab = saved.id;
     let mut console = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
         let content = cx.new(|cx| Console::new(&saved, services, (window, cx)));
@@ -46,7 +47,6 @@ fn open<'a>(world: &'a World, text: &str, cx: &'a mut TestAppContext) -> Open<'a
     Open {
         world,
         console: console.unwrap(),
-        tab,
         cx,
     }
 }
@@ -72,11 +72,29 @@ impl Open<'_> {
         });
     }
 
-    /// A question that fades out still counts as open.
+    fn has_problem(&mut self) -> bool {
+        self.console
+            .read_with(self.cx, |console, _| console.problem.is_some())
+    }
+
+    /// Cancel has the focus at first.
+    #[track_caller]
+    fn say_yes(&mut self) {
+        self.wait_for_question();
+        self.cx.simulate_keystrokes("tab");
+        press_and_release(self.cx, "enter");
+        self.wait_until_question_is_gone();
+    }
+
+    /// The editor gets the keyboard back once the question has faded out.
     #[track_caller]
     fn wait_until_question_is_gone(&mut self) {
+        let console = self.console.clone();
         wait_until(self.cx, |cx| {
-            cx.update(|window, cx| !window.has_active_dialog(cx))
+            cx.update(|window, cx| {
+                let editor = console.focus_handle(cx);
+                !window.has_active_dialog(cx) && editor.contains_focused(window, cx)
+            })
         });
     }
 
@@ -86,7 +104,12 @@ impl Open<'_> {
 
     fn access(&mut self) -> Option<Access> {
         self.console
-            .read_with(self.cx, |console, cx| console.access(cx))
+            .read_with(self.cx, |console, _| console.access())
+    }
+
+    fn is_stopping_writes(&mut self) -> bool {
+        self.console
+            .read_with(self.cx, |console, _| console.is_stopping_writes())
     }
 
     fn toggle_access(&mut self) {
@@ -102,12 +125,10 @@ impl Open<'_> {
     /// Of the first connection.
     #[track_caller]
     fn change_environment(&mut self, environment: Environment) {
-        let changed = Connection {
+        self.world.save(Connection {
             environment,
             ..self.world.connections[0].clone()
-        };
-        let saved = ConnectionStore::new(self.world.store.clone());
-        self.world.block_on(saved.update(changed)).unwrap();
+        });
         let console = self.console.clone();
         wait_until(self.cx, |cx| {
             console.read_with(cx, |console, cx| {
@@ -150,79 +171,6 @@ fn the_statement_under_the_cursor_runs_or_all_of_them(cx: &mut TestAppContext) {
     open.console.read_with(open.cx, |console, _| {
         assert_eq!(console.shown.as_ref().unwrap().grids.len(), 2);
     });
-}
-
-#[gpui::test]
-fn production_starts_read_only_and_allows_writes_only_after_a_click(cx: &mut TestAppContext) {
-    let world = World::new(&[Environment::Production]);
-    let mut open = open(&world, "update orders", cx);
-    open.run_all();
-    open.wait_for_end();
-    assert_eq!(open.ran(), [""; 0]);
-    assert!(
-        open.console
-            .read_with(open.cx, |console, _| console.problem.is_some())
-    );
-
-    open.toggle_access();
-    open.run_all();
-    open.wait_for_end();
-    let ran = world.database.ran.lock().unwrap().clone();
-    assert_eq!(ran, [("update orders".to_owned(), false)]);
-}
-
-#[gpui::test]
-fn writes_on_production_are_allowed_anew_after_every_switch(cx: &mut TestAppContext) {
-    let world = World::new(&[Environment::Development, Environment::Production]);
-    let mut open = open(&world, "", cx);
-    let [development, production] = [0, 1].map(|index| world.connections[index].id);
-    open.switch_to(production);
-    assert_eq!(open.access(), Some(Access::ReadOnly));
-    open.toggle_access();
-    assert_eq!(open.access(), Some(Access::Writable));
-    open.switch_to(development);
-    assert_eq!(open.access(), Some(Access::Writable));
-    open.switch_to(production);
-    assert_eq!(open.access(), Some(Access::ReadOnly));
-}
-
-#[gpui::test]
-fn writes_are_allowed_anew_after_the_environment_changes(cx: &mut TestAppContext) {
-    let world = World::new(&[Environment::Development]);
-    let mut open = open(&world, "", cx);
-    open.change_environment(Environment::Production);
-    assert_eq!(open.access(), Some(Access::ReadOnly));
-    open.toggle_access();
-    assert_eq!(open.access(), Some(Access::Writable));
-    open.change_environment(Environment::Staging);
-    open.change_environment(Environment::Production);
-    assert_eq!(open.access(), Some(Access::ReadOnly));
-}
-
-#[gpui::test]
-fn writes_allowed_in_one_tab_are_not_allowed_in_another(cx: &mut TestAppContext) {
-    let world = World::new(&[Environment::Production]);
-    let mut first = open(&world, "update orders", cx);
-    let services = first
-        .console
-        .read_with(first.cx, |console, _| console.services.clone());
-    let saved = SavedTab {
-        connection: Some(world.connections[0].id),
-        text: "update orders".into(),
-        ..SavedTab::new(TabKind::Console)
-    };
-    let second = first
-        .cx
-        .update(|window, cx| cx.new(|cx| Console::new(&saved, services, (window, cx))));
-    first.toggle_access();
-    second.update_in(first.cx, |console, window, cx| {
-        assert_eq!(console.access(cx), Some(Access::ReadOnly));
-        console.run(Scope::Everything, (window, cx));
-    });
-    wait_until(first.cx, |cx| {
-        second.read_with(cx, |console, _| console.problem.is_some())
-    });
-    assert_eq!(first.ran(), [""; 0]);
 }
 
 #[gpui::test]
@@ -289,37 +237,7 @@ fn an_export_never_moves_to_another_connection(cx: &mut TestAppContext) {
     open.cx.simulate_new_path_selection(move |_| Some(path));
     open.wait_for_end();
     assert_eq!(open.ran(), ["select 1"]);
-    assert!(
-        open.console
-            .read_with(open.cx, |console, _| console.problem.is_some())
-    );
-}
-
-#[gpui::test]
-fn a_high_risk_statement_on_production_runs_only_after_a_yes(cx: &mut TestAppContext) {
-    let world = World::new(&[Environment::Production]);
-    let mut open = open(&world, "drop table orders", cx);
-    open.toggle_access();
-    open.run_all();
-    open.wait_for_question();
-    open.cx.simulate_keystrokes("escape");
-    open.wait_for_end();
-    assert_eq!(open.ran(), [""; 0]);
-    open.wait_until_question_is_gone();
-
-    open.run_all();
-    open.wait_for_question();
-    press_and_release(open.cx, "enter");
-    open.wait_for_end();
-    assert_eq!(open.ran(), [""; 0], "Cancel has the focus");
-    open.wait_until_question_is_gone();
-
-    open.run_all();
-    open.wait_for_question();
-    open.cx.simulate_keystrokes("tab");
-    press_and_release(open.cx, "enter");
-    open.wait_for_end();
-    assert_eq!(open.ran(), ["drop table orders"]);
+    assert!(open.has_problem());
 }
 
 #[gpui::test]
@@ -358,11 +276,12 @@ fn closing_a_tab_cancels_its_run_and_ends_its_server_connection(cx: &mut TestApp
     let mut open = open(&world, "wait", cx);
     open.run_all();
     open.wait_until_sent("wait");
-    let tab = open.tab;
     open.cx.update(|window, _| window.remove_window());
     let Open { console, cx, .. } = open;
     TestAppContext::update(cx, |_| drop(console));
-    wait_until(cx, |_| *world.database.closed_tabs.lock().unwrap() == [tab]);
+    wait_until(cx, |_| {
+        world.database.closed_tabs.lock().unwrap().len() == 1
+    });
     assert_eq!(*world.database.cancelled.lock().unwrap(), 1);
 }
 
@@ -452,6 +371,17 @@ fn an_export_reads_every_row_again_without_the_right_to_write(cx: &mut TestAppCo
     );
     let ran = world.database.ran.lock().unwrap().clone();
     assert_eq!(ran[1], ("select 1".to_owned(), true));
+}
+
+#[gpui::test]
+fn closing_reads_only_the_start_of_a_blank_text(cx: &mut TestAppContext) {
+    let world = World::new(&[]);
+    for (text, is_lost) in [(" \n".to_owned(), false), ("\n".repeat(20_000), true)] {
+        let open = open(&world, &text, cx);
+        open.cx.update(|_, cx| {
+            assert_eq!(open.console.lost_on_close(cx).is_some(), is_lost);
+        });
+    }
 }
 
 #[gpui::test]

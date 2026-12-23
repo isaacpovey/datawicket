@@ -6,6 +6,8 @@ use datawicket_core::{
 };
 use datawicket_runtime::ConnectionError;
 
+use super::run_error::RunError;
+
 /// Statements after these still run, but have no tab of their own.
 pub const MOST_TABS: usize = 50;
 const MOST_NOTICES: usize = 200;
@@ -43,7 +45,7 @@ pub enum Returned {
 pub enum Ending {
     Finished(RunSummary),
     Cancelled,
-    Failed(ConnectionError),
+    Failed(RunError),
 }
 
 #[derive(Debug, PartialEq)]
@@ -89,11 +91,18 @@ impl Results {
             RunEvent::Finished(finished) => {
                 self.ending = Some(match finished {
                     Ok(summary) => Ending::Finished(summary),
-                    Err(error) => Ending::from(ConnectionError::from(error)),
+                    Err(error) => Ending::from(RunError::from(error)),
                 });
                 None
             }
         }
+    }
+
+    /// To call when nothing more comes. Without a last event nobody knows whether every row did.
+    pub fn end(&mut self) -> Ending {
+        self.ending
+            .get_or_insert(Ending::Failed(RunError::NoAnswer))
+            .clone()
     }
 
     pub fn has_hidden_statements(&self) -> bool {
@@ -151,9 +160,12 @@ impl Results {
     }
 }
 
-impl From<ConnectionError> for Ending {
-    fn from(error: ConnectionError) -> Self {
-        if matches!(error, ConnectionError::Engine(EngineError::Cancelled)) {
+impl From<RunError> for Ending {
+    fn from(error: RunError) -> Self {
+        if matches!(
+            error,
+            RunError::Connection(ConnectionError::Engine(EngineError::Cancelled))
+        ) {
             Self::Cancelled
         } else {
             Self::Failed(error)
@@ -310,13 +322,29 @@ mod tests {
     }
 
     #[test]
+    fn rows_without_a_last_event_stay_incomplete() {
+        let mut results = after([
+            started("select"),
+            RunEvent::Columns(columns()),
+            RunEvent::Rows(rows(2)),
+        ]);
+        results.end();
+        assert!(matches!(
+            results.ending,
+            Some(Ending::Failed(RunError::NoAnswer))
+        ));
+    }
+
+    #[test]
     fn a_cancelled_run_is_not_a_failure() {
         let cancelled = after([RunEvent::Finished(Err(EngineError::Cancelled))]);
         assert!(matches!(cancelled.ending, Some(Ending::Cancelled)));
         let lost = after([RunEvent::Finished(Err(EngineError::Lost))]);
         assert!(matches!(
             lost.ending,
-            Some(Ending::Failed(ConnectionError::Engine(EngineError::Lost)))
+            Some(Ending::Failed(RunError::Connection(
+                ConnectionError::Engine(EngineError::Lost)
+            )))
         ));
     }
 }

@@ -1,4 +1,4 @@
-mod with_postgres;
+pub mod with_postgres;
 
 use std::{
     collections::BTreeSet,
@@ -32,11 +32,14 @@ use datawicket_store::{Connections as ConnectionStore, OpenStore, Store};
 use datawicket_tunnel::{AwsTools, TunnelSettings, Tunnels};
 use gpui::{AppContext, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
 use tempfile::TempDir;
-use tokio::{runtime::Runtime, sync::mpsc};
+use tokio::{
+    runtime::Runtime,
+    sync::{mpsc, watch},
+};
 
 use crate::{
     bridge::Bridge,
-    console::Exports,
+    console::Workers,
     services::{ConnectionList, KnownConnections, Services},
 };
 
@@ -127,9 +130,16 @@ impl World {
         Services {
             bridge,
             connections: self.manager.clone(),
-            exports: Exports::default(),
+            workers: Workers::default(),
+            saved: ConnectionStore::new(self.store.clone()),
             known,
         }
+    }
+
+    /// Saves other settings for a connection, as its form does.
+    pub fn save(&self, changed: Connection) {
+        let saved = ConnectionStore::new(self.store.clone());
+        self.block_on(saved.update(changed)).unwrap();
     }
 
     pub fn block_on<T>(&self, work: impl Future<Output = T>) -> T {
@@ -192,6 +202,8 @@ pub struct FakeDatabase {
     pub ran: Mutex<Vec<(String, bool)>>,
     pub closed_tabs: Mutex<Vec<TabId>>,
     pub cancelled: Mutex<usize>,
+    /// While it is set, no connection opens, and `linger` does not stop after it was cancelled.
+    pub is_slow: watch::Sender<bool>,
     /// Shared by everything that is being prepared and never gets done.
     preparing: Arc<()>,
 }
@@ -200,6 +212,19 @@ impl FakeDatabase {
     pub fn sources(&self) -> Vec<String> {
         let ran = self.ran.lock().unwrap();
         ran.iter().map(|(source, _)| source.clone()).collect()
+    }
+
+    async fn stop(&self, statement: &str) -> EngineError {
+        if statement == "linger" {
+            self.while_slow().await;
+        }
+        *self.cancelled.lock().unwrap() += 1;
+        EngineError::Cancelled
+    }
+
+    async fn while_slow(&self) {
+        let mut is_slow = self.is_slow.subscribe();
+        is_slow.wait_for(|is_slow| !is_slow).await.unwrap();
     }
 
     pub fn is_preparing(&self) -> bool {
@@ -249,7 +274,7 @@ fn operation(source: &str) -> Operation {
         source: source.to_owned(),
         risk: match source.split(' ').next() {
             Some("drop") => Risk::High,
-            Some("update") => Risk::Change,
+            Some("update" | "linger") => Risk::Change,
             _ => Risk::Read,
         },
         objects: vec![],
@@ -276,6 +301,7 @@ impl Engine for FakeEngine {
     }
 
     async fn connect(&self, _: ConnectRequest) -> Result<Arc<dyn Session>, EngineError> {
+        self.database.while_slow().await;
         Ok(Arc::new(FakeSession(Arc::clone(&self.database))))
     }
 }
@@ -295,6 +321,9 @@ async fn perform(
     for (index, range) in split(&request.source).into_iter().enumerate() {
         let start = range.start;
         let operation = operation(&request.source[range]);
+        if request.cancel.is_cancelled() {
+            return Err(EngineError::Cancelled);
+        }
         request.gate.admit(&operation).await?;
         let source = operation.source.clone();
         let sent = (source.clone(), request.read_only);
@@ -306,11 +335,8 @@ async fn perform(
             .unwrap();
         match source.split(' ').next() {
             Some("select") => {
-                let rows = if request.limits.rows.get() > 1_000 {
-                    5_000
-                } else {
-                    3
-                };
+                let has_limit = request.limits.rows.get() <= 1_000;
+                let rows = if has_limit { 3 } else { 5_000 };
                 returned += rows;
                 for event in answer(rows) {
                     events.send(event).await.ok();
@@ -324,10 +350,9 @@ async fn perform(
                     position: Some(start + "fail ".len()),
                 });
             }
-            Some("wait") => {
+            Some(word @ ("wait" | "linger")) => {
                 request.cancel.cancelled().await;
-                *database.cancelled.lock().unwrap() += 1;
-                return Err(EngineError::Cancelled);
+                return Err(database.stop(word).await);
             }
             _ => affected = Some(5),
         }

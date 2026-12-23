@@ -1,7 +1,6 @@
 use std::time::Duration;
 
-use datawicket_core::connection::TabId;
-use datawicket_store::{StoreError, Tab, Tabs, UnreadableTab};
+use datawicket_store::{StoreError, Tab, TabChange, Tabs, UnreadableTab};
 use serde::{Deserialize, Serialize};
 use tokio::{
     sync::{mpsc, watch},
@@ -55,7 +54,8 @@ pub struct TabSaver {
 }
 
 impl TabSaver {
-    pub async fn save_changes(mut self) {
+    /// Gives the error of the last save, because by then nobody follows `failures`.
+    pub async fn save_changes(mut self) -> Result<(), StoreError> {
         let finish = self.finish.clone();
         loop {
             let changed = finish
@@ -66,32 +66,23 @@ impl TabSaver {
                 })
                 .await;
             let latest = self.layout.borrow_and_update().tabs.clone();
+            let saved = self.save(&latest).await;
             // After a failure everything is still a change, so the next one saves it too.
-            match self.save(&latest).await {
-                Ok(()) => self.saved = latest,
-                Err(error) => {
-                    // Nobody is left to tell once the app is quitting.
-                    self.failures.send(error).await.unwrap_or(());
-                }
+            if saved.is_ok() {
+                self.saved = latest;
             }
             if !matches!(changed, Some(Ok(()))) {
-                return;
+                return saved;
+            }
+            if let Err(error) = saved {
+                // One that nobody has seen yet says enough.
+                self.failures.try_send(error).unwrap_or(());
             }
         }
     }
 
     async fn save(&self, latest: &[SavedTab]) -> Result<(), StoreError> {
-        for change in changes(&self.saved, latest) {
-            match change {
-                Change::Save(position, tab) => self.tabs.save(row(position, tab)).await?,
-                Change::Delete(id) => match self.tabs.delete(id).await {
-                    // Deleted before a later change failed.
-                    Err(StoreError::NotFound) => {}
-                    deleted => deleted?,
-                },
-            }
-        }
-        Ok(())
+        self.tabs.apply(changes(&self.saved, latest)).await
     }
 }
 
@@ -106,27 +97,22 @@ fn row(position: i64, tab: &SavedTab) -> Tab<NoState> {
     }
 }
 
-#[derive(Debug, PartialEq)]
-enum Change<'a> {
-    Save(i64, &'a SavedTab),
-    Delete(TabId),
-}
-
-fn changes<'a>(before: &[SavedTab], after: &'a [SavedTab]) -> Vec<Change<'a>> {
+fn changes(before: &[SavedTab], after: &[SavedTab]) -> Vec<TabChange<NoState>> {
     let deleted = before
         .iter()
         .filter(|old| after.iter().all(|new| new.id != old.id))
-        .map(|old| Change::Delete(old.id));
+        .map(|old| TabChange::Delete(old.id));
     let saved = (0..)
         .zip(after)
         .enumerate()
         .filter(|(index, (_, new))| before.get(*index) != Some(new))
-        .map(|(_, (position, new))| Change::Save(position, new));
+        .map(|(_, (position, new))| TabChange::Save(row(position, new)));
     deleted.chain(saved).collect()
 }
 
 #[cfg(test)]
 mod tests {
+    use datawicket_core::connection::TabId;
     use datawicket_secrets::{KeychainSealer, MemorySecrets};
     use datawicket_store::{OpenStore, Store};
     use std::sync::Arc;
@@ -142,46 +128,51 @@ mod tests {
         }
     }
 
+    async fn store() -> (TempDir, Tabs) {
+        let folder = TempDir::new().unwrap();
+        let sealer = KeychainSealer::load(&MemorySecrets::default())
+            .await
+            .unwrap();
+        let store = Store::open(OpenStore {
+            path: folder.path().join("datawicket.db"),
+            sealer: Arc::new(sealer),
+        })
+        .await
+        .unwrap();
+        (folder, Tabs::new(store))
+    }
+
+    /// The tab, and its new place and text unless it was deleted.
+    fn written(change: TabChange<NoState>) -> (TabId, Option<(i64, String)>) {
+        match change {
+            TabChange::Save(tab) => (tab.id, Some((tab.position, tab.text))),
+            TabChange::Delete(id) => (id, None),
+        }
+    }
+
     #[test]
     fn only_what_changed_is_written() {
         let [a, b, c] = ["a", "b", "c"].map(tab);
         let mut edited = b.clone();
         edited.text = "b2".into();
+        let saved = |tab: &SavedTab, position| (tab.id, Some((position, tab.text.to_string())));
         let before = [a.clone(), b.clone()];
         for (after, expected) in [
             (vec![a.clone(), b.clone()], vec![]),
-            (
-                vec![a.clone(), edited.clone()],
-                vec![Change::Save(1, &edited)],
-            ),
-            (
-                vec![a.clone(), b.clone(), c.clone()],
-                vec![Change::Save(2, &c)],
-            ),
-            (
-                vec![b.clone()],
-                vec![Change::Delete(a.id), Change::Save(0, &b)],
-            ),
-            (vec![], vec![Change::Delete(a.id), Change::Delete(b.id)]),
+            (vec![a.clone(), edited.clone()], vec![saved(&edited, 1)]),
+            (vec![a.clone(), b.clone(), c.clone()], vec![saved(&c, 2)]),
+            (vec![b.clone()], vec![(a.id, None), saved(&b, 0)]),
+            (vec![], vec![(a.id, None), (b.id, None)]),
         ] {
-            assert_eq!(changes(&before, &after), expected);
+            let changes: Vec<_> = changes(&before, &after).into_iter().map(written).collect();
+            assert_eq!(changes, expected);
         }
     }
 
     #[test]
     fn the_last_keystrokes_before_quitting_are_saved() {
         Runtime::new().unwrap().block_on(async {
-            let folder = TempDir::new().unwrap();
-            let sealer = KeychainSealer::load(&MemorySecrets::default())
-                .await
-                .unwrap();
-            let store = Store::open(OpenStore {
-                path: folder.path().join("datawicket.db"),
-                sealer: Arc::new(sealer),
-            })
-            .await
-            .unwrap();
-            let tabs = Tabs::new(store);
+            let (_folder, tabs) = store().await;
             let layout = watch::Sender::new(SavedLayout::default());
             let finish = CancellationToken::new();
             let (failures, _) = mpsc::channel(1);
@@ -208,7 +199,7 @@ mod tests {
             sleep(PAUSE * 2).await;
             show(&last);
             finish.cancel();
-            saver.await.unwrap();
+            saver.await.unwrap().unwrap();
             assert_eq!(load(&tabs).await.unwrap().tabs, [last]);
         });
     }

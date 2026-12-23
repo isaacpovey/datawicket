@@ -9,11 +9,13 @@
 **Console**
 - gpui-component editor with SQL highlighting. Connection picker. The schema picker of the mock-up is not part of this task: it needs the catalog, and a follow-up issue covers it. Read-only pill that is on for production; click to allow writes in this tab only.
 - Run the statement under the cursor, the selection, or everything. The button names the environment on production.
-- With writes on, a High risk statement on production asks once, showing the summary.
+- With writes on, every change on production asks once, showing the summary. For a High risk one the question also says why it is High.
+- Taking writes away stops every run that may write. The pill says "Stopping writes" until the last of them has ended, and only then "Read only".
+- A run belongs to the connection as it was when the run was planned. When its server, user or environment changes, the run stops, the pill goes back to where it starts for that environment, and rows already shown cannot be exported. A new name or folder changes nothing.
 - While running: time so far, rows so far, Cancel.
 - Errors show below the editor and underline the position.
 - Several statements give several result tabs, up to 50. Statements after those still run and their rows are counted, and the console says that only the first results are shown. Notices have their own tab.
-- Text is saved as you type and restored after a restart or crash. A saved tab that cannot be read stays in the data file, and the app says which one it is. Closing a tab deletes its text, so that asks first.
+- Text is saved as you type and restored after a restart or crash. Quitting cancels what runs on the server and waits a few seconds for that and for the last save. A saved tab that cannot be read stays in the data file, and the app says which one it is. Closing a tab deletes its text, so that asks first.
 
 **Grid**, built on `TableDelegate`
 - Rows arrive in batches without moving the scroll position.

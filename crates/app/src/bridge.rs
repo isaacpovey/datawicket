@@ -26,6 +26,11 @@ impl Bridge {
         AbortOnDropHandle::new(self.runtime.spawn(work))
     }
 
+    /// Blocks the calling thread, so it is only for a time when no window is in use.
+    pub fn wait_for<T>(&self, work: impl Future<Output = T>) -> T {
+        self.runtime.block_on(work)
+    }
+
     /// Starts work that sends many items. Dropping the stream cancels the work.
     pub fn stream<T, W>(&self, work: impl FnOnce(mpsc::Sender<T>) -> W) -> BridgeStream<T>
     where

@@ -82,12 +82,17 @@ fn is_json_number(text: &str) -> bool {
     is_digits(whole) && (whole == "0" || !whole.starts_with('0')) && fraction.is_none_or(is_digits)
 }
 
+/// Bytes read for each character shown. Only text that is nearly all space needs more.
+const READ_FOR_EACH: usize = 20;
+
 /// Spreads JSON over lines, up to this many characters. Works on the text, because reading it
 /// into numbers and maps would round some values and drop repeated keys.
 pub fn pretty(json: &str, characters: usize) -> Cut {
+    let read = json.floor_char_boundary(characters * READ_FOR_EACH);
     let mut out = Cut::at(characters);
     // It only fails when it is full.
-    write_pretty(&mut out, json).unwrap_or(());
+    write_pretty(&mut out, &json[..read]).unwrap_or(());
+    out.is_cut |= read < json.len();
     out
 }
 
@@ -208,6 +213,18 @@ mod tests {
             (r#"{"open": "never closed"#, "{\n  \"open\": \"never closed"),
         ] {
             assert_eq!(pretty(text, 1000).text, expected);
+        }
+    }
+
+    #[test]
+    fn pretty_json_does_not_read_through_endless_space() {
+        let space = " ".repeat(10_000);
+        for json in [
+            format!("{space}1"),
+            format!("[{space}1]"),
+            format!("[1{space}]"),
+        ] {
+            assert!(pretty(&json, 50).is_cut);
         }
     }
 

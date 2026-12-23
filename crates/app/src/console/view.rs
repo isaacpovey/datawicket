@@ -30,6 +30,8 @@ use crate::{
     shell::{Content, View},
 };
 
+/// In bytes. Reading more on every close would hold up the window, and asking costs little.
+const LONGEST_BLANK: usize = 10_000;
 const LONGEST_NAME: Pixels = px(380.);
 
 impl View for Entity<Console> {
@@ -61,9 +63,9 @@ impl View for Entity<Console> {
     }
 
     fn lost_on_close(&self, cx: &App) -> Option<SharedString> {
-        let mut characters = self.read(cx).text(cx).chars();
-        let has_text = characters.any(|character| !character.is_whitespace());
-        has_text.then(|| "Its text is deleted.".into())
+        let text = self.read(cx).text(cx);
+        let is_blank = text.len() <= LONGEST_BLANK && text.chars().all(char::is_whitespace);
+        (!is_blank).then(|| "Its text is deleted.".into())
     }
 
     fn render(&self, _: &mut Window, _: &mut App) -> AnyElement {
@@ -182,7 +184,10 @@ impl Console {
 
     fn access_pill(&self, cx: &mut Context<Self>) -> Option<Pill> {
         let toggle = cx.listener(|console, _, _, cx| console.toggle_access(cx));
-        Some(match self.access(cx)? {
+        if self.is_stopping_writes() {
+            return Some(Pill::new("Stopping writes").tone(Tone::Warning));
+        }
+        Some(match self.access()? {
             Access::ReadOnly => Pill::new("Read only")
                 .icon(IconName::Lock)
                 .on_click("Allow writes in this tab", toggle),

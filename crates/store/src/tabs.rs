@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use crate::{
     Area, Store, StoreError,
     column::{Json, Text},
-    store::require_row_changed,
+    store::Scope,
 };
 
 #[derive(Clone)]
@@ -27,6 +27,13 @@ pub struct Tab<State> {
     pub kind: TabKind,
     pub text: String,
     pub state: State,
+}
+
+pub enum TabChange<State> {
+    /// Adds the tab or replaces the one with the same id.
+    Save(Tab<State>),
+    /// Leaves nothing to do when there is no such tab.
+    Delete(TabId),
 }
 
 pub struct SavedTabs<State> {
@@ -79,40 +86,44 @@ impl Tabs {
             .await
     }
 
-    /// Adds the tab or replaces the one with the same id.
-    pub async fn save<State>(&self, tab: Tab<State>) -> Result<(), StoreError>
+    /// Makes all the changes, or none of them when one fails.
+    pub async fn apply<State>(&self, changes: Vec<TabChange<State>>) -> Result<(), StoreError>
     where
         State: Serialize + Send + 'static,
     {
         self.store
             .write(&[Area::Tabs], move |scope| {
-                scope.sql.execute(
-                    "insert or replace into tabs (id, position, connection_id, kind, text, state)
-                     values (?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![
-                        Text(tab.id),
-                        tab.position,
-                        tab.connection.map(Text),
-                        Text(tab.kind),
-                        tab.text,
-                        Json(tab.state),
-                    ],
-                )?;
-                Ok(())
+                changes.into_iter().try_for_each(|change| match change {
+                    TabChange::Save(tab) => save(scope, tab),
+                    TabChange::Delete(id) => delete(scope, id),
+                })
             })
             .await
     }
+}
 
-    pub async fn delete(&self, id: TabId) -> Result<(), StoreError> {
-        self.store
-            .write(&[Area::Tabs], move |scope| {
-                let deleted = scope
-                    .sql
-                    .execute("delete from tabs where id = ?1", [Text(id)])?;
-                require_row_changed(deleted)
-            })
-            .await
-    }
+/// A connection that was deleted a moment ago must not cost the tab its text.
+fn save<State: Serialize>(scope: &Scope<'_>, tab: Tab<State>) -> Result<(), StoreError> {
+    scope.sql.execute(
+        "insert or replace into tabs (id, position, connection_id, kind, text, state)
+         values (?1, ?2, (select id from connections where id = ?3), ?4, ?5, ?6)",
+        params![
+            Text(tab.id),
+            tab.position,
+            tab.connection.map(Text),
+            Text(tab.kind),
+            tab.text,
+            Json(tab.state),
+        ],
+    )?;
+    Ok(())
+}
+
+fn delete(scope: &Scope<'_>, id: TabId) -> Result<(), StoreError> {
+    scope
+        .sql
+        .execute("delete from tabs where id = ?1", [Text(id)])?;
+    Ok(())
 }
 
 fn read<State: DeserializeOwned + Default>(row: &Row<'_>) -> rusqlite::Result<Tab<State>> {

@@ -2,7 +2,7 @@ use datawicket_access::{Levels, TemporaryGrant};
 use datawicket_core::{connection::Environment, operation::Risk};
 use datawicket_store::{
     AccessLevels, AgentUse, Agents, Area, Catalogs, Connections, GrantId, History, Item, MoveItem,
-    RenameFolder, SavedQueries, Setting, SettingKey, Settings, Tabs,
+    RenameFolder, SavedQueries, Setting, SettingKey, Settings, TabChange, Tabs,
 };
 use tokio::sync::broadcast::Receiver;
 
@@ -115,8 +115,15 @@ async fn other_writes_announce_their_own_area() {
         ),
         (queries.save(query(None)).await, Area::SavedQueries),
         (queries.delete(query(None).id).await, Area::SavedQueries),
-        (tabs.save(tab(None)).await, Area::Tabs),
-        (tabs.delete(tab(None).id).await, Area::Tabs),
+        (
+            tabs.apply(vec![TabChange::Save(tab(None))]).await,
+            Area::Tabs,
+        ),
+        (
+            tabs.apply(vec![TabChange::<Vec<u32>>::Delete(tab(None).id)])
+                .await,
+            Area::Tabs,
+        ),
         (
             Catalogs::new(test.store.clone())
                 .save(catalog(1, "orders"))

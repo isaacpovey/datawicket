@@ -1,19 +1,21 @@
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use datawicket_core::{
-    connection::TabId,
+    connection::{Connection, TabId},
     engine::{EngineError, RunEvent, Session},
 };
-use datawicket_runtime::{ConnectionError, ConnectionState, Connections, SessionKey};
+use datawicket_runtime::{ConnectionError, Connections, Owner, SessionKey};
+use datawicket_store::Connections as ConnectionStore;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use super::{
-    access::{Access, Run},
-    export::{ExportError, Exports, Target},
-    question::dangers,
+    access::{Access, Run, Writes, is_same_place},
+    export::{ExportError, Target},
+    question::{Danger, dangers},
+    run_error::RunError,
 };
-use crate::bridge::Bridge;
+use crate::services::Services;
 
 /// Updates waiting for the UI thread before the engine has to wait.
 const UPDATE_BUFFER: usize = 16;
@@ -29,18 +31,11 @@ pub struct Runner {
     _end: DropGuard,
 }
 
-pub struct RunnerSetup {
-    pub connections: Connections,
-    pub exports: Exports,
-    pub key: SessionKey,
-    pub tab: TabId,
-}
-
 #[derive(Debug)]
 pub enum Update {
     Event(RunEvent),
     /// The run did not start. The last update.
-    Failed(ConnectionError),
+    Failed(RunError),
 }
 
 pub struct Export {
@@ -55,27 +50,35 @@ pub struct Prepare {
     pub cancel: CancellationToken,
 }
 
-type Dangers = Option<Vec<String>>;
+type Dangers = Option<Vec<Danger>>;
 type Answer<T> = oneshot::Sender<T>;
 
 enum Job {
-    Prepare(Prepare, Answer<Result<Dangers, ConnectionError>>),
+    Prepare(Prepare, Answer<Result<Dangers, RunError>>),
     Run(Access, Run, mpsc::Sender<Update>),
     Export(Export, Answer<Result<u64, ExportError>>),
 }
 
 impl Runner {
-    pub fn start(bridge: &Bridge, setup: RunnerSetup) -> Self {
+    /// Every runner has a server connection of its own, so that one that is still stopping does
+    /// not close the next one's.
+    pub fn start(services: &Services, connection: Connection, writes: Writes) -> Self {
         let (jobs, waiting) = mpsc::unbounded_channel();
-        let alive = CancellationToken::new();
+        let alive = services.workers.cancellation();
         let (user_name, user) = watch::channel(None);
         let worker = Worker {
-            setup,
+            connections: services.connections.clone(),
+            saved: services.saved.clone(),
+            connection,
+            tab: TabId::generate(),
+            session: None,
+            writes,
             alive: alive.clone(),
             user: user_name,
         };
-        // It outlives the tab for as long as cancelling on the server takes.
-        bridge.run(worker.work(waiting)).detach();
+        services
+            .workers
+            .start(&services.bridge, worker.work(waiting));
         Self {
             user,
             jobs,
@@ -90,7 +93,7 @@ impl Runner {
     }
 
     /// What a person should know before this runs. The answer is an error when the worker is gone.
-    pub fn dangers(&self, prepare: Prepare) -> oneshot::Receiver<Result<Dangers, ConnectionError>> {
+    pub fn dangers(&self, prepare: Prepare) -> oneshot::Receiver<Result<Dangers, RunError>> {
         let (answer, prepared) = oneshot::channel();
         self.queue(Job::Prepare(prepare, answer));
         prepared
@@ -116,15 +119,30 @@ impl Runner {
     }
 }
 
+pub fn session_key(connection: &Connection) -> SessionKey {
+    SessionKey {
+        connection: connection.id,
+        owner: Owner::Person,
+    }
+}
+
 struct Worker {
-    setup: RunnerSetup,
+    connections: Connections,
+    saved: ConnectionStore,
+    /// What the person saw when they chose what to run.
+    connection: Connection,
+    tab: TabId,
+    /// The one that was used last.
+    session: Option<Weak<dyn Session>>,
+    writes: Writes,
     alive: CancellationToken,
     user: watch::Sender<Option<String>>,
 }
 
 impl Worker {
-    async fn work(self, mut jobs: mpsc::UnboundedReceiver<Job>) {
-        while let Some(job) = jobs.recv().await {
+    async fn work(mut self, mut jobs: mpsc::UnboundedReceiver<Job>) {
+        let alive = self.alive.clone();
+        while let Some(Some(job)) = alive.run_until_cancelled(jobs.recv()).await {
             match job {
                 Job::Prepare(prepare, answer) => {
                     // Nobody waits for the answer once the run was cancelled.
@@ -139,20 +157,39 @@ impl Worker {
                 }
             }
         }
-        self.close_tab().await;
+        if let Some(session) = self.open_session() {
+            session.close_tab(self.tab).await;
+        }
     }
 
-    async fn session(
-        &self,
-        cancel: &CancellationToken,
-    ) -> Result<Arc<dyn Session>, ConnectionError> {
-        cancel
-            .run_until_cancelled(self.setup.connections.open(self.setup.key))
+    fn open_session(&self) -> Option<Arc<dyn Session>> {
+        self.session.as_ref()?.upgrade()
+    }
+
+    async fn session(&mut self, cancel: &CancellationToken) -> Result<Arc<dyn Session>, RunError> {
+        let session = cancel
+            .run_until_cancelled(self.open())
             .await
-            .unwrap_or_else(|| Err(EngineError::Cancelled.into()))
+            .unwrap_or_else(|| Err(EngineError::Cancelled.into()))?;
+        self.session = Some(Arc::downgrade(&session));
+        Ok(session)
     }
 
-    async fn dangers(&self, prepare: &Prepare) -> Result<Dangers, ConnectionError> {
+    /// `Connections` follows changed settings to wherever they lead, but what was allowed in the
+    /// tab does not.
+    async fn open(&self) -> Result<Arc<dyn Session>, RunError> {
+        let key = session_key(&self.connection);
+        let session = self.connections.open(key).await?;
+        let saved = self.saved.load(key.connection).await;
+        // After opening, so that no change can come in between.
+        if is_same_place(&self.connection, &saved.map_err(ConnectionError::from)?) {
+            Ok(session)
+        } else {
+            Err(RunError::ConnectionChanged)
+        }
+    }
+
+    async fn dangers(&mut self, prepare: &Prepare) -> Result<Dangers, RunError> {
         let session = self.session(&prepare.cancel).await?;
         let prepared = prepare
             .cancel
@@ -163,16 +200,19 @@ impl Worker {
     }
 
     async fn start(
-        &self,
+        &mut self,
         (access, run): (Access, Run),
-    ) -> Result<mpsc::Receiver<RunEvent>, ConnectionError> {
+    ) -> Result<mpsc::Receiver<RunEvent>, RunError> {
         let session = self.session(&run.cancel).await?;
-        Ok(session.run(access.request(run)).await?.events)
+        Ok(session.run(access.request(self.tab, run)).await?.events)
     }
 
     /// Reads every event, also when nobody looks at them any more. The next run in this tab
     /// cannot start before that.
-    async fn run(&self, (access, run): (Access, Run), updates: mpsc::Sender<Update>) {
+    async fn run(&mut self, (access, run): (Access, Run), updates: mpsc::Sender<Update>) {
+        // Counted before the engine looks at `cancel`. Whoever cancels and then finds nothing
+        // counted knows that nothing will be sent.
+        let _write = (access == Access::Writable).then(|| self.writes.start());
         let cancel = run.cancel.clone();
         let mut events = match self.start((access, run)).await {
             Ok(events) => events,
@@ -182,7 +222,9 @@ impl Worker {
             }
         };
         while let Some(event) = events.recv().await {
-            if updates.send(Update::Event(event)).await.is_err() {
+            let sent = updates.send(Update::Event(event));
+            // Nobody reads the updates while the app quits.
+            if !matches!(self.alive.run_until_cancelled(sent).await, Some(Ok(()))) {
                 cancel.cancel();
             }
         }
@@ -193,13 +235,13 @@ impl Worker {
         if self.user.borrow().is_some() {
             return;
         }
-        let (connections, key) = (self.setup.connections.clone(), self.setup.key);
+        let Some(session) = self.open_session() else {
+            return;
+        };
         let (user, alive) = (self.user.clone(), self.alive.clone());
         tokio::spawn(alive.run_until_cancelled_owned(async move {
             // Only shown beside the result, and asked again after the next run.
-            if let Ok(session) = connections.open(key).await
-                && let Ok(server) = session.server().await
-            {
+            if let Ok(server) = session.server().await {
                 user.send_replace(server.signed_in_as);
             }
         }));
@@ -207,29 +249,15 @@ impl Worker {
 
     /// Runs the statement again without the grid's row limit. Never changes data, so that
     /// exporting what an `insert … returning` returned does not insert it twice.
-    async fn export(&self, export: Export) -> Result<u64, ExportError> {
+    async fn export(&mut self, export: Export) -> Result<u64, ExportError> {
         let cancel = export.run.cancel.clone();
         let mut events = self.start((Access::ReadOnly, export.run)).await?;
         let source = (&mut events, &export.progress);
-        let written = self.setup.exports.write(&export.target, source).await;
+        let written = export.target.write(source, &cancel).await;
         if written.is_err() {
             cancel.cancel();
         }
         while events.recv().await.is_some() {}
         written
-    }
-
-    async fn close_tab(&self) {
-        let RunnerSetup {
-            connections,
-            key,
-            tab,
-            ..
-        } = &self.setup;
-        let is_open = matches!(*connections.state(*key).borrow(), ConnectionState::Open);
-        // Without an open session the tab has no server connection left to end.
-        if is_open && let Ok(session) = connections.open(*key).await {
-            session.close_tab(*tab).await;
-        }
     }
 }

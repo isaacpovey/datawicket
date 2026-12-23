@@ -6,6 +6,9 @@ use gpui_component::input::Rope;
 /// Looking for statements in more text than this takes too long to wait for.
 const SEARCHED_BYTES: usize = 4 * 1024 * 1024;
 
+/// In characters. An underline that goes on after this says nothing more.
+const LONGEST_WORD: usize = 200;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Wanted {
     Exactly(Range<usize>),
@@ -72,7 +75,7 @@ fn statement_at(statements: &[Range<usize>], text: &str, cursor: usize) -> Optio
 pub fn word_at(text: &Rope, position: usize) -> Option<Range<usize>> {
     let is_in_word = |character: &char| character.is_alphanumeric() || *character == '_';
     let length = |characters: &mut dyn Iterator<Item = char>| -> usize {
-        characters.map(char::len_utf8).sum()
+        characters.take(LONGEST_WORD).map(char::len_utf8).sum()
     };
     let start = position.min(text.len());
     if !text.is_char_boundary(start) {
@@ -83,7 +86,8 @@ pub fn word_at(text: &Rope, position: usize) -> Option<Range<usize>> {
         let mut before = text.chars_at(start).reversed();
         let is_space = |character: &char| character.is_whitespace();
         let end = start - length(&mut before.by_ref().take_while(is_space));
-        let last = text.chars_at(end).reversed().next()?;
+        let last = text.chars_at(end).reversed().next();
+        let last = last.filter(|last| !last.is_whitespace())?;
         return Some(end - last.len_utf8()..end);
     };
     let word = length(&mut text.chars_at(start).take_while(is_in_word));
@@ -166,6 +170,15 @@ mod tests {
             let word = word_at(&Rope::from(text), position);
             assert_eq!(word.map(|word| &text[word]), expected, "{text}");
         }
+    }
+
+    #[test]
+    fn an_error_reads_only_what_is_around_it() {
+        let long = 10_000;
+        let word = Rope::from("x".repeat(long).as_str());
+        let blank = Rope::from(" ".repeat(long).as_str());
+        assert_eq!(word_at(&word, 0), Some(0..LONGEST_WORD));
+        assert_eq!(word_at(&blank, long), None);
     }
 
     #[test]

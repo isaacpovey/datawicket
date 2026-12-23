@@ -7,15 +7,17 @@ use datawicket_core::{
     engine::{Column, EngineError, RunEvent, RunSummary},
     value::Value,
 };
-use datawicket_runtime::ConnectionError;
 use tokio::{
     fs::{self, File, OpenOptions},
     io::AsyncWriteExt,
     sync::{mpsc, watch},
 };
-use tokio_util::{sync::CancellationToken, task::TaskTracker};
+use tokio_util::sync::CancellationToken;
 
-use super::results::{as_rows, document_column};
+use super::{
+    results::{as_rows, document_column},
+    run_error::RunError,
+};
 use crate::grid::{RowFormat, RowOf};
 
 /// Text collected before it is written to the file.
@@ -26,7 +28,7 @@ const OWNER_ONLY: u32 = 0o600;
 #[derive(Debug, thiserror::Error)]
 pub enum ExportError {
     #[error(transparent)]
-    Connection(#[from] ConnectionError),
+    Run(#[from] RunError),
     #[error("the file could not be written: {0}")]
     File(#[from] io::Error),
     #[error("the statement returned no rows")]
@@ -42,50 +44,6 @@ pub struct Target {
 }
 
 type Source<'a> = (&'a mut mpsc::Receiver<RunEvent>, &'a watch::Sender<u64>);
-
-/// Every file that is being written. Quitting waits for them, so that none is left half written.
-#[derive(Clone, Default)]
-pub struct Exports {
-    quit: CancellationToken,
-    unfinished: TaskTracker,
-}
-
-impl Exports {
-    /// The file appears under its own name only once it is complete, and replaces what was there.
-    pub async fn write(&self, target: &Target, source: Source<'_>) -> Result<u64, ExportError> {
-        // Before looking at `quit`, or quitting could miss a file that is about to be made.
-        let _unfinished = self.unfinished.token();
-        if self.quit.is_cancelled() {
-            return Err(cancelled());
-        }
-        let (partial, file) = create_beside(&target.path).await?;
-        let writing = target.write_rows(file, source);
-        let written = self.quit.run_until_cancelled(writing).await;
-        let placed = match written.unwrap_or_else(|| Err(cancelled())) {
-            Ok(rows) => take_place((&partial, &target.path))
-                .await
-                .map(|()| rows)
-                .map_err(ExportError::from),
-            Err(error) => Err(error),
-        };
-        if placed.is_err() {
-            // What went wrong before says more.
-            fs::remove_file(&partial).await.unwrap_or(());
-        }
-        placed
-    }
-
-    /// Stops every export and removes what it wrote. None can start afterwards.
-    pub async fn shut_down(&self) {
-        self.quit.cancel();
-        self.unfinished.close();
-        self.unfinished.wait().await;
-    }
-}
-
-fn cancelled() -> ExportError {
-    ConnectionError::from(EngineError::Cancelled).into()
-}
 
 /// On the same disk, because only there one file can take the place of another at once. Never
 /// opens a file or follows a link that is already there.
@@ -103,24 +61,52 @@ async fn create_beside(path: &Path) -> io::Result<(PathBuf, File)> {
 }
 
 /// Whoever could read the file before can read the new one.
-async fn take_place((partial, path): (&Path, &Path)) -> io::Result<()> {
-    if let Ok(replaced) = fs::metadata(path).await
+async fn take_place((partial, path): (&Path, &Path), file: &File) -> io::Result<()> {
+    let replaced = fs::metadata(path).await;
+    fs::rename(partial, path).await?;
+    // Not before the rename, because a file that stays behind is for nobody else.
+    if let Ok(replaced) = replaced
         && replaced.is_file()
     {
         // Some disks have no permissions to set, and the rows matter more.
-        fs::set_permissions(partial, replaced.permissions())
+        file.set_permissions(replaced.permissions())
             .await
             .unwrap_or(());
     }
-    fs::rename(partial, path).await
+    Ok(())
 }
 
 impl Target {
+    /// The file appears under its own name only once it is complete, and replaces what was there.
+    pub async fn write(
+        &self,
+        source: Source<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<u64, ExportError> {
+        let (partial, file) = create_beside(&self.path).await?;
+        let written = cancel
+            .run_until_cancelled(self.write_rows(file, source))
+            .await
+            .unwrap_or_else(|| Err(RunError::from(EngineError::Cancelled).into()));
+        let placed = match written {
+            Ok((rows, file)) => take_place((&partial, &self.path), &file)
+                .await
+                .map(|()| rows)
+                .map_err(ExportError::from),
+            Err(error) => Err(error),
+        };
+        if placed.is_err() {
+            // What went wrong before says more.
+            fs::remove_file(&partial).await.unwrap_or(());
+        }
+        placed
+    }
+
     async fn write_rows(
         &self,
         file: File,
         (events, progress): Source<'_>,
-    ) -> Result<u64, ExportError> {
+    ) -> Result<(u64, File), ExportError> {
         let mut file = FileText {
             file,
             format: self.format,
@@ -159,7 +145,7 @@ impl FileText {
                 self.add(&as_rows(documents)).await?;
             }
             RunEvent::Finished(finished) => {
-                return Ok(Some(finished.map_err(ConnectionError::from)?));
+                return Ok(Some(finished.map_err(RunError::from)?));
             }
             RunEvent::Started { .. }
             | RunEvent::Print(_)
@@ -193,7 +179,7 @@ impl FileText {
         Ok(())
     }
 
-    async fn finish(mut self, summary: RunSummary) -> Result<u64, ExportError> {
+    async fn finish(mut self, summary: RunSummary) -> Result<(u64, File), ExportError> {
         if self.labels.is_none() {
             return Err(ExportError::NoRows);
         }
@@ -205,7 +191,7 @@ impl FileText {
         // `sync_all` alone does not report a last write that failed.
         self.file.flush().await?;
         self.file.sync_all().await?;
-        Ok(row_count(self.rows))
+        Ok((row_count(self.rows), self.file))
     }
 }
 
@@ -272,7 +258,7 @@ mod tests {
         events: &mut mpsc::Receiver<RunEvent>,
     ) -> Result<u64, ExportError> {
         let source = (events, &watch::Sender::new(0));
-        Exports::default().write(target, source).await
+        target.write(source, &CancellationToken::new()).await
     }
 
     async fn send(sender: &mpsc::Sender<RunEvent>, events: Vec<RunEvent>) {
@@ -288,6 +274,17 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    /// The name of the file that is not complete yet.
+    async fn started_writing(folder: &TempDir) -> String {
+        loop {
+            let mut names = names(folder).into_iter();
+            if let Some(partial) = names.find(|name| name.ends_with(".partial")) {
+                return partial;
+            }
+            tokio::task::yield_now().await;
+        }
     }
 
     #[tokio::test]
@@ -347,25 +344,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn quitting_waits_until_no_part_of_a_file_is_left() {
+    async fn no_part_of_a_file_is_left_after_a_cancel() {
         let folder = TempDir::new().unwrap();
         let path = folder.path().join("orders.csv");
         std::fs::write(&path, "before").unwrap();
-        let exports = Exports::default();
         let (sender, mut events) = mpsc::channel(4);
         send(&sender, vec![columns(), rows(0..20_000)]).await;
-        let (writing, target) = (exports.clone(), target(path.clone()));
-        let export = tokio::spawn(async move {
-            let (progress, _) = watch::channel(0);
-            writing.write(&target, (&mut events, &progress)).await
-        });
-        while names(&folder).len() < 2 {
-            tokio::task::yield_now().await;
-        }
-        exports.shut_down().await;
+        let cancel = CancellationToken::new();
+        let (target, progress) = (target(path.clone()), watch::Sender::new(0));
+        let cancel_while_writing = async {
+            started_writing(&folder).await;
+            cancel.cancel();
+        };
+        let (written, ()) = tokio::join!(
+            target.write((&mut events, &progress), &cancel),
+            cancel_while_writing
+        );
+        assert!(matches!(written, Err(ExportError::Run(_))));
         assert_eq!(names(&folder), ["orders.csv"]);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "before");
-        assert!(export.await.unwrap().is_err());
     }
 
     #[tokio::test]
@@ -397,13 +394,9 @@ mod tests {
     async fn modes_during_export(folder: &TempDir) -> (u32, u32) {
         let path = folder.path().join("orders.csv");
         let (sender, mut events) = mpsc::channel(4);
-        let is_partial = |name: &String| name.ends_with(".partial");
         let look_while_writing = async {
             send(&sender, vec![columns()]).await;
-            while !names(folder).iter().any(is_partial) {
-                tokio::task::yield_now().await;
-            }
-            let partial = names(folder).into_iter().find(is_partial).unwrap();
+            let partial = started_writing(folder).await;
             let seen = mode(&folder.path().join(partial));
             send(&sender, vec![finished()]).await;
             seen
@@ -421,6 +414,20 @@ mod tests {
         let path = folder.path().join("orders.csv");
         std::fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
         assert_eq!(modes_during_export(&folder).await, (0o600, 0o644));
+    }
+
+    #[tokio::test]
+    async fn a_file_that_cannot_take_its_place_stays_closed_to_others() {
+        let folder = TempDir::new().unwrap();
+        let path = folder.path().join("orders.csv");
+        std::fs::write(&path, "before").unwrap();
+        std::fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
+        let (partial, file) = create_beside(&path).await.unwrap();
+        std::fs::set_permissions(folder.path(), Permissions::from_mode(0o500)).unwrap();
+        let placed = take_place((&partial, &path), &file).await;
+        std::fs::set_permissions(folder.path(), Permissions::from_mode(0o700)).unwrap();
+        assert!(placed.is_err());
+        assert_eq!(mode(&partial), 0o600);
     }
 
     #[test]
