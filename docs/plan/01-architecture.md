@@ -159,6 +159,7 @@ Compiled together on macOS 27 with cargo 1.100:
 | rusqlite | 0.44.0 | features `bundled`, `fallible_uint` |
 | aws-config, aws-sdk-rds | 1.15.0, 1.171.0 | Without `credentials-process`: the SDK runs the command through a shell, with no limits, and puts its output in errors |
 | security-framework | 3.7.0 | |
+| mach2 | 0.6.0 | Already used by gpui. Reads another process's audit token |
 | tray-icon | 0.28.0 | |
 | objc2-app-kit | 0.3.2 | Already used by gpui. Shows an error when no window can |
 | testcontainers | 0.29.2 | tests only |

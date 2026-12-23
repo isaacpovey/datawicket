@@ -28,22 +28,25 @@ Not covered: malware already running as you. It could drive a signed agent, or r
 1. The agent starts `datawicket-mcp`, which connects to `datawicket.sock` in the per-user temp folder from `confstr(_CS_DARWIN_USER_TEMP_DIR)`. Do not read `$TMPDIR`, which agents may change. The file is mode 0600. Keep the path under 104 bytes or `bind` fails.
 2. The app reads the caller's audit token from the socket (`getsockopt`, `SOL_LOCAL`, `LOCAL_PEERTOKEN`). The caller cannot fake it, and it does not suffer from reused process ids.
 3. The app checks that the caller is our own signed bridge.
-4. It walks up the parent processes. It skips Apple-signed shells (`sh`, `zsh`, `bash`) and stops at the first other program. That is the agent.
+4. It walks up the parent processes. It skips Apple-signed shells (`sh`, `zsh`, `bash`, 8 at most) and stops at the first other program. That is the agent.
 5. It reads the agent's signature and compares it with the saved grants.
 
-`spikes/identity` does all of this and recognised Claude Code through a shell in 9 to 31 ms.
+This takes 5 to 30 ms. The first time macOS sees a certificate it also asks Apple whether it was revoked, which takes 100 to 300 ms. After 5 seconds the connection is refused.
 
 | Identity | When | Saved as | Lapses after |
 |---|---|---|---|
 | Verified | Signed with a Developer ID, and not an interpreter | Team id + signing identifier | 90 days unused |
-| Unverified | Unsigned, ad hoc signed, or an interpreter (`node`, `python`, `bun`, `deno`, `ruby`, `java`) | Path + code hash + script path | 30 days unused, or when the file changes |
+| Unverified | Unsigned, ad hoc signed, or an interpreter (`node`, `python`, `bun`, `deno`, `ruby`, `java`, `perl`, `php` and shells that are not Apple's) | Path + code hash + script path | 30 days unused, or when the file changes |
 
-- The requirement for a verified agent is built from the saved values: `anchor apple generic and identifier "<id>" and certificate leaf[subject.OU] = "<team>"`.
-- An interpreter is never verified, because its signature says nothing about the script it runs.
+- The requirement for a verified agent is `anchor apple generic and identifier "<id>" and certificate leaf[subject.OU] = "<team>"`, plus Apple's two marks for a Developer ID certificate. Without those marks a free development certificate would do.
+- An interpreter is never verified, because its signature says nothing about the script it runs. The script is the first argument after a few options known to be harmless. Any other option, inline code or no script is refused, and so is a script that was changed after the agent started.
 - If the parent has exited or cannot be read, refuse the connection.
-- Known gap: parents are looked up by process id, so there is a tiny window where an id could be reused. Only the bridge itself is identified by audit token.
+- Every process on the way up is identified by audit token. The kernel gives a process a new version each time it runs another program, and keeps the version its parent had when it was created. If the two differ, refuse: the id was reused, or a program started the bridge and then turned into a trusted agent.
+- Tools that are part of macOS, such as `xargs`, are refused. Access given to one would cover everything started through it.
+- The connection ends when the agent exits or runs another program.
+- **Known limit: a script can pass for another script of the same interpreter.** macOS does not record which script a process runs. The app reads it from the process's arguments, which the process can overwrite. Settings such as `NODE_OPTIONS` and the files a script imports are not checked either. The connect sheet should say that access for a script is weaker than access for a signed agent.
 
-Development builds have no Developer ID. In debug builds only, step 3 compares the bridge's path with the one next to the app binary.
+Development builds have no Developer ID. In debug builds only, step 3 compares the bridge's path with the one next to the app binary, and `DATAWICKET_DEV_LINK_FOLDER` moves the socket.
 
 ### Approving an agent
 
