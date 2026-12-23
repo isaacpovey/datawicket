@@ -2,6 +2,7 @@ use std::time::{Duration, Instant};
 
 use datawicket_core::{
     engine::{
+        EngineError,
         Matched::{self, Estimate, Exact, Unknown},
         Preview, PreviewRow,
     },
@@ -111,6 +112,21 @@ async fn a_delete_changes_nothing(server: Server) {
         }
     );
     assert_eq!(console.matched("delete from orders").await, Exact(100));
+
+    // Not even when a function lies about being stable.
+    console
+        .setup(
+            "create function advance() returns bigint language sql volatile as
+             $$ select nextval('orders_id_seq') $$;
+             create function lying(int) returns bigint language plpgsql stable as
+             $$ begin return advance(); end $$",
+        )
+        .await;
+    let operation = console
+        .operation("delete from orders where lying(id) > 0")
+        .await;
+    let refused = console.session.preview(&operation).await;
+    assert!(matches!(refused, Err(EngineError::Query { code: Some(code), .. }) if code == "25006"));
     assert_eq!(console.state().await, before);
     assert_eq!(
         console.value("select is_called from log_id_seq").await,
@@ -269,6 +285,7 @@ async fn everything_else_is_an_estimate(server: Server) {
         ("do $$ begin delete from orders; end $$", Unknown),
         ("explain analyze delete from orders", Unknown),
         ("this is not sql", Unknown),
+        ("delete from orders where no_such_function(id)", Unknown),
     ] {
         assert_eq!(console.matched(source).await, matched, "{source}");
     }

@@ -107,14 +107,14 @@ A wrong label is a security bug. When unsure, label higher.
 | `do`, `call`, `execute`, `fetch`, `load`, `copy ... program` | High, `HiddenEffects` |
 | `explain analyze X`, also with `analyze off` | Same as X |
 | `with` containing a data change | The highest inside it |
-| Volatile function that comes with the server, except a short harmless list (`random`, `clock_timestamp`, `gen_random_uuid`), and `table_to_xml` and its family | High, `HiddenEffects` |
+| Volatile function that comes with the server, except a short harmless list (`random`, `clock_timestamp`, `gen_random_uuid`), and those that take the name of a table or type as text, such as `table_to_xml` | High, `HiddenEffects` |
 | Volatile function in an untrusted language, such as C in an extension | High, `HiddenEffects` |
 | Any other volatile function | Change, `HiddenEffects` |
 | `stable` or `immutable` function that did not come with the server | Read, `HiddenEffects` |
 | Change to a table with triggers or rules | Same as without, plus `HiddenEffects` |
 | Does not parse, is over 128 KB or too deeply nested, calls a function the server does not have, or holds text that this session reads in another way | High, `NotUnderstood` |
 
-Functions are found the way the server finds them: by the session's search path, and also behind operators, casts, domains, aggregates, views, row policies and `row.name`. All overloads count, and the riskiest one wins. Nothing is cached. Each statement is labelled again on its own connection right before the gate sees it, because a `set role`, a temporary view or another session may have changed what a name means.
+Functions are found the way the server finds them: by the session's search path, and also behind operators, casts, domains, composite and range types, aggregates, views, row policies and `row.name`. All overloads count, and the riskiest one wins. Reading a view that says `for update` is a Change. Nothing is cached. Each statement is labelled again on its own connection right before the gate sees it, because a `set role`, a temporary view or another session may have changed what a name means.
 
 Reads also run inside `begin read only`, so most mistakes here are caught by the server. Statements go one at a time through the extended protocol, so one string can never smuggle in a second statement. `set` and `commit` are High because they could end the read-only transaction.
 

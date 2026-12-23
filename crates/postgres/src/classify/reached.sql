@@ -163,11 +163,7 @@ reached (place, kind, oid) as (
         from pg_catalog.pg_cast
         where reached.kind operator(pg_catalog.=) 'type'
             and pg_cast.castfunc operator(pg_catalog.>=) 16384::pg_catalog.oid
-            and (
-                pg_cast.casttarget operator(pg_catalog.=) reached.oid
-                or pg_cast.castsource operator(pg_catalog.=) reached.oid
-                and reached.oid operator(pg_catalog.>=) 16384::pg_catalog.oid
-            )
+            and pg_cast.casttarget operator(pg_catalog.=) reached.oid
     ) as next
     where next.oid operator(pg_catalog.<>) 0::pg_catalog.oid
 )

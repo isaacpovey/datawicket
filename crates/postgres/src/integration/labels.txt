@@ -184,7 +184,9 @@ change hidden_effects | public.priced | select jsonb_populate_record(p, '{"amoun
 change hidden_effects | public.priced | select * from priced p, json_populate_recordset(p, '[]')
 change hidden_effects | | select * from json_to_record('{}') as x (a checked)
 read | public.priced | select * from priced
-change hidden_effects | | select cast('x' as status)::int
+change hidden_effects | | select cast('x' as status)::point
+change hidden_effects | public.tickets | select status::point from tickets
+change hidden_effects | public.tickets | select array_agg(status)::point[] from tickets
 change hidden_effects | | select defaulted()
 change hidden_effects | | select tally(1)
 change hidden_effects | public.customers | select tally(id) over () from customers

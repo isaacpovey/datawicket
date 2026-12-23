@@ -19,9 +19,7 @@ on_each_version!(reads_never_fail_as_writes);
 
 const CASES: usize = 1_000;
 const READ_ONLY_TRANSACTION: &str = "25006";
-/// Without the cast, which raises the label of every `::int`.
 const SETUP: &str = "
-    drop cast (status as int);
     create function honest(int) returns int language sql stable as 'select $1';
     insert into orders (customer_id, status, total)
         select null, 'open', id from generate_series(1, 3) id;

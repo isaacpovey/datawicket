@@ -163,6 +163,7 @@ mod tests {
             format!("select 1 {}", "/".repeat(MAX_SOURCE_BYTES / 2)),
             format!("select {}1", "1,".repeat(MAX_STATEMENT_BYTES)),
             format!("select '{}'", "x".repeat(MAX_SOURCE_BYTES)),
+            "select 1;".repeat(MAX_SOURCE_BYTES / 8),
         ] {
             let started = std::time::Instant::now();
             assert!(!read(&source).iter().any(is_understood));

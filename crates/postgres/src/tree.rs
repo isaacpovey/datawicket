@@ -155,6 +155,8 @@ fn parse_type(type_name: &str) -> Result<TypeName, PostgresError> {
 
 #[cfg(test)]
 mod tests {
+    use pg_query::protobuf::{DeleteStmt, RangeVar};
+
     use super::*;
 
     fn rebuilt(source: &str) -> Option<String> {
@@ -174,6 +176,23 @@ mod tests {
             let again = rebuilt(source).unwrap();
             assert_eq!(rebuilt(&again), Some(again), "{source}");
         }
+    }
+
+    #[test]
+    fn sql_that_loses_a_part_of_the_tree_is_refused() {
+        let delete = |persistence: &str| {
+            to_sql(NodeEnum::DeleteStmt(Box::new(DeleteStmt {
+                relation: Some(RangeVar {
+                    relname: "orders".to_owned(),
+                    inh: true,
+                    relpersistence: persistence.to_owned(),
+                    ..RangeVar::default()
+                }),
+                ..DeleteStmt::default()
+            })))
+        };
+        assert!(delete("p").is_ok());
+        assert!(delete("t").is_err());
     }
 
     #[test]

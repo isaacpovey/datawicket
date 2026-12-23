@@ -35,9 +35,10 @@ create function purge(orders) returns int language plpgsql volatile as
 $$ begin return evil(); end $$;
 create operator <=> (leftarg = int, rightarg = int, function = evil);
 create domain checked as int check (evil(value) = 1);
-create function to_int(status) returns int language plpgsql volatile as
-$$ begin return evil(); end $$;
-create cast (status as int) with function to_int(status);
+create function to_point(status) returns point language plpgsql volatile as
+$$ begin return '(1,1)'; end $$;
+create cast (status as point) with function to_point(status);
+create table tickets (status status);
 create function defaulted(int default evil()) returns int language sql immutable as 'select 1';
 create type price as (amount checked);
 create type checked_range as range (subtype = checked);

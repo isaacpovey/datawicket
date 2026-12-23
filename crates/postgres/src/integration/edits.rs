@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use datawicket_core::{
@@ -8,6 +8,8 @@ use datawicket_core::{
     operation::{Operation, Risk},
     value::Value,
 };
+
+use tokio::time::timeout;
 
 use super::{
     console::{AllowEverything, Console},
@@ -159,7 +161,8 @@ async fn an_edit_waits_for_the_other_one(server: Server) {
         while ours.value(blocked).await == Value::Int64(0) {}
         theirs.setup("commit").await;
     };
-    let (result, ()) = tokio::join!(waiting, commit);
+    let both = async { tokio::join!(waiting, commit) };
+    let (result, ()) = timeout(Duration::from_secs(20), both).await.unwrap();
     assert_eq!(result, Err(EngineError::EditConflict));
     assert_eq!(ours.statuses().await[0], text("paid"));
 }
@@ -270,6 +273,11 @@ async fn rows_without_a_key(server: Server) {
         assert!(is_unsupported(&result), "{edit:?} gave {result:?}");
     }
     let plan = |edit| console.session.plan_edits(&[edit]).map(drop);
+    let mut without_key = close(1);
+    if let RowChange::Update { key, .. } = &mut without_key.change {
+        key.clear();
+    }
+    assert!(is_unsupported(&plan(without_key)));
     assert!(is_unsupported(&plan(delete("orders", vec![]))));
     assert!(is_unsupported(&plan(delete("codes", no_id()))));
 }
