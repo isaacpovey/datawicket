@@ -124,7 +124,14 @@ impl Run {
             self.operations.failed(index);
         }
         if let (Some(value), None) = (&answer.value, &failure) {
-            self.operations.returned(index, value);
+            let values = if let Value::Array(items) = value {
+                items.as_slice()
+            } else {
+                std::slice::from_ref(value)
+            };
+            for value in values {
+                self.operations.returned(index, value);
+            }
         }
         self.operations.affected(index, answer.affected);
         self.operations.done(index).await;

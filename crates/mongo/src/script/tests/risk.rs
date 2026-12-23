@@ -218,6 +218,8 @@ async fn every_operation_has_the_right_label() {
         let expected = (*risk, BTreeSet::from_iter(traits.iter().copied()));
         for source in *sources {
             let operation = asked(source).await;
+            // What the user sees does the same when it runs
+            assert_eq!(asked(&operation.source).await, operation, "{source}");
             assert_eq!((operation.risk, operation.traits), expected, "{source}");
         }
     }

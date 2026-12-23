@@ -5,6 +5,7 @@ mod browse;
 mod catalog;
 mod limits;
 mod rights;
+mod script;
 mod server;
 mod session;
 mod shell;
