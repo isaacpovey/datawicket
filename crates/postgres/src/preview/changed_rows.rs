@@ -41,20 +41,21 @@ impl Previewer<'_> {
         };
         self.limit_time().await?;
         Ok(Some(Preview {
-            matched: table.at_best(self.count(source).await?),
+            matched: self.count(source).await?,
             ..sample
         }))
     }
 
     async fn count(&self, source: Source<'_>) -> Result<Matched, PostgresError> {
-        let query = source.count()?;
-        if !self.admit(&query).await? {
+        let query = source.count().await?;
+        let Some(row_security) = self.admit(&query).await? else {
             return Ok(Matched::Unknown);
-        }
+        };
         match self.client.query_typed_one(&query, &[]).await {
             Ok(row) => {
                 let count: i64 = row.try_get(0)?;
-                Ok(u64::try_from(count).map_or(Matched::Unknown, Matched::Exact))
+                let matched = u64::try_from(count).map_or(Matched::Unknown, Matched::Exact);
+                Ok(row_security.at_best(matched))
             }
             // The sample is still worth showing.
             Err(error) if error.code() == Some(&SqlState::QUERY_CANCELED) => Ok(Matched::Unknown),
@@ -69,7 +70,7 @@ impl Previewer<'_> {
     ) -> Result<Option<Preview>, PostgresError> {
         let columns = table.columns.iter();
         let values = columns.map(|column| tree::column(source.alias(), &column.name));
-        let query = source.first_rows(values.collect())?;
+        let query = source.first_rows(values.collect()).await?;
         let Some(sample) = self.sample(&query).await? else {
             return Ok(None);
         };
@@ -110,7 +111,9 @@ impl Previewer<'_> {
             .iter()
             .map(|(column, _)| tree::column(source.alias(), &column.name));
         let new_values = new.iter().map(|value| value.query.clone());
-        let query = source.first_rows(old_values.chain(new_values).collect())?;
+        let query = source
+            .first_rows(old_values.chain(new_values).collect())
+            .await?;
         let Some(sample) = self.sample(&query).await? else {
             return Ok(None);
         };

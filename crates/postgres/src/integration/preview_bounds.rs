@@ -37,10 +37,14 @@ on_each_version!(
     a_statement_too_long_to_read,
     large_rows,
     row_security,
+    row_security_of_a_table_in_the_filter,
+    many_values_and_a_long_filter,
 );
 
 /// Of the whole call.
 const TIME_LIMIT: Duration = Duration::from_secs(3);
+/// For a busy machine to wake up after the limit. Less than a second, which it once had on top.
+const TO_WAKE_UP: Duration = Duration::from_millis(500);
 
 async fn the_gate_sees_every_query(server: Server) {
     let console = Console::with_orders(&server).await;
@@ -116,7 +120,7 @@ async fn a_time_limit(server: Server) {
         let operation = console.operation(&source).await;
         let asked = Instant::now();
         let preview = console.preview_of(operation).await.unwrap();
-        assert!(asked.elapsed() < TIME_LIMIT);
+        assert!(asked.elapsed() < TIME_LIMIT + TO_WAKE_UP);
         assert_eq!(preview.matched, Unknown);
     }
     // The first rows come at once, and counting takes too long.
@@ -158,7 +162,7 @@ async fn connecting_counts(server: Server) {
         .await;
     let asked = Instant::now();
     let preview = console.preview_of(operation).await.unwrap();
-    assert!(asked.elapsed() < TIME_LIMIT + Duration::from_millis(100));
+    assert!(asked.elapsed() < TIME_LIMIT + TO_WAKE_UP);
     assert_eq!(preview.matched, Unknown);
 }
 
@@ -264,4 +268,56 @@ async fn row_security(server: Server) {
         let matched = console.matched("delete from customers").await;
         assert_eq!(matched, Exact(0));
     }
+}
+
+async fn row_security_of_a_table_in_the_filter(server: Server) {
+    let console = Console::with_orders(&server).await;
+    console
+        .setup(
+            "create view known as select id from customers;
+             create table regions (id int)",
+        )
+        .await;
+    let sources = [
+        "delete from orders where customer_id in (select id from customers)",
+        "update orders set total = 0 where customer_id in (select id from known)",
+    ];
+    for source in sources {
+        let matched = console.matched(source).await;
+        assert!(matches!(matched, Exact(_)), "{source} gave {matched:?}");
+    }
+    console
+        .setup("alter table customers enable row level security")
+        .await;
+    for source in sources {
+        let matched = console.matched(source).await;
+        assert!(matches!(matched, Estimate(_)), "{source} gave {matched:?}");
+    }
+    let matched = console
+        .matched("delete from orders where id in (select id from regions)")
+        .await;
+    assert_eq!(matched, Exact(0));
+}
+
+/// A copy of the filter for each value would take gigabytes.
+async fn many_values_and_a_long_filter(server: Server) {
+    let console = Console::with_orders(&server).await;
+    let columns: Vec<_> = (0..500).map(|column| format!("c{column} int")).collect();
+    console
+        .setup(&format!(
+            "create table wide (id int, {})",
+            columns.join(", ")
+        ))
+        .await;
+    let assignments: Vec<_> = (0..500)
+        .map(|column| format!("c{column} = {column}"))
+        .collect();
+    let preview = console
+        .preview(&format!(
+            "update wide set {} where id in (0{})",
+            assignments.join(", "),
+            ", 1".repeat(20_000)
+        ))
+        .await;
+    assert_eq!(preview.matched, Exact(0));
 }

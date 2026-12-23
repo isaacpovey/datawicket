@@ -14,7 +14,7 @@ use crate::{
 impl Previewer<'_> {
     /// How many rows the planner expects a statement to change, or to return if it changes none.
     pub(super) async fn estimate(&self, statement: NodeEnum) -> Result<Matched, PostgresError> {
-        let Some(plan) = self.sample(&explain(statement)?).await? else {
+        let Some(plan) = self.sample(&explain(statement).await?).await? else {
             return Ok(Matched::Unknown);
         };
         let rows = match plan.rows.as_slice() {
@@ -29,7 +29,7 @@ impl Previewer<'_> {
     }
 }
 
-fn explain(statement: NodeEnum) -> Result<String, PostgresError> {
+async fn explain(statement: NodeEnum) -> Result<String, PostgresError> {
     tree::to_sql(NodeEnum::ExplainStmt(Box::new(ExplainStmt {
         query: Some(Box::new(node(statement))),
         options: vec![node(NodeEnum::DefElem(Box::new(DefElem {
@@ -39,6 +39,7 @@ fn explain(statement: NodeEnum) -> Result<String, PostgresError> {
             ..DefElem::default()
         })))],
     })))
+    .await
 }
 
 fn expected_rows(plan: &Json) -> Option<u64> {

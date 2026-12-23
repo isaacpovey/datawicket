@@ -253,6 +253,7 @@ select
     resolved_relation.oid is not null as is_resolved,
     reached.in_check,
     reached.kind operator(pg_catalog.=) 'row_lock' as locks_rows,
+    pg_class.relrowsecurity as has_row_security,
     -- A view, and a table that others inherit from, pass the change on to other tables.
     pg_class.relkind operator(pg_catalog.=) 'v' or exists (
         select from pg_catalog.pg_inherits

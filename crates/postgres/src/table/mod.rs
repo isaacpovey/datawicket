@@ -11,11 +11,20 @@ pub(crate) struct Table {
     pub database: String,
     pub columns: Vec<TableColumn>,
     pub unique_keys: Vec<UniqueKey>,
-    /// `false` for a view or a foreign table.
-    pub is_table: bool,
+    pub kind: TableKind,
     /// A rule can turn a change to this table into anything else.
     pub has_rules: bool,
     pub row_security: RowSecurity,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TableKind {
+    /// Also one that is split into partitions.
+    Alone,
+    /// Others inherit from it. Its keys say nothing about their rows, which it has too.
+    Parent,
+    /// Such as a view or a foreign table.
+    NotATable,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +52,15 @@ pub(crate) struct TableName<'a> {
     pub name: &'a str,
 }
 
+impl RowSecurity {
+    pub(crate) fn from_row(relation: &Row) -> Result<Self, tokio_postgres::Error> {
+        Ok(match relation.try_get("has_row_security")? {
+            true => Self::Enabled,
+            false => Self::Disabled,
+        })
+    }
+}
+
 impl Table {
     /// `None` when there is no such relation.
     pub(crate) async fn look_up(
@@ -65,12 +83,16 @@ impl Table {
                 .iter()
                 .map(unique_key)
                 .collect::<Result<_, _>>()?,
-            is_table: relation.try_get("is_table")?,
-            has_rules: relation.try_get("has_rules")?,
-            row_security: match relation.try_get("has_row_security")? {
-                true => RowSecurity::Enabled,
-                false => RowSecurity::Disabled,
+            kind: match (
+                relation.try_get("is_table")?,
+                relation.try_get("has_children")?,
+            ) {
+                (false, _) => TableKind::NotATable,
+                (true, true) => TableKind::Parent,
+                (true, false) => TableKind::Alone,
             },
+            has_rules: relation.try_get("has_rules")?,
+            row_security: RowSecurity::from_row(&relation)?,
         }))
     }
 

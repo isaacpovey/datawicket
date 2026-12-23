@@ -17,27 +17,33 @@ pub(super) struct Source<'a> {
 }
 
 impl Source<'_> {
-    pub(super) fn count(self) -> Result<String, PostgresError> {
+    pub(super) async fn count(self) -> Result<String, PostgresError> {
         let count = node(NodeEnum::FuncCall(Box::new(FuncCall {
             funcname: vec![tree::name("pg_catalog"), tree::name("count")],
             agg_star: true,
             funcformat: CoercionForm::CoerceExplicitCall.into(),
             ..FuncCall::default()
         })));
-        tree::to_sql(self.select(vec![count]))
+        tree::to_sql(self.select(vec![count])).await
     }
 
-    pub(super) fn first_rows(self, values: Vec<Node>) -> Result<String, PostgresError> {
+    pub(super) async fn first_rows(self, values: Vec<Node>) -> Result<String, PostgresError> {
         tree::to_sql(NodeEnum::SelectStmt(Box::new(SelectStmt {
             limit_count: Some(Box::new(tree::integer(SAMPLE_ROWS.into()))),
             limit_option: LimitOption::Count.into(),
             ..self.selected(values)
         })))
+        .await
     }
 
-    /// One new value, computed for every row.
+    /// One new value, computed for every row in the table. A copy of the filter for each value
+    /// could take gigabytes.
     pub(super) fn new_value(self, value: Node) -> NodeEnum {
-        self.select(vec![value])
+        let every_row = Self {
+            filter: None,
+            ..self
+        };
+        every_row.select(vec![value])
     }
 
     fn select(self, values: Vec<Node>) -> NodeEnum {
@@ -81,7 +87,7 @@ pub(super) fn value_text(value: Node) -> Result<String, PostgresError> {
     Ok(sql.trim_start_matches("SELECT ").to_owned())
 }
 
-pub(super) fn values(rows: Vec<Vec<Node>>) -> Result<String, PostgresError> {
+pub(super) async fn values(rows: Vec<Vec<Node>>) -> Result<String, PostgresError> {
     let rows = rows
         .into_iter()
         .map(|items| node(NodeEnum::List(List { items })))
@@ -90,4 +96,5 @@ pub(super) fn values(rows: Vec<Vec<Node>>) -> Result<String, PostgresError> {
         values_lists: rows,
         ..select(vec![])
     })))
+    .await
 }

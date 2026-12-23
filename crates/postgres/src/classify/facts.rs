@@ -7,6 +7,7 @@ use tokio_postgres::{
 };
 
 use super::contents::{Action, Execution, Name};
+use crate::table::RowSecurity;
 
 const REACHED: &str = include_str!("reached.sql");
 /// `set` can change how the server reads text. The parser always reads it the default way.
@@ -84,6 +85,7 @@ pub(crate) struct Relation {
     pub kind: RelationKind,
     /// What the name stands for, and not something behind that.
     pub is_resolved: bool,
+    pub row_security: RowSecurity,
     /// Actions that may do more than they say, because of a trigger, a rule, a foreign key that
     /// cascades, or because the relation stands for other tables.
     pub passes_on: Vec<Action>,
@@ -192,6 +194,17 @@ impl Facts {
             Thing::Relation(_) | Thing::RowLock | Thing::Type => false,
         })
     }
+
+    /// Of everything a statement with these names reads, behind views too.
+    pub(crate) fn row_security(&self) -> RowSecurity {
+        let is_enabled = self.reached.iter().any(|reached| {
+            matches!(&reached.thing, Thing::Relation(relation) if relation.row_security == RowSecurity::Enabled)
+        });
+        match is_enabled {
+            true => RowSecurity::Enabled,
+            false => RowSecurity::Disabled,
+        }
+    }
 }
 
 impl Function {
@@ -233,6 +246,7 @@ impl Reached {
                 name,
                 kind: relation_kind(row.try_get("relation_kind")?),
                 is_resolved: row.try_get("is_resolved")?,
+                row_security: RowSecurity::from_row(row)?,
                 passes_on: passes_on(row)?,
             }),
             (None, None) if row.try_get("locks_rows")? => Thing::RowLock,

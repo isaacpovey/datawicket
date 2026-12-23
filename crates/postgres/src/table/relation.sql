@@ -4,6 +4,10 @@ select
     pg_catalog.current_database()::pg_catalog.text as database,
     pg_class.relkind operator(pg_catalog.=) any (array['r', 'p']::pg_catalog."char"[]) as is_table,
     pg_class.relhasrules as has_rules,
+    pg_class.relkind operator(pg_catalog.=) 'r' and exists (
+        select from pg_catalog.pg_inherits
+        where pg_inherits.inhparent operator(pg_catalog.=) pg_class.oid
+    ) as has_children,
     pg_class.relrowsecurity as has_row_security,
     pg_catalog.array_agg(pg_attribute.attname::pg_catalog.text order by pg_attribute.attnum) as columns,
     pg_catalog.array_agg(

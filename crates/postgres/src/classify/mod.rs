@@ -8,7 +8,7 @@ use datawicket_core::operation::{Operation, Risk};
 use pg_query::NodeEnum;
 use tokio_postgres::Client;
 
-use crate::error::PostgresError;
+use crate::{error::PostgresError, table::RowSecurity};
 use contents::Contents;
 use facts::Facts;
 pub(crate) use parse::{Parsed, parse, parse_one, read};
@@ -76,13 +76,15 @@ pub(crate) async fn label_one(sql: &str, client: &Client) -> Result<Operation, P
 
 /// Labels a query that was put together here. `None` when it does more than read, or calls
 /// anything volatile: even if that is harmless, it would give another answer the next time.
+/// Also says whether anything it reads has row security.
 pub(crate) async fn label_read(
     sql: &str,
     client: &Client,
-) -> Result<Option<Operation>, PostgresError> {
+) -> Result<Option<(Operation, RowSecurity)>, PostgresError> {
     let Parsed { contents, .. } = only_one(sql).await?;
     let facts = Facts::look_up(client, &contents.names).await?;
-    Ok(read_operation((sql, contents), &facts))
+    let row_security = facts.row_security();
+    Ok(read_operation((sql, contents), &facts).map(|operation| (operation, row_security)))
 }
 
 /// Whether [`label_read`] would give each of these a label. Asks the server once.

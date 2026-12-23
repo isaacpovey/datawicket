@@ -32,12 +32,12 @@ impl Previewer<'_> {
         let queries = rows
             .clone()
             .map(|row| row.iter().map(|value| value.query.clone()).collect());
-        let Some(sample) = self.sample(&values(queries.collect())?).await? else {
+        let Some(sample) = self.sample(&values(queries.collect()).await?).await? else {
             return Ok(None);
         };
         let sampled = sample.rows.into_iter().zip(rows);
         Ok(Some(Preview {
-            matched: table.at_best(matched(&new)),
+            matched: table.row_security.at_best(matched(&new)),
             columns: columns
                 .iter()
                 .zip(sample.columns)

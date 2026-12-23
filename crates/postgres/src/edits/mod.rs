@@ -13,7 +13,7 @@ use self::statement::{Literals, NOT_A_TABLE, Parameters, statement};
 use crate::{
     classify,
     error::{PostgresError, during_own_query},
-    table::{Table, TableName},
+    table::{Table, TableKind, TableName},
     time_limit::limit_statements,
     tree,
 };
@@ -54,8 +54,7 @@ async fn save(client: &mut Client, request: &EditRequest) -> Result<(), Postgres
         let prepared = Prepared::of(edit, transaction.client()).await?;
         request.gate.admit(&prepared.operation).await?;
         let changed = prepared.run(transaction.client()).await?;
-        // A trigger may drop the change, and tables that inherit from this one may have
-        // another row with the same key.
+        // Someone else was first, or a trigger dropped the change.
         if changed != 1 {
             transaction.rollback().await?;
             return Err(PostgresError::Conflict);
@@ -78,7 +77,7 @@ impl Prepared {
             table: &table,
             bound: vec![],
         };
-        let sql = tree::to_sql(statement(edit, &mut parameters)?)?;
+        let sql = tree::to_sql(statement(edit, &mut parameters)?).await?;
         let bound = parameters.bound;
         let label = classify::label_one(&sql, client).await?;
         Ok(Self {
@@ -111,11 +110,16 @@ async fn table(edit: &RowEdit, client: &Client) -> Result<Table, PostgresError> 
         name,
     };
     let table = Table::look_up(client, &name).await?.ok_or(NOT_A_TABLE)?;
-    if !table.is_table || table.database != *database {
+    if table.kind == TableKind::NotATable || table.database != *database {
         return Err(NOT_A_TABLE);
     }
     match &edit.change {
         RowChange::Insert { .. } => Ok(table),
+        RowChange::Update { .. } | RowChange::Delete { .. } if table.kind == TableKind::Parent => {
+            Err(PostgresError::NotEditable(
+                "editing a table that others inherit from",
+            ))
+        }
         RowChange::Update { key, .. } | RowChange::Delete { key } => {
             let used: BTreeSet<_> = key.iter().map(|(column, _)| column).collect();
             let is_unique = table

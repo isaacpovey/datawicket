@@ -9,6 +9,7 @@ use pg_query::{
     },
 };
 use serde_json::Value as Json;
+use tokio::task::spawn_blocking;
 
 use crate::{
     classify::{parse, parse_one},
@@ -28,8 +29,23 @@ const POSITIONS: &[&str] = &[
     "stmt_location",
 ];
 
-/// Fails when the SQL does not mean the same as the tree.
-pub(crate) fn to_sql(statement: NodeEnum) -> Result<String, PostgresError> {
+/// Reads a single statement. On another thread, like [`to_sql`].
+pub(crate) async fn from_sql(sql: String) -> Option<NodeEnum> {
+    spawn_blocking(move || parse_one(&sql)?.stmt?.node)
+        .await
+        .ok()?
+}
+
+/// Fails when the SQL does not mean the same as the tree. That can take a good part of a second,
+/// so it runs on another thread, where it cannot hold up the timer of whoever waits for it.
+pub(crate) async fn to_sql(statement: NodeEnum) -> Result<String, PostgresError> {
+    // It can only fail by panicking.
+    spawn_blocking(|| rebuild(statement))
+        .await
+        .unwrap_or(Err(PostgresError::NotRebuilt))
+}
+
+fn rebuild(statement: NodeEnum) -> Result<String, PostgresError> {
     let tree = only(statement);
     let sql = write(&tree)?;
     let read_back = parse(&sql).ok_or(PostgresError::NotRebuilt)?;
@@ -167,12 +183,14 @@ fn parse_type(type_name: &str) -> Result<TypeName, PostgresError> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use pg_query::protobuf::{DeleteStmt, RangeVar};
 
     use super::*;
 
     fn rebuilt(source: &str) -> Option<String> {
-        to_sql(parse_one(source)?.stmt?.node?).ok()
+        rebuild(parse_one(source)?.stmt?.node?).ok()
     }
 
     #[test]
@@ -193,7 +211,7 @@ mod tests {
     #[test]
     fn sql_that_loses_a_part_of_the_tree_is_refused() {
         let delete = |persistence: &str| {
-            to_sql(NodeEnum::DeleteStmt(Box::new(DeleteStmt {
+            rebuild(NodeEnum::DeleteStmt(Box::new(DeleteStmt {
                 relation: Some(RangeVar {
                     relname: "orders".to_owned(),
                     inh: true,
@@ -205,6 +223,24 @@ mod tests {
         };
         assert!(delete("p").is_ok());
         assert!(delete("t").is_err());
+    }
+
+    /// Either would take longer than the timer if it kept the thread to itself.
+    #[tokio::test]
+    async fn long_statements_do_not_hold_up_a_timer() {
+        let long = format!("select 1 where 1 in ({}1)", "1, ".repeat(40_000));
+        let timer = || tokio::time::sleep(Duration::from_millis(5));
+        tokio::select! {
+            biased;
+            _ = from_sql(long.clone()) => panic!("the timer was held up"),
+            () = timer() => {}
+        }
+        let statement = from_sql(long).await.unwrap();
+        tokio::select! {
+            biased;
+            _ = to_sql(statement) => panic!("the timer was held up"),
+            () = timer() => {}
+        }
     }
 
     #[test]

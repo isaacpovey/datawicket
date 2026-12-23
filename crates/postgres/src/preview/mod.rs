@@ -19,10 +19,11 @@ use tokio::time::Instant;
 use tokio_postgres::Client;
 
 use crate::{
-    classify::{self, parse_one},
+    classify,
     error::{PostgresError, during_own_query},
-    table::{RowSecurity, Table, TableName},
+    table::{RowSecurity, Table, TableKind, TableName},
     time_limit::limit_statements,
+    tree,
 };
 
 /// For the whole preview, from the moment it is asked for.
@@ -73,15 +74,13 @@ fn matched(matched: Matched) -> Preview {
     }
 }
 
-impl Table {
+impl RowSecurity {
     /// A policy may show rows that another one does not let the statement change. The policies
     /// may count in the tab even when they do not here, because it can have another role.
-    fn at_best(&self, matched: Matched) -> Matched {
-        match matched {
-            Matched::Exact(rows) if self.row_security == RowSecurity::Enabled => {
-                Matched::Estimate(rows)
-            }
-            Matched::Exact(_) | Matched::Estimate(_) | Matched::Unknown => matched,
+    fn at_best(self, matched: Matched) -> Matched {
+        match (self, matched) {
+            (Self::Enabled, Matched::Exact(rows)) => Matched::Estimate(rows),
+            (Self::Enabled | Self::Disabled, _) => matched,
         }
     }
 }
@@ -101,8 +100,7 @@ impl Previewer<'_> {
         if !self.means_the_same_here(operation).await? {
             return Ok(unknown());
         }
-        let statement = parse_one(&operation.source).and_then(|statement| statement.stmt?.node);
-        let Some(statement) = statement else {
+        let Some(statement) = tree::from_sql(operation.source.clone()).await else {
             return Ok(unknown());
         };
         let shown = match Shape::of(&statement) {
@@ -128,22 +126,23 @@ impl Previewer<'_> {
         Ok(classify::label_one(&operation.source, self.client).await? == *operation)
     }
 
-    /// Asks the gate about a query that is sent right after this. `false` when it must not be
+    /// Asks the gate about a query that is sent right after this. `None` when it must not be
     /// sent, because it would run something volatile. A cast to the type of a column does that
-    /// when the type has such a check.
-    async fn admit(&self, query: &str) -> Result<bool, PostgresError> {
-        let Some(operation) = classify::label_read(query, self.client).await? else {
-            return Ok(false);
+    /// when the type has such a check. Otherwise whether anything it reads has row security.
+    async fn admit(&self, query: &str) -> Result<Option<RowSecurity>, PostgresError> {
+        let Some((operation, row_security)) = classify::label_read(query, self.client).await?
+        else {
+            return Ok(None);
         };
         self.gate.admit(&operation).await?;
-        Ok(true)
+        Ok(Some(row_security))
     }
 
     /// `None` when reading them would run something volatile.
     async fn sample(&self, query: &str) -> Result<Option<Sample>, PostgresError> {
         match self.admit(query).await? {
-            true => read(self.client, query).await.map(Some),
-            false => Ok(None),
+            Some(_) => read(self.client, query).await.map(Some),
+            None => Ok(None),
         }
     }
 
@@ -154,6 +153,6 @@ impl Previewer<'_> {
             name: &target.relname,
         };
         let table = Table::look_up(self.client, &name).await?;
-        Ok(table.filter(|table| table.is_table && !table.has_rules))
+        Ok(table.filter(|table| table.kind != TableKind::NotATable && !table.has_rules))
     }
 }
