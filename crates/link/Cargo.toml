@@ -4,5 +4,20 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[dependencies]
+aws-lc-rs.workspace = true
+core-foundation.workspace = true
+datawicket-core.workspace = true
+libc.workspace = true
+mach2.workspace = true
+security-framework.workspace = true
+security-framework-sys.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros"] }
+
 [lints]
 workspace = true

@@ -15,12 +15,12 @@ A program connects to the app's socket and the app knows for certain which agent
 - For an interpreter, find the script from its arguments (`KERN_PROCARGS2`). No script found is refused.
 - Close the connection when the agent process exits (`kqueue`, `EVFILT_PROC`).
 - `datawicket-mcp`: connect, copy bytes both ways, exit when either side closes. If nothing is listening, run `open -g -b <bundle id> --args --background` and retry for 10 s. Under 200 lines, no Tokio needed.
-- All `unsafe` sits in one `platform/macos.rs` with safe wrappers.
+- All `unsafe` sits in the `platform/macos` module with safe wrappers: processes in `macos.rs`, signatures in `macos/signature.rs`.
 
 ## Done when
 
 - [ ] Run from Claude Code and from Codex, it reports the right team and identifier. Paste the output in the PR.
 - [ ] A copy of the agent signed ad hoc comes out as Unverified.
 - [ ] A Node script comes out as Unverified with the script's path. Editing the script file does not match the old grant (`ScriptIdentity` has its hash).
-- [ ] A program that connects to the socket directly, without the bridge, is refused.
+- [ ] A program that connects to the socket directly, without the bridge, is refused. If it turns into the bridge right after connecting it may be accepted, but it gets only what turning into the bridge first would have given it. See the known limits in `02-security.md`.
 - [ ] Identification takes under 50 ms.
