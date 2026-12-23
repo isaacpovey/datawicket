@@ -51,15 +51,22 @@ impl<T> BridgeStream<T> {
         if let Some(item) = self.items.recv().await {
             return Ok(Some(item));
         }
-        match self.work.take() {
-            Some(work) => work.await.map(|()| None),
-            None => Ok(None),
-        }
+        let Some(work) = &mut self.work else {
+            return Ok(None);
+        };
+        let finished = work.await;
+        self.work = None;
+        finished.map(|()| None)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        pin::pin,
+        task::{Context, Waker},
+    };
+
     use tokio::{runtime::Runtime, sync::oneshot};
 
     use super::*;
@@ -95,6 +102,27 @@ mod tests {
         let mut stream = Bridge::new(runtime.handle().clone())
             .stream::<u8, _>(|_sender| async { panic!("driver bug") });
         assert!(gpui::block_on(stream.next()).unwrap_err().is_panic());
+    }
+
+    #[test]
+    fn a_cancelled_read_does_not_cancel_the_work() {
+        let runtime = Runtime::new().unwrap();
+        let (sent_everything, all_sent) = oneshot::channel();
+        let (finish, may_finish) = oneshot::channel::<()>();
+        let mut stream =
+            Bridge::new(runtime.handle().clone()).stream::<u8, _>(|sender| async move {
+                drop(sender);
+                sent_everything.send(()).unwrap();
+                may_finish.await.unwrap();
+                panic!("driver bug");
+            });
+        gpui::block_on(all_sent).unwrap();
+
+        let cancelled = pin!(stream.next()).poll(&mut Context::from_waker(Waker::noop()));
+        assert!(cancelled.is_pending());
+        finish.send(()).unwrap();
+        assert!(gpui::block_on(stream.next()).unwrap_err().is_panic());
+        assert_eq!(gpui::block_on(stream.next()).unwrap(), None);
     }
 
     #[test]
