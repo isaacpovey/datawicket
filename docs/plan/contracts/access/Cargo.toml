@@ -1,0 +1,13 @@
+[package]
+name = "datawicket-access"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+datawicket-core.workspace = true
+serde.workspace = true
+time.workspace = true
+
+[lints]
+workspace = true

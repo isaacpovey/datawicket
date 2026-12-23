@@ -1,0 +1,8 @@
+[package]
+name = "ident"
+version = "0.0.0"
+edition = "2024"
+[dependencies]
+security-framework = "3"
+core-foundation = "0.10"
+libc = "0.2"

@@ -1,0 +1,8 @@
+/target
+**/target
+.DS_Store
+.env
+.env.*
+*.pem
+*.p12
+.claude/settings.local.json

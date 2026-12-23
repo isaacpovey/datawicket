@@ -1,0 +1,10 @@
+[package]
+name = "background-app"
+version = "0.0.0"
+edition = "2024"
+
+[dependencies]
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["font-kit"] }
+tokio = { version = "1", features = ["sync"] }
+tray-icon = "0.28"

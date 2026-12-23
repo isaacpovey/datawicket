@@ -1,0 +1,35 @@
+# T11 Postgres risk, preview and edits
+
+**Needs:** T05. **Owns:** `crates/postgres/src/{classify,preview,edits}/`.
+
+## Goal
+
+Know what a statement will do before running it. This is the most security-sensitive task in the plan. Read "Labelling operations" in `02-security.md`.
+
+## Build
+
+**Classify**
+- Parse with `pg_query` and walk the whole tree. No text matching.
+- Split with the parser's own statement locations.
+- Fill `objects`, `risk`, `traits` and a plain `summary` ("update orders", "drop index orders_note_idx").
+- Look up functions in `pg_proc` for volatility, using the session's `search_path`. Cache per session.
+- A node type the walker does not know makes the statement High with `NotUnderstood`. Match every variant so a new parser version cannot add one silently.
+
+**Preview** (never changes data, runs in `begin read only`)
+- One-table `update` or `delete`: rewrite the tree into `select count(*)` and a sample of 20 rows, before and after, for the changed columns plus the primary key.
+- Do not work out "after" for an expression that calls a volatile function. Show the expression itself.
+- `insert … values`: show the rows.
+- Anything else: row estimate from `explain`.
+- 3 second limit, then `Matched::Unknown`.
+
+**Edits**
+- `plan_edits` gives display SQL. `apply_edits` uses bound parameters in one transaction.
+- Every update and delete filters on the key and on the old value of each changed column, with `is not distinct from`. Zero rows matched means `EditConflict` and everything rolls back.
+- A table with no primary key or unique index cannot be edited. Return `Unsupported` before the user types anything.
+
+## Done when
+
+- [ ] A table of at least 120 statements with expected risk, traits and objects. It includes: nested `with` changes, `explain analyze delete`, `select … into`, `select … for update`, `do $$`, `copy … to program`, `select pg_terminate_backend(1)`, `select lo_unlink(1)`, `set transaction read write`, two statements in one string, comments that hide keywords, and a quoted table named `"delete"`.
+- [ ] Property test: for generated statements, one we label Read never fails with "read-only transaction" on a real server.
+- [ ] A preview of a delete leaves the table unchanged, including sequences.
+- [ ] Two sessions edit the same row: the second gets `EditConflict`.

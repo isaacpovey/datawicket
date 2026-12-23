@@ -1,0 +1,38 @@
+# T05 Postgres: connect and run
+
+**Needs:** T01. **Owns:** `crates/postgres` (T10 and T11 add their own files later).
+
+## Goal
+
+Implement `Engine` and the connecting and running half of `Session`.
+
+## Build
+
+**Connect**
+- `parse_url` for `postgres://` and `postgresql://`, including `sslmode`, `sslrootcert` and percent-encoding. A password in the URL is returned separately and never stored in `Target`.
+- `validate`: routes Direct, Ssh, AwsSsm. `AwsIam` needs verified TLS and cannot use Ssh. SSM needs a host and port.
+- `tokio-postgres` with `rustls`. Verified mode uses the macOS trust store, the bundled RDS certificates, and the user's own file if set.
+- When `dial` is set: `host` stays the real name and `hostaddr` is the tunnel.
+- Call `credentials.password()` for every new server connection.
+
+**Sessions**
+- One server connection per `TabId`, made on first use, plus one shared by catalog, browse and edits.
+- Statement timeout from `Limits::time`.
+
+**Run**
+- Split and classify through a `Classifier` trait. Until T11 lands, use a stand-in that labels everything `High`.
+- `gate.admit`, then run statements one at a time through the extended protocol.
+- `read_only` runs inside `begin read only` and always rolls back.
+- Read rows through a portal in batches of 500, up to the row or byte limit. Set `truncated` when there was more.
+- Decode every type in the dbflux list to `Value`. Unknown types ask the server for text and become `Tagged`.
+- `numeric` stays text. `infinity` dates and years past 9999 become `Tagged`, not an error.
+- Cancel sends a real cancel request over the same TLS and tunnel settings. The tab's connection works afterwards.
+- Server errors keep the message, SQLSTATE and position. Turn Postgres's character position into a byte offset.
+- `raise notice` becomes `RunEvent::Notice`.
+
+## Done when
+
+- [ ] Integration tests on Postgres 14 and 18: every type in a fixture table, limits, cancel within 1 s of `pg_sleep(60)`, notices, error position with a multi-byte character before it.
+- [ ] A write in a read-only run fails on the server even with a gate that allows everything.
+- [ ] TLS tests: right name, wrong name, unknown authority. Same three with `dial` set.
+- [ ] One million rows streamed with a slow reader stays under 100 MB.

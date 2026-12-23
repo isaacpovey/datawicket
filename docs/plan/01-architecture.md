@@ -1,0 +1,142 @@
+# Architecture
+
+## One process
+
+```
+ Claude Code ─ stdio ─ datawicket-mcp ─┐
+ Codex ─────── stdio ─ datawicket-mcp ─┤ Unix socket
+                                       ▼
+ ┌───────────────────── DataWicket.app ──────────────────────┐
+ │  UI (GPUI, main thread)                                   │
+ │      │ commands / events                                  │
+ │  runtime (Tokio, no GPUI)                                 │
+ │      ├ broker: grants, access, approvals                  │
+ │      └ connection manager ─ engines ─ tunnels ─ databases │
+ │  store (SQLite)      secrets (Keychain)                   │
+ └───────────────────────────────────────────────────────────┘
+```
+
+- The app is the only process that holds credentials, connections and approvals.
+- Closing the last window leaves it running in the menu bar. `QuitMode::Explicit` and `ActivationPolicy::Accessory` in GPUI 0.3.0 do this; see `spikes/background-app`.
+- `datawicket-mcp` is a small stdio program that agents start. It has no state and makes no decisions. If the app is not running it starts it with `open -g -b <bundle id> --args --background`, then connects.
+- `runtime` must not depend on GPUI. That keeps the option of moving it to its own process later.
+
+## Crates
+
+| Crate | Owns | May depend on |
+|---|---|---|
+| `datawicket-core` | Shared types and the `Engine`, `Session`, `Gate`, `Credentials` traits. No I/O | |
+| `datawicket-access` | Turns an operation into Allow, Ask or Deny. No I/O | core |
+| `datawicket-store` | SQLite: folders, connections, grants, levels, history, settings | core, access |
+| `datawicket-secrets` | Keychain | core |
+| `datawicket-aws` | Profiles, session state, `aws sso login`, RDS tokens, raw keys | core |
+| `datawicket-tunnel` | SSH and SSM port forwarding | core, aws |
+| `datawicket-js` | QuickJS runtime and value bridge. Knows nothing about MongoDB | core |
+| `datawicket-postgres` | Postgres engine | core |
+| `datawicket-mongo` | MongoDB engine | core, js |
+| `datawicket-link` | Socket protocol, peer identity | core |
+| `datawicket-runtime` | Connection manager, broker, MCP tools | everything above |
+| `datawicket-ui` | Theme, icons and reusable components | gpui |
+| `datawicket` (bin) | Windows, views, menu bar, engine registry | everything |
+| `datawicket-mcp` (bin) | stdio to socket | link |
+
+Folders are `crates/<name without datawicket->`. The two programs are `crates/app` and `crates/mcp-bridge`.
+
+Rules:
+- Only the `datawicket` binary names specific engines, in one registry function.
+- UI code never branches on an engine id. It asks `EngineDescriptor` (language, logo, sign-ins, routes) or the data (`Rows` or `Documents`).
+- The engines know nothing about agents. They call `gate.admit`.
+
+## Core types
+
+They live in [`contracts/`](contracts/). T01 copies them to `crates/core` and `crates/access` unchanged. The main ones:
+
+| Type | Purpose |
+|---|---|
+| `Connection` | Target, sign-in, route, TLS, environment, folder |
+| `Engine` | Descriptor, URL parsing, validation, `connect` |
+| `Session` | Catalog, describe, browse, completion data, prepare, run, preview, edits |
+| `AgentIdentity` | Who an agent is, as proved by macOS |
+| `Operation` | One thing the database will do, with a `Risk` and facts about it |
+| `Gate` | Asked before each operation is sent |
+| `RunEvent` | Stream of columns, rows, documents, output, timings |
+| `Value` | One cell or field, with no loss of precision |
+| `Access` | Chain of rules that decides for agents |
+
+### Path of a query
+
+1. `session.prepare(source)` returns the operations it can see.
+2. For agents, the broker decides on those before running anything.
+3. `session.run` calls `gate.admit(&operation)` immediately before each operation reaches the server.
+4. Events go through a bounded channel (64), so a slow reader slows the server cursor instead of filling memory.
+5. The last event is always `Finished`.
+
+People and agents take the same path with different gates:
+
+| Gate | Behaviour |
+|---|---|
+| `ConsoleGate` | Read-only tab: refuses anything above `Risk::Read`. Otherwise allows |
+| `AgentGate` | Asks `Access`. For an approved request, allows up to the approved risk |
+
+## Adding a database type
+
+1. New crate that implements `Engine` and `Session`.
+2. Label each operation with a `Risk` and `Trait`s. The access table, approvals, defaults and temporary grants then work with no changes.
+3. Add its logo to the icon set and one line to the registry.
+
+Add a new `AccessRule` only for behaviour that cuts across databases. Never add a setting for one database.
+
+## Threads
+
+| Work | Where |
+|---|---|
+| UI | Main thread |
+| Networking, broker, store calls | One Tokio multi-thread runtime started by the app |
+| SQLite | `spawn_blocking`, one connection behind a mutex |
+| QuickJS | A new OS thread per script. It blocks on async calls through a channel |
+| SQL parsing for completion | Background executor. Results for an old text version are dropped |
+
+The UI holds entities that receive runtime events through a channel and a `cx.spawn` loop, as in `spikes/background-app`.
+
+## Storage
+
+`~/Library/Application Support/DataWicket/datawicket.db`, mode 0600, WAL.
+
+| Table | Columns |
+|---|---|
+| `folders` | id, parent_id, name, position |
+| `connections` | id, folder_id, position, name, engine, environment, spec (JSON: target, sign-in, route, TLS) |
+| `access_levels` | connection_id, read, change, high, seal |
+| `agents` | id, name, identity (JSON), created_at, last_used_at, blocked, seal |
+| `agent_connections` | agent_id, connection_id |
+| `temporary_grants` | agent_id, connection_id, up_to, until, seal |
+| `history` | id, connection_id, agent_id (null for you), source, started_at, took_ms, rows, outcome |
+| `approvals` | id, agent_id, connection_id, source, reason, risk, asked_at, decided_at, decision |
+| `saved_queries` | id, connection_id (nullable), name, source, updated_at |
+| `tabs` | id, position, connection_id, kind, text, state (JSON) |
+| `catalogs` | connection_id, objects (JSON, names and types only), fetched_at |
+| `settings` | key, value (JSON) |
+
+- `seal` is explained in `02-security.md`. The `agents` seal also covers its rows in `agent_connections`.
+- `approvals` is a record of finished decisions. Pending requests live only in memory, so nothing on disk can approve one.
+- Query results are never written to disk.
+- Migrations are numbered SQL files applied in order with `PRAGMA user_version`.
+
+## Versions
+
+Compiled together on macOS 27 with cargo 1.100:
+
+| Crate | Version | Notes |
+|---|---|---|
+| gpui, gpui_platform | 0.3.0 | From crates.io, no patches. Pin exactly |
+| gpui-component | 1.1.0 | Table, tree, editor, command, dialog, sidebar. Pin exactly |
+| tokio-postgres | 0.7.19 | with tokio-postgres-rustls 0.14.0 |
+| mongodb | 3.11.0 | feature `aws-auth` |
+| rquickjs | 0.15.0 | |
+| pg_query | 18.1.0 | Postgres's own parser |
+| rmcp | 3.17.0 | features `server`, `transport-async-rw` |
+| russh | 0.67.1 | |
+| rusqlite | 0.44.0 | feature `bundled` |
+| aws-config, aws-sdk-rds | 1.15.0, 1.171.0 | |
+| keyring, security-framework | 4.2.0, 3.7.0 | |
+| tray-icon | 0.28.0 | |

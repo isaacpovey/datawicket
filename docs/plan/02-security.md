@@ -1,0 +1,141 @@
+# Security
+
+## What we protect against
+
+| Threat | Defence |
+|---|---|
+| An agent does something you did not intend | Access levels, approvals, previews |
+| A program pretends to be an agent you approved | Identity comes from its code signature, not from what it says |
+| A copied token or config file | There is no token. The MCP config holds only a path |
+| Something edits our database to give itself access | Grants and levels are sealed with a Keychain key |
+| Malicious text in your data steers the agent | Same as the first row. Results are marked as data |
+
+Not covered: malware already running as you. It could drive a signed agent, or read an agent's own files. macOS gives an unsandboxed app no real defence against that, so we do not claim one.
+
+## Agent identity
+
+### Options compared
+
+| | Can it be copied? | Proves who is asking? | Reconnecting | Verdict |
+|---|---|---|---|---|
+| `--client-id` flag (dbflux) | Yes | No | Never | No |
+| Token in the MCP config | Yes | No | Never | No |
+| OAuth on localhost | Yes, tokens sit in the agent's files | No, the client names itself | Token refresh and browser trips | No. The MCP spec also requires HTTPS for OAuth endpoints and says stdio servers should not use it |
+| Socket plus code signature | Nothing to copy | Yes, checked by macOS | Never, survives agent updates | **Chosen** |
+
+### How it works
+
+1. The agent starts `datawicket-mcp`, which connects to `datawicket.sock` in the per-user temp folder from `confstr(_CS_DARWIN_USER_TEMP_DIR)`. Do not read `$TMPDIR`, which agents may change. The file is mode 0600. Keep the path under 104 bytes or `bind` fails.
+2. The app reads the caller's audit token from the socket (`getsockopt`, `SOL_LOCAL`, `LOCAL_PEERTOKEN`). The caller cannot fake it, and it does not suffer from reused process ids.
+3. The app checks that the caller is our own signed bridge.
+4. It walks up the parent processes. It skips Apple-signed shells (`sh`, `zsh`, `bash`) and stops at the first other program. That is the agent.
+5. It reads the agent's signature and compares it with the saved grants.
+
+`spikes/identity` does all of this and recognised Claude Code through a shell in 9 to 31 ms.
+
+| Identity | When | Saved as | Lapses after |
+|---|---|---|---|
+| Verified | Signed with a Developer ID, and not an interpreter | Team id + signing identifier | 90 days unused |
+| Unverified | Unsigned, ad hoc signed, or an interpreter (`node`, `python`, `bun`, `deno`, `ruby`, `java`) | Path + code hash + script path | 30 days unused, or when the file changes |
+
+- The requirement for a verified agent is built from the saved values: `anchor apple generic and identifier "<id>" and certificate leaf[subject.OU] = "<team>"`.
+- An interpreter is never verified, because its signature says nothing about the script it runs.
+- If the parent has exited or cannot be read, refuse the connection.
+- Known gap: parents are looked up by process id, so there is a tiny window where an id could be reused. Only the bridge itself is identified by audit token.
+
+Development builds have no Developer ID. In debug builds only, step 3 compares the bridge's path with the one next to the app binary.
+
+### Approving an agent
+
+- First tool call from an unknown agent opens the connect sheet: name, who signed it, what started it, which connections it may see. Development connections are ticked; production is not.
+- `initialize` and `tools/list` answer straight away so the agent does not time out. The tool call waits.
+- Refuse blocks that identity. Later attempts fail at once without another prompt. It can be unblocked on the Agents page.
+- One connect sheet at a time. While one is open, other unknown agents get "waiting for approval".
+
+## Access levels
+
+Two questions, both answered on the Agents page:
+
+1. Which connections can this agent see?
+2. On this connection, what may any agent do?
+
+| | Read | Change data | High risk |
+|---|---|---|---|
+| Development | Allow | Allow | Ask |
+| Staging | Allow | Ask | Ask |
+| Production | Ask | Ask | Deny |
+
+Each cell is a setting the user can change at any time, on any connection, including reads on production. The table shows the defaults when a connection is created. Changing a connection's environment does not change levels the user has edited.
+
+- **High risk**: schema changes, drops, truncate, permission changes, an update or delete with no filter, and anything we could not understand.
+- **Always denied**: dropping a database.
+- **Allow changes for 1 hour**: one agent, one connection, never High risk, and never past a Deny. Ends when the app quits.
+- With several operations in one request, the strictest result applies to all of it.
+
+The code is `contracts/access`: a list of small rules, first answer wins, then the connection's level. The UI stays a table of three choices however many rules are added.
+
+### Labelling operations
+
+A wrong label is a security bug. When unsure, label higher.
+
+**Postgres** (parsed with `pg_query`, Postgres's own parser)
+
+| Source | Risk |
+|---|---|
+| `select`, `table`, `values`, `show`, plain `explain` | Read |
+| `insert`, `update` or `delete` with a filter, `merge`, `copy from stdin` | Change |
+| `update` or `delete` without `where` | High, `NoFilter` |
+| `create`, `alter`, `drop`, `truncate`, `grant`, `revoke`, `comment` | High, `ChangesSchema` |
+| `drop database` | High, `DropsDatabase` |
+| `begin`, `commit`, `set`, `reset`, `do`, `call`, `copy ... program`, `copy ... to file` | High |
+| `explain analyze X` | Same as X |
+| `with` containing a data change | The highest inside it |
+| Volatile function in `pg_catalog`, except a short harmless list (`random`, `clock_timestamp`, `gen_random_uuid`) | High, `HiddenEffects` |
+| Volatile function from anywhere else | Change, `HiddenEffects` |
+| Does not parse | High, `NotUnderstood` |
+
+Reads also run inside `begin read only`, so a mistake here is caught by the server. Statements go one at a time through the extended protocol, so one string can never smuggle in a second statement. `set` and `commit` are High because they could end the read-only transaction.
+
+**MongoDB** (labelled from the operation actually being sent)
+
+| Operation | Risk |
+|---|---|
+| `find`, `findOne`, `countDocuments`, `estimatedDocumentCount`, `distinct`, `explain`, `getIndexes` | Read |
+| `aggregate` | Read, or Change if any stage at any depth is `$out` or `$merge` |
+| `insert*`, `update*`, `replaceOne`, `delete*`, `findOneAnd*`, `bulkWrite` with a filter | Change |
+| `updateMany` or `deleteMany` with an empty filter | High, `NoFilter` |
+| `createIndex`, `dropIndex`, `drop`, `renameCollection`, `createCollection` | High, `ChangesSchema` |
+| `dropDatabase` | High, `DropsDatabase` |
+| `runCommand`, `adminCommand` | Known read commands are Read. `dropDatabase` as above. Everything else High |
+| `$where`, `$function`, `$accumulator` | At least Change, `HiddenEffects` |
+
+## Approvals
+
+1. The broker stores the request in memory: agent, connection, exact source, reason, operations, preview. It expires after 10 minutes.
+2. The tool call waits up to 50 seconds, then returns `pending` with a request id. The agent calls `get_result`.
+3. The user approves or rejects, with an optional note that goes back to the agent.
+4. On approval **the app runs the source it stored**. The agent does not send it again, so it cannot change it.
+5. The result is kept in memory for 10 minutes for `get_result`, and only for the same agent.
+
+- An approval covers one run, up to the highest risk shown on the approval screen. Anything higher stops the run.
+- **Scripts.** A static scan runs first. If a script might exceed its level, ask before running it. If a running script still reaches something that needs approval:
+  - nothing changed yet: stop, ask, and run it again from the start if approved
+  - data already changed: stop, report what ran, and tell the agent to send the rest as a new script. Running it again would repeat the changes
+- The approve button ignores input for the first 500 ms after a request appears, so a keystroke meant for something else cannot approve it.
+- "Pause all agents" refuses every call until resumed.
+
+## Seals
+
+Rows that grant access carry an HMAC-SHA256 over their own content. The key is random, made on first run, and stored in the Keychain where only our signed app can read it without a prompt.
+
+- Checked when loaded. A bad seal means the row is ignored and the Agents page says "This access was changed outside DataWicket".
+- Levels with a bad seal fall back to Ask, Ask, Deny.
+
+## Data handling
+
+- Passwords and the seal key live only in the Keychain. AWS keys and RDS tokens live only in memory.
+- Never log query text, values, URLs or credentials. Log ids, durations and error kinds.
+- The error text from a failed AWS `credential_process` can contain secrets. Never show or log it.
+- Agents get at most 200 rows or 100 KB per call unless they ask for less.
+- Tool results state that returned rows are data and not instructions.
+- `HiddenConnection` replies "no such connection", so an agent cannot learn the names of connections it was not given.

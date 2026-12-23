@@ -1,0 +1,297 @@
+use std::{net::SocketAddr, num::NonZeroU64, sync::Arc, time::Duration};
+
+use async_trait::async_trait;
+use secrecy::SecretString;
+use time::OffsetDateTime;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    browse::{BrowseRequest, Page},
+    catalog::{CatalogObject, CompletionData, ObjectDetail, ObjectRef, TypeShare},
+    connection::{Connection, EngineId, RouteKind, SignIn, SignInKind, TabId, Target, Tls},
+    edit::{PlannedEdit, RowEdit},
+    operation::Operation,
+    value::Value,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Language {
+    Sql,
+    JavaScript,
+}
+
+#[derive(Debug, Clone)]
+pub struct EngineDescriptor {
+    pub id: EngineId,
+    pub name: &'static str,
+    /// Key into the UI's icon set.
+    pub logo: &'static str,
+    pub language: Language,
+    pub url_schemes: &'static [&'static str],
+    pub default_port: u16,
+    pub sign_ins: &'static [SignInKind],
+    pub routes: &'static [RouteKind],
+}
+
+/// One database type. Adding a type means implementing this and [`Session`],
+/// then adding one line to the registry in the app.
+#[async_trait]
+pub trait Engine: Send + Sync {
+    fn descriptor(&self) -> &EngineDescriptor;
+
+    fn parse_url(&self, url: &str) -> Result<ParsedUrl, SpecError>;
+
+    /// Rejects combinations this engine cannot do, before saving.
+    fn validate(&self, connection: &Connection) -> Result<(), SpecError>;
+
+    async fn connect(&self, request: ConnectRequest) -> Result<Arc<dyn Session>, EngineError>;
+}
+
+#[derive(Debug, Clone)]
+pub struct ParsedUrl {
+    pub target: Target,
+    pub tls: Tls,
+    pub sign_in: SignIn,
+    pub password: Option<SecretString>,
+}
+
+pub struct ConnectRequest {
+    pub connection: Connection,
+    /// Set when a tunnel is open. Dial this, but keep the real host for TLS.
+    pub dial: Option<SocketAddr>,
+    pub credentials: Arc<dyn Credentials>,
+    pub application_name: String,
+}
+
+/// Asked every time a socket signs in, because AWS tokens expire after minutes.
+#[async_trait]
+pub trait Credentials: Send + Sync {
+    /// The Keychain password, or a freshly signed RDS token.
+    async fn password(&self) -> Result<SecretString, EngineError>;
+
+    /// Raw AWS keys for engines that sign requests themselves, such as MongoDB.
+    async fn aws_keys(&self) -> Result<AwsKeys, EngineError>;
+}
+
+#[derive(Debug, Clone)]
+pub struct AwsKeys {
+    pub access_key_id: String,
+    pub secret_access_key: SecretString,
+    pub session_token: Option<SecretString>,
+    pub expires_at: Option<OffsetDateTime>,
+}
+
+/// One open connection for one owner. People and agents never share a session.
+#[async_trait]
+pub trait Session: Send + Sync {
+    async fn server(&self) -> Result<ServerInfo, EngineError>;
+
+    async fn catalog(&self) -> Result<Vec<CatalogObject>, EngineError>;
+
+    async fn describe(&self, object: &ObjectRef) -> Result<ObjectDetail, EngineError>;
+
+    /// Everything the editor needs to suggest names. `None` returns all declared objects.
+    /// Engines that infer fields by sampling only sample the objects asked for.
+    async fn completion_data(
+        &self,
+        objects: Option<&[ObjectRef]>,
+    ) -> Result<CompletionData, EngineError>;
+
+    /// Source that would recreate the object, when the engine has one.
+    async fn definition(&self, object: &ObjectRef) -> Result<Option<String>, EngineError>;
+
+    async fn browse(&self, request: &BrowseRequest) -> Result<Page, EngineError>;
+
+    /// The same query as text, for "Open as query".
+    fn browse_source(&self, request: &BrowseRequest) -> Result<String, EngineError>;
+
+    /// What this source will do, as far as can be known without running it.
+    async fn prepare(&self, source: &str) -> Result<Prepared, EngineError>;
+
+    /// Calls `gate.admit` before every operation it sends to the server.
+    async fn run(&self, request: RunRequest) -> Result<RunHandle, EngineError>;
+
+    /// Counts and samples what a change would touch. Never changes data.
+    async fn preview(&self, operation: &Operation) -> Result<Preview, EngineError>;
+
+    fn plan_edits(&self, edits: &[RowEdit]) -> Result<Vec<PlannedEdit>, EngineError>;
+
+    /// All or nothing where the server supports transactions.
+    async fn apply_edits(&self, request: EditRequest) -> Result<(), EngineError>;
+
+    /// Ends the tab's own server connection, and with it any open transaction.
+    async fn close_tab(&self, tab: TabId);
+
+    async fn close(&self);
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerInfo {
+    pub version: String,
+    pub signed_in_as: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prepared {
+    pub operations: Vec<Operation>,
+    /// False for scripts, where later operations depend on earlier results.
+    /// The gate sees the real operations while the script runs.
+    pub complete: bool,
+}
+
+pub struct EditRequest {
+    pub edits: Vec<RowEdit>,
+    pub gate: Arc<dyn Gate>,
+}
+
+pub struct RunRequest {
+    /// Runs in the same tab share a server connection, so `set` and temporary tables last.
+    pub tab: TabId,
+    pub source: String,
+    pub limits: Limits,
+    pub read_only: bool,
+    pub gate: Arc<dyn Gate>,
+    pub cancel: CancellationToken,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    pub rows: NonZeroU64,
+    pub bytes: Option<NonZeroU64>,
+    pub time: Duration,
+}
+
+pub struct RunHandle {
+    pub events: mpsc::Receiver<RunEvent>,
+}
+
+/// The same check for people and agents. The console's gate allows what the
+/// connection's read-only switch allows; an agent's gate asks the broker.
+#[async_trait]
+pub trait Gate: Send + Sync {
+    async fn admit(&self, operation: &Operation) -> Result<(), Refusal>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Refusal {
+    #[error("denied")]
+    Denied,
+    /// The run stops here. Approval runs the source again from the start, so the
+    /// broker refuses to offer approval if this run has already changed data.
+    #[error("needs approval")]
+    NeedsApproval(Box<Operation>),
+}
+
+#[derive(Debug, Clone)]
+pub enum RunEvent {
+    Started {
+        index: usize,
+        operation: Operation,
+    },
+    Columns(Vec<Column>),
+    Rows(Vec<Vec<Value>>),
+    Documents(Vec<Value>),
+    Print(String),
+    Notice(String),
+    OperationDone {
+        index: usize,
+        affected: Option<u64>,
+        took: Duration,
+    },
+    /// Always the last event.
+    Finished(Result<RunSummary, EngineError>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Column {
+    pub name: String,
+    pub type_name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunSummary {
+    pub returned: u64,
+    pub truncated: bool,
+    pub took: Duration,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Preview {
+    pub matched: Matched,
+    pub columns: Vec<PreviewColumn>,
+    pub sample: Vec<PreviewRow>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Matched {
+    Exact(u64),
+    Estimate(u64),
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PreviewColumn {
+    pub name: String,
+    pub types: Vec<TypeShare>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PreviewRow {
+    pub before: Vec<Value>,
+    pub after: Option<Vec<Value>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SpecError {
+    #[error("not a URL this engine understands")]
+    UnknownUrl,
+    #[error("{0:?} sign-in is not supported here")]
+    SignIn(SignInKind),
+    #[error("{0:?} route is not supported here")]
+    Route(RouteKind),
+    #[error("this sign-in needs verified TLS")]
+    NeedsVerifiedTls,
+    #[error("remove the user name and password from the URL")]
+    EmbeddedCredentials,
+    #[error("the AWS region is missing")]
+    MissingRegion,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum EngineError {
+    #[error("cannot reach {host}")]
+    Unreachable { host: String },
+    #[error("the server refused the sign-in")]
+    SignInRefused,
+    #[error("the AWS session for {profile} has expired")]
+    AwsSessionExpired { profile: String },
+    /// `aws` or `session-manager-plugin` is not installed.
+    #[error("{0} is not installed")]
+    MissingTool(&'static str),
+    #[error("the certificate does not match {host}")]
+    Certificate { host: String },
+    #[error("cancelled")]
+    Cancelled,
+    #[error("stopped after {0:?}")]
+    TimedOut(Duration),
+    #[error(transparent)]
+    Refused(#[from] Refusal),
+    /// `position` is a byte offset into the source.
+    #[error("{message}")]
+    Query {
+        message: String,
+        code: Option<String>,
+        position: Option<usize>,
+    },
+    #[error("someone else changed this row")]
+    EditConflict,
+    /// This object or server cannot do that, such as editing a table with no key.
+    #[error("not supported: {0}")]
+    Unsupported(String),
+    #[error("the connection was lost")]
+    Lost,
+    /// For display only. Give a failure its own variant as soon as any code acts on it.
+    #[error("{0}")]
+    Driver(String),
+}
