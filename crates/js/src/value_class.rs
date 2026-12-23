@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::{
     intrinsics::{Intrinsics, throw_stopped},
-    read::{Argument, value_size, with_arguments},
+    read::{Argument, with_arguments},
     session::Session,
     show::bare_text,
     write::LARGEST_SAFE_INTEGER,
@@ -30,7 +30,7 @@ impl ValueObject {
     fn new(ctx: &Ctx<'_>, value: Value) -> Result<Self> {
         let session = Rc::clone(&Intrinsics::of(ctx)?.session);
         session
-            .hold(value_size(&value))
+            .hold(value.size())
             .map_err(|stopped| throw_stopped(ctx, stopped))?;
         Ok(Self { value, session })
     }
@@ -42,7 +42,7 @@ impl ValueObject {
 
 impl Drop for ValueObject {
     fn drop(&mut self) {
-        self.session.release(value_size(&self.value));
+        self.session.release(self.value.size());
     }
 }
 

@@ -29,3 +29,31 @@ pub enum Value {
         text: String,
     },
 }
+
+impl Value {
+    /// Roughly how many bytes this takes in memory.
+    pub fn size(&self) -> usize {
+        let content = match self {
+            Self::Null
+            | Self::Bool(_)
+            | Self::Int32(_)
+            | Self::Int64(_)
+            | Self::Double(_)
+            | Self::Uuid(_)
+            | Self::Date(_)
+            | Self::Time(_)
+            | Self::Timestamp(_)
+            | Self::TimestampTz(_)
+            | Self::ObjectId(_) => 0,
+            Self::Decimal(text) | Self::Text(text) | Self::Json(text) => text.len(),
+            Self::Bytes(bytes) => bytes.len(),
+            Self::Array(items) => items.iter().map(Self::size).sum(),
+            Self::Document(fields) => fields
+                .iter()
+                .map(|(name, field)| size_of::<String>() + name.len() + field.size())
+                .sum(),
+            Self::Tagged { type_name, text } => type_name.len() + text.len(),
+        };
+        size_of::<Self>() + content
+    }
+}

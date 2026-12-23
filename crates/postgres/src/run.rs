@@ -107,6 +107,7 @@ impl Runner<'_> {
                 index,
                 affected,
                 took,
+                returned: None,
             })
             .await;
         Ok(())

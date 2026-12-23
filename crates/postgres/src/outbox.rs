@@ -69,10 +69,10 @@ impl Outbox {
 fn event_bytes(event: &RunEvent) -> usize {
     match event {
         RunEvent::Rows(rows) => rows.iter().map(|row| row_bytes(row)).sum(),
-        RunEvent::Documents(documents) => documents.iter().map(value_bytes).sum(),
         RunEvent::Print(text) | RunEvent::Notice(text) => text.capacity(),
         RunEvent::Started { .. }
         | RunEvent::Columns(_)
+        | RunEvent::Result { .. }
         | RunEvent::OperationDone { .. }
         | RunEvent::Finished(_) => 0,
     }

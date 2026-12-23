@@ -16,32 +16,6 @@ use crate::{
     value_class::ValueObject,
 };
 
-/// Mirrors what [`Reader::spend`] counts.
-pub(crate) fn value_size(value: &Value) -> usize {
-    let content = match value {
-        Value::Null
-        | Value::Bool(_)
-        | Value::Int32(_)
-        | Value::Int64(_)
-        | Value::Double(_)
-        | Value::Uuid(_)
-        | Value::Date(_)
-        | Value::Time(_)
-        | Value::Timestamp(_)
-        | Value::TimestampTz(_)
-        | Value::ObjectId(_) => 0,
-        Value::Decimal(text) | Value::Text(text) | Value::Json(text) => text.len(),
-        Value::Bytes(bytes) => bytes.len(),
-        Value::Array(items) => items.iter().map(value_size).sum(),
-        Value::Document(fields) => fields
-            .iter()
-            .map(|(key, field)| size_of::<String>() + key.len() + value_size(field))
-            .sum(),
-        Value::Tagged { type_name, text } => type_name.len() + text.len(),
-    };
-    size_of::<Value>() + content
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Purpose {
     /// For the host, so anything that is not plain data is refused.
@@ -156,7 +130,7 @@ impl<'a, 'js> Reader<'a, 'js> {
 
     fn shown(&mut self, reason: Unfit) -> Result<Value, ReadError> {
         let shown = reason.into_shown();
-        self.spend(value_size(&shown))?;
+        self.spend(shown.size())?;
         Ok(shown)
     }
 
@@ -218,7 +192,7 @@ impl<'a, 'js> Reader<'a, 'js> {
         if let Some(value) = object.as_class::<ValueObject>() {
             self.refuse_fields_past(object, 0)?;
             let value = value.borrow().value().clone();
-            self.spend(value_size(&value))?;
+            self.spend(value.size())?;
             return Ok(value);
         }
         if let Some(handle) = object.as_class::<HostHandle>() {

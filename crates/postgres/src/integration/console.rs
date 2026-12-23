@@ -217,7 +217,7 @@ impl Outcome {
                     assert!(handle.events.recv().await.is_none());
                     return Self { result, ..outcome };
                 }
-                RunEvent::Documents(_) | RunEvent::Print(_) => panic!("Postgres has neither"),
+                RunEvent::Result { .. } | RunEvent::Print(_) => panic!("Postgres has neither"),
             }
         }
     }
