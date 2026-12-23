@@ -1,0 +1,107 @@
+mod cache;
+mod example;
+mod tally;
+#[cfg(test)]
+mod tests;
+mod values;
+
+use std::{ops::ControlFlow, sync::Arc, time::Duration};
+
+use mongodb::{bson::doc, error::ErrorKind};
+use tokio::time::Instant;
+
+pub(super) use cache::{Age, Sample, Samples, Wanted};
+pub(super) use values::Sampled;
+
+use super::{
+    Catalog,
+    error::CatalogError,
+    namespace::Namespace,
+    read::{Command, Reader},
+    relations::guesses,
+};
+use tally::Tally;
+
+const DOCUMENTS: u32 = 1000;
+const RANDOM_LIMIT: Duration = Duration::from_secs(5);
+/// Leaves time for the rest of the call.
+const FIRST_LIMIT: Duration = Duration::from_secs(15);
+/// Documents can be 16 MB each. Fewer of them make a sample too.
+const MAX_BYTES: usize = 64 * 1024 * 1024;
+
+impl Catalog {
+    pub(super) async fn sample(
+        &self,
+        reader: Reader<'_>,
+        wanted: Wanted<'_>,
+    ) -> Result<Arc<Sample>, CatalogError> {
+        let namespace = wanted.namespace;
+        let object = namespace.object(wanted.kind);
+        let take = async {
+            let tally = tally(reader, namespace).await?;
+            let (documents, bytes) = (tally.count(), tally.bytes());
+            let sampled = tally.into_fields();
+            Ok(Sample {
+                documents,
+                relations: guesses(reader, &object, &sampled).await?,
+                fields: sampled.into_iter().map(|sampled| sampled.field).collect(),
+                bytes,
+                taken_at: Instant::now(),
+            })
+        };
+        self.samples.get(wanted, take).await
+    }
+}
+
+/// Random documents, or the first ones where the server refuses that or takes too long.
+async fn tally(reader: Reader<'_>, namespace: &Namespace) -> Result<Tally, CatalogError> {
+    let (random, outcome) = read(reader.within(RANDOM_LIMIT), random_documents(namespace)).await;
+    match outcome {
+        Ok(()) => return Ok(random),
+        Err(CatalogError::TimedOut) => {}
+        Err(CatalogError::Server(error)) if matches!(*error.kind, ErrorKind::Command(_)) => {}
+        Err(error) => return Err(error),
+    }
+    let (first, outcome) = read(reader.within(FIRST_LIMIT), first_documents(namespace)).await;
+    match outcome {
+        Err(CatalogError::TimedOut) if first.count() > 0 => Ok(first),
+        outcome => outcome.map(|()| first),
+    }
+}
+
+fn random_documents(namespace: &Namespace) -> Command<'_> {
+    let document = doc! {
+        "aggregate": &namespace.collection,
+        "pipeline": [{ "$sample": { "size": DOCUMENTS } }],
+        "cursor": { "batchSize": DOCUMENTS },
+    };
+    let database = &namespace.database;
+    Command { database, document }
+}
+
+fn first_documents(namespace: &Namespace) -> Command<'_> {
+    let document = doc! {
+        "find": &namespace.collection,
+        "limit": DOCUMENTS,
+        "batchSize": DOCUMENTS,
+    };
+    let database = &namespace.database;
+    Command { database, document }
+}
+
+/// Also what was read before it failed.
+async fn read(reader: Reader<'_>, command: Command<'_>) -> (Tally, Result<(), CatalogError>) {
+    let mut tally = Tally::default();
+    let mut bytes = 0;
+    let outcome = reader
+        .each(command, |document| {
+            tally.add(document);
+            bytes += document.as_bytes().len();
+            match bytes < MAX_BYTES {
+                true => ControlFlow::Continue(()),
+                false => ControlFlow::Break(()),
+            }
+        })
+        .await;
+    (tally, outcome)
+}

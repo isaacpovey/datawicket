@@ -1,4 +1,5 @@
 mod aws;
+mod catalog;
 mod engine;
 mod error;
 mod session;

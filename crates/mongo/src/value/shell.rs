@@ -3,13 +3,13 @@ use std::fmt::{self, Display, Formatter};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use datawicket_core::value::Value;
 use mongodb::bson::{
-    Binary, Bson, DateTime, DbPointer, Document, JavaScriptCodeWithScope, raw::RawBson,
-    spec::BinarySubtype,
+    Binary, Bson, DateTime, DbPointer, Document, JavaScriptCodeWithScope, RawBsonRef, RawDocument,
+    raw::RawBson, spec::BinarySubtype,
 };
 use time::format_description::well_known::Rfc3339;
 use uuid::Uuid;
 
-use super::{ValueError, decode, to_bson};
+use super::{ValueError, decode, to_bson, to_value};
 
 /// How far from 1970 a JavaScript date reaches, in milliseconds.
 const LAST_SHELL_DATE: u64 = 8_640_000_000_000_000;
@@ -19,6 +19,12 @@ const LAST_SHELL_DATE: u64 = 8_640_000_000_000_000;
 pub fn to_shell_text(value: &Value) -> Result<String, ValueError> {
     let bson = to_bson(value)?;
     check_can_be_written(&bson)?;
+    Ok(Shell(&bson).to_string())
+}
+
+/// To look at, not to run: the shell would put some fields in another order.
+pub(crate) fn shown(document: &RawDocument) -> Result<String, ValueError> {
+    let bson = to_bson(&to_value(RawBsonRef::Document(document))?)?;
     Ok(Shell(&bson).to_string())
 }
 
@@ -84,7 +90,7 @@ impl Display for Shell<'_> {
     }
 }
 
-fn quoted(text: &str) -> serde_json::Value {
+pub(crate) fn quoted(text: &str) -> serde_json::Value {
     serde_json::Value::from(text)
 }
 

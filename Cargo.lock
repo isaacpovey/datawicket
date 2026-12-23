@@ -2341,6 +2341,8 @@ dependencies = [
  "aws-credential-types",
  "base64 0.22.1",
  "datawicket-core",
+ "futures-util",
+ "indexmap 2.15.0",
  "mongodb",
  "percent-encoding",
  "proptest",
@@ -2354,6 +2356,7 @@ dependencies = [
  "time",
  "tokio",
  "tokio-rustls",
+ "tokio-util",
  "uuid",
 ]
 
