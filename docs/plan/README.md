@@ -61,7 +61,7 @@ Issue numbers match task numbers: T05 is #5. T29 was added later and is #41. Eve
 | [#14](https://github.com/isaacpovey/datawicket/issues/14) | [T14 Connection manager](tasks/T14-connection-manager.md) | T02 to T06 | M |
 | | **Wave 3: the client** | | |
 | [#15](https://github.com/isaacpovey/datawicket/issues/15) | [T15 Sidebar, folders and connection form](tasks/T15-connections-ui.md) | T08, T14 | L |
-| [#16](https://github.com/isaacpovey/datawicket/issues/16) | [T16 SQL console and result grid](tasks/T16-sql-console.md) | T08, T14 | L |
+| [#16](https://github.com/isaacpovey/datawicket/issues/16) | [T16 SQL console and result grid](tasks/T16-sql-console.md) | T08, T11, T14 | L |
 | [#17](https://github.com/isaacpovey/datawicket/issues/17) | [T17 SQL completion](tasks/T17-sql-completion.md) | T10, T16 | M |
 | [#18](https://github.com/isaacpovey/datawicket/issues/18) | [T18 MongoDB playground UI](tasks/T18-mongo-ui.md) | T13, T16 | M |
 | [#19](https://github.com/isaacpovey/datawicket/issues/19) | [T19 MongoDB completion](tasks/T19-mongo-completion.md) | T12, T18 | M |

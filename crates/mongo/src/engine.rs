@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{iter, ops::Range, sync::Arc};
 
 use async_trait::async_trait;
 use datawicket_core::{
@@ -44,6 +44,10 @@ impl Engine for MongoEngine {
 
     fn validate(&self, connection: &Connection) -> Result<(), SpecError> {
         settings(connection).map(drop)
+    }
+
+    fn statements(&self, source: &str) -> Vec<Range<usize>> {
+        iter::once(0..source.len()).collect()
     }
 
     async fn connect(&self, request: ConnectRequest) -> Result<Arc<dyn Session>, EngineError> {

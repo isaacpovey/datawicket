@@ -1,9 +1,10 @@
 use std::{env::VarError, fmt::Display, io};
 
 use datawicket_secrets::SecretsError;
-use datawicket_store::StoreError;
+use datawicket_store::{StoreError, UnreadableTab};
 use datawicket_ui::UiError;
 use thiserror::Error;
+use tokio::task::JoinError;
 
 /// Why the app could not start or show its window. Shown to the user as it is.
 #[derive(Debug, Error)]
@@ -22,6 +23,12 @@ pub enum AppError {
     StoppedListening(#[source] io::Error),
     #[error("Background work could not be started: {0}")]
     Runtime(#[source] io::Error),
+    #[error("Background work stopped: {0}")]
+    BackgroundWork(#[source] JoinError),
+    #[error("Your open queries could not be saved: {0}")]
+    TabsNotSaved(#[source] StoreError),
+    #[error("Some of your open queries could not be read. They are still in the data file: {}", listed(.0))]
+    TabsNotRestored(Vec<UnreadableTab>),
     #[error("The Keychain cannot be used: {0}")]
     Secrets(#[from] SecretsError),
     #[error("Your saved connections could not be opened: {0}")]
@@ -51,4 +58,12 @@ impl AppError {
             reason: error.to_string(),
         }
     }
+}
+
+fn listed(tabs: &[UnreadableTab]) -> String {
+    let tabs = tabs.iter().map(|UnreadableTab { id, error }| match id {
+        Some(id) => format!("{} ({error})", id.0),
+        None => format!("no id ({error})"),
+    });
+    tabs.collect::<Vec<_>>().join(", ")
 }

@@ -1,5 +1,7 @@
-use datawicket_core::connection::TabId;
+use datawicket_core::connection::{ConnectionId, TabId};
+use datawicket_store::TabKind as SavedKind;
 use gpui::{Pixels, WindowBounds, px};
+use gpui_component::input::Rope;
 
 /// What comes back when the window is opened again.
 #[derive(Debug, Clone, PartialEq)]
@@ -31,12 +33,41 @@ impl Default for SavedLayout {
 pub struct SavedTab {
     pub id: TabId,
     pub kind: TabKind,
+    pub connection: Option<ConnectionId>,
+    pub text: Rope,
+}
+
+impl SavedTab {
+    pub fn new(kind: TabKind) -> Self {
+        Self {
+            id: TabId::generate(),
+            kind,
+            connection: None,
+            text: Rope::new(),
+        }
+    }
 }
 
 /// The kinds of view that can be opened again from what was saved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TabKind {
-    Query,
+    Console,
+}
+
+impl TabKind {
+    const ALL: [Self; 1] = [Self::Console];
+
+    /// Saved in the store, so never change one.
+    pub fn id(self) -> SavedKind {
+        let id = match self {
+            Self::Console => "console",
+        };
+        SavedKind(id.to_owned())
+    }
+
+    pub fn find(id: &SavedKind) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.id() == *id)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

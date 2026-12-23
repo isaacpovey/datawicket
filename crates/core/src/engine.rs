@@ -1,4 +1,4 @@
-use std::{net::SocketAddr, num::NonZeroU64, sync::Arc, time::Duration};
+use std::{net::SocketAddr, num::NonZeroU64, ops::Range, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use secrecy::SecretString;
@@ -44,6 +44,10 @@ pub trait Engine: Send + Sync {
 
     /// Rejects combinations this engine cannot do, before saving.
     fn validate(&self, connection: &Connection) -> Result<(), SpecError>;
+
+    /// The byte range of each statement, in order, for running one at a time.
+    /// Statements that do not parse have a range too, and a script is one range.
+    fn statements(&self, source: &str) -> Vec<Range<usize>>;
 
     async fn connect(&self, request: ConnectRequest) -> Result<Arc<dyn Session>, EngineError>;
 }

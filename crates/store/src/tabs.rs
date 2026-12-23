@@ -1,5 +1,5 @@
 use datawicket_core::connection::{ConnectionId, TabId};
-use rusqlite::params;
+use rusqlite::{Row, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
@@ -29,15 +29,30 @@ pub struct Tab<State> {
     pub state: State,
 }
 
+pub struct SavedTabs<State> {
+    /// Sorted by position.
+    pub tabs: Vec<Tab<State>>,
+    /// Their rows stay as they are.
+    pub unreadable: Vec<UnreadableTab>,
+}
+
+#[derive(Debug)]
+pub struct UnreadableTab {
+    /// `None` when the id itself cannot be read.
+    pub id: Option<TabId>,
+    pub error: StoreError,
+}
+
 impl Tabs {
     pub fn new(store: Store) -> Self {
         Self { store }
     }
 
-    /// Sorted by position.
-    pub async fn load<State>(&self) -> Result<Vec<Tab<State>>, StoreError>
+    /// One row that cannot be read does not hold back the others. A state that cannot be read is
+    /// left at its default, because the text matters more.
+    pub async fn load<State>(&self) -> Result<SavedTabs<State>, StoreError>
     where
-        State: DeserializeOwned + Send + 'static,
+        State: DeserializeOwned + Default + Send + 'static,
     {
         self.store
             .read(|scope| {
@@ -45,19 +60,21 @@ impl Tabs {
                     "select id, position, connection_id, kind, text, state from tabs
                      order by position",
                 )?;
-                let tabs = statement
-                    .query_map([], |row| {
-                        Ok(Tab {
-                            id: row.get::<_, Text<_>>(0)?.0,
-                            position: row.get(1)?,
-                            connection: row.get::<_, Option<Text<_>>>(2)?.map(|Text(id)| id),
-                            kind: row.get::<_, Text<_>>(3)?.0,
-                            text: row.get(4)?,
-                            state: row.get::<_, Json<_>>(5)?.0,
-                        })
-                    })?
-                    .collect::<Result<_, _>>()?;
-                Ok(tabs)
+                let mut rows = statement.query([])?;
+                let mut saved = SavedTabs {
+                    tabs: vec![],
+                    unreadable: vec![],
+                };
+                while let Some(row) = rows.next()? {
+                    match read(row) {
+                        Ok(tab) => saved.tabs.push(tab),
+                        Err(error) => saved.unreadable.push(UnreadableTab {
+                            id: row.get::<_, Text<_>>(0).ok().map(|Text(id)| id),
+                            error: error.into(),
+                        }),
+                    }
+                }
+                Ok(saved)
             })
             .await
     }
@@ -96,4 +113,18 @@ impl Tabs {
             })
             .await
     }
+}
+
+fn read<State: DeserializeOwned + Default>(row: &Row<'_>) -> rusqlite::Result<Tab<State>> {
+    Ok(Tab {
+        id: row.get::<_, Text<_>>(0)?.0,
+        position: row.get(1)?,
+        connection: row.get::<_, Option<Text<_>>>(2)?.map(|Text(id)| id),
+        kind: row.get::<_, Text<_>>(3)?.0,
+        text: row.get(4)?,
+        state: row
+            .get::<_, Json<_>>(5)
+            .map(|Json(state)| state)
+            .unwrap_or_default(),
+    })
 }

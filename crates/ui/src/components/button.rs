@@ -1,11 +1,11 @@
 use gpui::{
-    App, ClickEvent, Div, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, accesskit::Role, div,
-    prelude::FluentBuilder, px, transparent_black,
+    App, ClickEvent, Div, FontWeight, InteractiveElement, Interactivity, IntoElement,
+    ParentElement, RenderOnce, SharedString, Stateful, StatefulInteractiveElement, StyleRefinement,
+    Styled, Window, accesskit::Role, div, prelude::FluentBuilder, px, transparent_black,
 };
-use gpui_component::tooltip::Tooltip;
+use gpui_component::{Selectable, menu::DropdownMenu, tooltip::Tooltip};
 
-use super::ClickHandler;
+use super::{ClickHandler, Selection};
 use crate::{
     focus::FocusRing,
     icon::{Icon, IconName},
@@ -34,14 +34,16 @@ enum Face {
     IconOnly(IconName),
 }
 
+/// Runs something, or opens a menu with [`DropdownMenu`].
 #[derive(IntoElement)]
 pub struct Button {
-    id: ElementId,
+    base: Stateful<Div>,
     label: SharedString,
     face: Face,
     kind: ButtonKind,
     shortcut: Option<SharedString>,
     availability: Availability,
+    menu: Selection,
     on_click: Option<ClickHandler>,
 }
 
@@ -49,12 +51,13 @@ impl Button {
     pub fn new(label: impl Into<SharedString>) -> Self {
         let label = label.into();
         Self {
-            id: ElementId::Name(label.clone()),
+            base: div().id(label.clone()),
             label,
             face: Face::Label,
             kind: ButtonKind::Plain,
             shortcut: None,
             availability: Availability::Available,
+            menu: Selection::Unselected,
             on_click: None,
         }
     }
@@ -101,8 +104,36 @@ impl Button {
     }
 }
 
-fn paint(kind: ButtonKind, tokens: &Tokens) -> Div {
-    let base = div().border_1();
+impl InteractiveElement for Button {
+    fn interactivity(&mut self) -> &mut Interactivity {
+        self.base.interactivity()
+    }
+}
+
+impl Styled for Button {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.base.style()
+    }
+}
+
+/// Selected while its menu is open.
+impl Selectable for Button {
+    fn selected(self, is_open: bool) -> Self {
+        Self {
+            menu: is_open.into(),
+            ..self
+        }
+    }
+
+    fn is_selected(&self) -> bool {
+        self.menu == Selection::Selected
+    }
+}
+
+impl DropdownMenu for Button {}
+
+fn paint(button: Stateful<Div>, kind: ButtonKind, tokens: &Tokens) -> Stateful<Div> {
+    let base = button.border_1();
     match kind {
         ButtonKind::Primary => base
             .bg(tokens.text)
@@ -145,8 +176,7 @@ impl RenderOnce for Button {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = cx.tokens();
         let kind = self.kind;
-        let button = paint(kind, tokens)
-            .id(self.id)
+        let button = paint(self.base, kind, tokens)
             .role(Role::Button)
             .aria_label(self.label.clone())
             .h(CONTROL_HEIGHT)
@@ -155,7 +185,10 @@ impl RenderOnce for Button {
             .items_center()
             .justify_center()
             .gap(px(7.))
-            .rounded(CONTROL_RADIUS);
+            .rounded(CONTROL_RADIUS)
+            .when(self.menu == Selection::Selected, |button| {
+                button.bg(tokens.selected)
+            });
         let button = match self.face {
             Face::Label => button.px(px(10.)).child(self.label),
             Face::LabelWithIcon(icon) => {

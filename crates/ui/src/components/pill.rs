@@ -1,9 +1,13 @@
 use gpui::{
-    App, Hsla, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div,
+    App, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    SharedString, StatefulInteractiveElement, Styled, Window, accesskit::Role, div,
     prelude::FluentBuilder, px,
 };
+use gpui_component::tooltip::Tooltip;
 
+use super::ClickHandler;
 use crate::{
+    focus::FocusRing,
     icon::Icon,
     tokens::{ActiveTokens, Tokens},
 };
@@ -31,12 +35,19 @@ impl Tone {
     }
 }
 
-/// A short fact, such as "Read only". Not clickable.
+/// A short fact, such as "Read only".
 #[derive(IntoElement)]
 pub struct Pill {
     label: SharedString,
     icon: Option<Icon>,
     tone: Tone,
+    action: Option<PillAction>,
+}
+
+struct PillAction {
+    /// Shown on hover, because the label only says how things are now.
+    hint: SharedString,
+    on_click: ClickHandler,
 }
 
 impl Pill {
@@ -45,6 +56,7 @@ impl Pill {
             label: label.into(),
             icon: None,
             tone: Tone::Neutral,
+            action: None,
         }
     }
 
@@ -58,12 +70,29 @@ impl Pill {
     pub fn tone(self, tone: Tone) -> Self {
         Self { tone, ..self }
     }
+
+    /// Lets a click change the fact. The hint says what the click does.
+    pub fn on_click(
+        self,
+        hint: impl Into<SharedString>,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            action: Some(PillAction {
+                hint: hint.into(),
+                on_click: Box::new(handler),
+            }),
+            ..self
+        }
+    }
 }
 
 impl RenderOnce for Pill {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (color, fill) = self.tone.colors(cx.tokens());
+        let tokens = cx.tokens();
+        let (color, fill) = self.tone.colors(tokens);
         div()
+            .id(ElementId::Name(self.label.clone()))
             .h(px(22.))
             .px(px(8.))
             .flex()
@@ -75,6 +104,14 @@ impl RenderOnce for Pill {
             .text_color(color)
             .text_size(px(12.))
             .when_some(self.icon, |pill, icon| pill.child(icon))
-            .child(self.label)
+            .child(self.label.clone())
+            .when_some(self.action, |pill, PillAction { hint, on_click }| {
+                pill.role(Role::Button)
+                    .aria_label(self.label)
+                    .hover(|style| style.opacity(0.8))
+                    .focus_ring(tokens)
+                    .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
+                    .on_click(on_click)
+            })
     }
 }

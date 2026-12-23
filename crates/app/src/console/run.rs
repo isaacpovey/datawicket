@@ -1,0 +1,390 @@
+use std::{
+    num::NonZeroU64,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use datawicket_core::engine::{Engine, EngineError, Limits, RunEvent};
+use datawicket_runtime::ConnectionError;
+use gpui::{
+    AppContext, AsyncWindowContext, Context, ListAlignment, ListState, SharedString, WeakEntity,
+    Window, px,
+};
+use gpui_component::{
+    highlighter::{Diagnostic, DiagnosticSeverity},
+    input::RopeExt,
+};
+use tokio_util::sync::CancellationToken;
+
+use super::{
+    Console, FORMATS, Page, Shown,
+    access::{Access, Run},
+    problem::Problem,
+    question::Question,
+    results::{Ending, Results},
+    runner::{Prepare, Runner, Update},
+    statement::{NoSource, Source, Wanted, find_source, word_at},
+    work::{Start, Work, WorkKind},
+};
+use crate::grid::{Grid, GridSetup};
+
+pub const ROW_LIMIT: NonZeroU64 = NonZeroU64::new(1_000).unwrap();
+/// A thousand rows can still hold a gigabyte.
+const BYTE_LIMIT: NonZeroU64 = NonZeroU64::new(64 * 1024 * 1024).unwrap();
+/// A person can cancel, so this only ends what everybody forgot.
+pub const TIME_LIMIT: Duration = Duration::from_secs(24 * 60 * 60);
+
+const FOR_THE_GRID: Limits = Limits {
+    rows: ROW_LIMIT,
+    bytes: Some(BYTE_LIMIT),
+    time: TIME_LIMIT,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// What is selected, or else the statement under the cursor.
+    Statement,
+    Everything,
+}
+
+/// Everything that was decided when somebody pressed Run.
+struct Plan {
+    engine: Arc<dyn Engine>,
+    wanted: Wanted,
+    access: Access,
+    question: Question,
+    revision: u64,
+    cancel: CancellationToken,
+}
+
+/// Enough about the text that ran to find a position in it.
+struct Ran {
+    start: usize,
+    revision: u64,
+}
+
+enum NotRun {
+    /// Nothing to say about it.
+    Declined,
+    Problem(Problem),
+}
+
+impl From<Problem> for NotRun {
+    fn from(problem: Problem) -> Self {
+        Self::Problem(problem)
+    }
+}
+
+impl From<ConnectionError> for NotRun {
+    fn from(error: ConnectionError) -> Self {
+        match Ending::from(error) {
+            Ending::Failed(error) => Self::Problem(Problem::of_run(&error)),
+            Ending::Cancelled | Ending::Finished(_) => Self::Declined,
+        }
+    }
+}
+
+impl Console {
+    /// Cancels a run that is still going. An export can take minutes, so only Cancel ends one.
+    pub(super) fn run(&mut self, scope: Scope, (window, cx): (&mut Window, &mut Context<Self>)) {
+        if self.work.as_ref().is_some_and(Work::is_export) {
+            return;
+        }
+        let Some(plan) = self.plan(scope, cx) else {
+            return;
+        };
+        self.end_work();
+        let cancel = plan.cancel.clone();
+        let steps = cx.spawn_in(window, async move |console, cx| {
+            let ended = follow(&console, plan, cx).await;
+            // The tab was closed.
+            console
+                .update(cx, |console, cx| console.end_run(ended, cx))
+                .unwrap_or(());
+        });
+        let start = Start {
+            kind: WorkKind::Run,
+            cancel,
+            steps,
+        };
+        self.work = Some(Work::start(start, cx));
+        cx.notify();
+    }
+
+    fn plan(&self, scope: Scope, cx: &Context<Self>) -> Option<Plan> {
+        let access = self.access(cx)?;
+        let connection = self.connection(cx)?;
+        let editor = self.editor.read(cx);
+        let wanted = match (scope, editor.selected_range()) {
+            (Scope::Everything, _) => Wanted::Exactly(0..editor.text().len()),
+            (Scope::Statement, selected) if selected.is_empty() => {
+                Wanted::StatementAt(editor.cursor())
+            }
+            (Scope::Statement, selected) => Wanted::Exactly(selected),
+        };
+        Some(Plan {
+            engine: Arc::clone(&connection.engine),
+            wanted,
+            access,
+            question: Question::about((access, connection.environment)),
+            revision: self.revision,
+            cancel: self.link.as_ref()?.runner.cancellation(),
+        })
+    }
+
+    pub(super) fn cancel(&self, cx: &mut Context<Self>) {
+        if let Some(work) = &self.work {
+            work.cancel();
+            cx.notify();
+        }
+    }
+
+    /// Makes room for other work, and leaves the results it gave on screen.
+    pub(super) fn end_work(&mut self) {
+        self.work = None;
+        self.problem = None;
+        self.exported = None;
+        if let Some(shown) = &mut self.shown
+            && shown.finished.is_none()
+        {
+            shown.finished = Some(Instant::now());
+            shown.results.ending.get_or_insert(Ending::Cancelled);
+        }
+    }
+
+    fn take(&mut self, update: Update, (window, cx): (&mut Window, &mut Context<Self>)) {
+        match update {
+            Update::Event(event) => self.take_event(event, (window, cx)),
+            Update::Failed(error) => self.shown_run().results.ending = Some(error.into()),
+        }
+        cx.notify();
+    }
+
+    fn take_event(&mut self, event: RunEvent, (window, cx): (&mut Window, &mut Context<Self>)) {
+        let layout = self.layout;
+        let shown = self.shown_run();
+        let new = shown.results.take(event);
+        shown.list_new_notices();
+        let Some(new) = new else {
+            return;
+        };
+        shown.grids.resize(shown.results.statements.len(), None);
+        let grid = &mut shown.grids[new.statement];
+        if let Some(columns) = new.columns {
+            let setup = GridSetup {
+                columns,
+                formats: FORMATS,
+                layout,
+            };
+            *grid = Some(cx.new(|cx| Grid::new(setup, window, cx)));
+        }
+        if let Some(grid) = grid {
+            grid.update(cx, |grid, cx| grid.push(new.rows, cx));
+        }
+    }
+
+    /// The results on screen stay there until a new run has something to show.
+    fn shown_run(&mut self) -> &mut Shown {
+        if let Some(Shown {
+            finished: Some(_), ..
+        }) = self.shown
+        {
+            self.shown = None;
+        }
+        self.shown.get_or_insert_with(|| Shown {
+            results: Results::default(),
+            grids: vec![],
+            notices: ListState::new(0, ListAlignment::Top, px(200.)),
+            page: Page::Statement(0),
+            finished: None,
+        })
+    }
+
+    fn end_run(&mut self, ended: Result<Ran, NotRun>, cx: &mut Context<Self>) {
+        self.work = None;
+        match ended {
+            Ok(ran) => self.show_ending(&ran, cx),
+            Err(NotRun::Declined) => {}
+            Err(NotRun::Problem(problem)) => self.problem = Some(problem),
+        }
+        cx.notify();
+    }
+
+    fn show_ending(&mut self, ran: &Ran, cx: &mut Context<Self>) {
+        let shown = self.shown_run();
+        shown.finished = Some(Instant::now());
+        let has_only_notices =
+            shown.grids.iter().all(Option::is_none) && !shown.results.notices.is_empty();
+        if has_only_notices {
+            shown.page = Page::Notices;
+        }
+        match shown.results.ending.clone() {
+            Some(Ending::Finished(_) | Ending::Cancelled) => {}
+            Some(Ending::Failed(error)) => {
+                let problem = Problem::of_run(&error);
+                self.underline((&error, ran, &problem.message), cx);
+                self.problem = Some(problem);
+            }
+            None => self.problem = Some(Problem::no_answer()),
+        }
+        self.redraw_in_a_minute(cx);
+    }
+
+    /// "Ran just now" does not stay true.
+    fn redraw_in_a_minute(&self, cx: &Context<Self>) {
+        cx.spawn(async move |console, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(60))
+                .await;
+            // The tab was closed.
+            console.update(cx, |_, cx| cx.notify()).unwrap_or(());
+        })
+        .detach();
+    }
+
+    fn underline(
+        &self,
+        (error, ran, message): (&ConnectionError, &Ran, &SharedString),
+        cx: &mut Context<Self>,
+    ) {
+        let ConnectionError::Engine(EngineError::Query {
+            position: Some(position),
+            ..
+        }) = error
+        else {
+            return;
+        };
+        // The position only means something in the text that ran.
+        if self.revision != ran.revision {
+            return;
+        }
+        self.editor.update(cx, |editor, cx| {
+            let text = editor.text().clone();
+            let Some(word) = word_at(&text, ran.start + position) else {
+                return;
+            };
+            let range = text.offset_to_position(word.start)..text.offset_to_position(word.end);
+            if let Some(diagnostics) = editor.diagnostics_mut() {
+                diagnostics.reset(&text);
+                diagnostics.push(
+                    Diagnostic::new(range, message.clone())
+                        .with_severity(DiagnosticSeverity::Error),
+                );
+            }
+            cx.notify();
+        });
+    }
+}
+
+async fn follow(
+    console: &WeakEntity<Console>,
+    plan: Plan,
+    cx: &mut AsyncWindowContext,
+) -> Result<Ran, NotRun> {
+    let cancel = plan.cancel.clone();
+    let source = cancel
+        .run_until_cancelled(agree_on_source((console, &plan), cx))
+        .await
+        .ok_or(NotRun::Declined)??;
+    let ran = Ran {
+        start: source.start,
+        revision: plan.revision,
+    };
+    let mut updates = with_runner(console, cx, |console, runner| {
+        let run = Run {
+            tab: console.tab,
+            source: source.text,
+            limits: FOR_THE_GRID,
+            cancel: plan.cancel,
+        };
+        runner.run(plan.access, run)
+    })?;
+    while let Some(update) = updates.recv().await {
+        console
+            .update_in(cx, |console, window, cx| {
+                console.take(update, (window, cx));
+            })
+            .or(Err(NotRun::Declined))?;
+    }
+    Ok(ran)
+}
+
+async fn agree_on_source(
+    (console, plan): (&WeakEntity<Console>, &Plan),
+    cx: &mut AsyncWindowContext,
+) -> Result<Source, NotRun> {
+    let source = find((console, plan), cx).await?;
+    match plan.question {
+        Question::None => {}
+        Question::BeforeHighRisk => {
+            let prepare = Prepare {
+                source: Arc::clone(&source.text),
+                cancel: plan.cancel.clone(),
+            };
+            ask((console, prepare), cx).await?;
+        }
+    }
+    Ok(source)
+}
+
+async fn find(
+    (console, plan): (&WeakEntity<Console>, &Plan),
+    cx: &mut AsyncWindowContext,
+) -> Result<Source, NotRun> {
+    let text = console
+        .read_with(cx, |console, cx| console.text(cx).clone())
+        .or(Err(NotRun::Declined))?;
+    let (engine, wanted) = (Arc::clone(&plan.engine), plan.wanted.clone());
+    let found = cx
+        .background_spawn(async move { find_source(engine.as_ref(), &text, wanted) })
+        .await;
+    let revision = console
+        .read_with(cx, |console, _| console.revision)
+        .or(Err(NotRun::Declined))?;
+    if revision != plan.revision {
+        return Err(Problem::text_changed().into());
+    }
+    found.map_err(|nothing| match nothing {
+        NoSource::Blank => NotRun::Declined,
+        NoSource::TooLong => Problem::too_long().into(),
+    })
+}
+
+fn with_runner<T>(
+    console: &WeakEntity<Console>,
+    cx: &AsyncWindowContext,
+    use_runner: impl FnOnce(&Console, &Runner) -> T,
+) -> Result<T, NotRun> {
+    console
+        .read_with(cx, |console, _| {
+            let link = console.link.as_ref()?;
+            Some(use_runner(console, &link.runner))
+        })
+        .ok()
+        .flatten()
+        .ok_or(NotRun::Declined)
+}
+
+/// A courtesy. The gate decides again when the statement runs.
+async fn ask(
+    (console, prepare): (&WeakEntity<Console>, Prepare),
+    cx: &mut AsyncWindowContext,
+) -> Result<(), NotRun> {
+    let dangers = with_runner(console, cx, |_, runner| runner.dangers(prepare))?
+        .await
+        .or(Err(Problem::no_answer()))??;
+    let Some(dangers) = dangers else {
+        return Ok(());
+    };
+    let mut agreed = console
+        .update_in(cx, |console, window, cx| console.ask(dangers, (window, cx)))
+        .or(Err(NotRun::Declined))?;
+    agreed.recv().await.ok_or(NotRun::Declined)?;
+    console
+        .update(cx, |console, _| {
+            if let Some(work) = &mut console.work {
+                work.go_on();
+            }
+        })
+        .or(Err(NotRun::Declined))
+}

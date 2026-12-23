@@ -45,6 +45,7 @@ Folders are `crates/<name without datawicket->`. The two programs are `crates/ap
 Rules:
 - Only the `datawicket` binary names specific engines, in one registry function.
 - UI code never branches on an engine id. It asks `EngineDescriptor` (language, logo, sign-ins, routes) or the data (`Rows` or `Documents`).
+- `Engine::statements` reads the whole source, so the UI calls it away from its own thread.
 - The engines know nothing about agents. They call `gate.admit`.
 
 ## Core types
@@ -54,7 +55,7 @@ They live in [`crates/core`](../../crates/core) and [`crates/access`](../../crat
 | Type | Purpose |
 |---|---|
 | `Connection` | Target, sign-in, route, TLS, environment, folder |
-| `Engine` | Descriptor, URL parsing, validation, `connect` |
+| `Engine` | Descriptor, URL parsing, validation, where each statement in a source is, `connect` |
 | `Session` | Catalog, describe, browse, completion data, prepare, run, preview, edits |
 | `AgentIdentity` | Who an agent is, as proved by macOS |
 | `Operation` | One thing the database will do, with a `Risk` and facts about it |

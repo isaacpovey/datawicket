@@ -12,7 +12,7 @@
 - Long lists are virtual. Typing while the sidebar has focus filters them.
 - Row states: closed, opening, needs AWS sign-in (click to sign in), failed (reason on hover), changed outside DataWicket (can only be deleted).
 - First run shows one action: add a connection.
-- Panel sizes, window position and open tabs are saved in the store and restored at launch. The shell already sends every change to a `watch` channel.
+- Panel sizes, window position and the tab in front are saved in the store and restored at launch. The shell already sends every change to a `watch` channel, and T16 saves the open tabs from it.
 
 **Form**
 - Pasting a URL fills in the fields and picks the engine. A pasted password goes to its own field and disappears from the URL.

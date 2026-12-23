@@ -8,7 +8,7 @@ use datawicket_access::Effect;
 use datawicket_core::connection::Environment;
 use datawicket_ui::{
     ActiveTokens, Assets, Availability, Button, ConnectionFace, ConnectionLabel, EffectControl,
-    IconName, Logo, PickerChip, SegmentedControl, Tab, Tokens, shortcut_text, window_surface,
+    IconName, Logo, PickerChip, Pill, SegmentedControl, Tab, Tokens, shortcut_text, window_surface,
 };
 use gpui::{
     AppContext, AssetSource, Context, IntoElement, KeyUpEvent, Keystroke, Modifiers, ParentElement,
@@ -25,6 +25,7 @@ enum Use {
     Segment,
     Choice(Effect),
     Chip,
+    Pill,
     Tab,
 }
 
@@ -43,6 +44,7 @@ impl Render for EveryControl {
         let segment = record(Use::Segment);
         let choices = self.uses.clone();
         let chip = record(Use::Chip);
+        let pill = record(Use::Pill);
         let tab = record(Use::Tab);
         window_surface(cx)
             .child(Button::new("Run").on_click(move |_, _, _| button()))
@@ -62,6 +64,9 @@ impl Render for EveryControl {
                 }),
             )
             .child(PickerChip::new("Schema", "public").on_click(move |_, _, _| chip()))
+            .child(
+                Pill::new("Read only").on_click("Allow writes in this tab", move |_, _, _| pill()),
+            )
             .child(Tab::new("tab", "orders", Logo::PostgreSql).on_click(move |_, _, _| tab()))
     }
 }
@@ -75,7 +80,7 @@ fn every_control_works_from_the_keyboard(cx: &mut TestAppContext) {
         Root::new(controls, window, cx)
     });
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
-    for _ in 0..7 {
+    for _ in 0..8 {
         cx.simulate_keystrokes("tab enter");
         cx.simulate_event(KeyUpEvent {
             keystroke: Keystroke::parse("enter").unwrap(),
@@ -90,6 +95,7 @@ fn every_control_works_from_the_keyboard(cx: &mut TestAppContext) {
             Use::Choice(Effect::Ask),
             Use::Choice(Effect::Deny),
             Use::Chip,
+            Use::Pill,
             Use::Tab,
         ]
     );
@@ -161,8 +167,8 @@ fn every_icon_and_logo_is_bundled() {
 
 #[test]
 fn an_engine_names_its_logo() {
-    assert_eq!(Logo::try_from("postgresql"), Ok(Logo::PostgreSql));
-    assert_eq!(Logo::try_from("mongodb"), Ok(Logo::MongoDb));
+    assert_eq!(Logo::try_from("postgres"), Ok(Logo::PostgreSql));
+    assert_eq!(Logo::try_from("mongo"), Ok(Logo::MongoDb));
     assert!(Logo::try_from("oracle").is_err());
 }
 

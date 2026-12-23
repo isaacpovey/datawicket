@@ -1,32 +1,32 @@
 # T16 SQL console and result grid
 
-**Needs:** T08, T14. **Owns:** `crates/app/src/{console,grid}/`. T18 and T20 reuse both.
+**Needs:** T08, T11, T14. **Owns:** `crates/app/src/{console,grid}/`. T18 and T20 reuse both.
 
 **Mock-up:** `01-sql-console.webp`.
 
 ## Build
 
 **Console**
-- gpui-component editor with SQL highlighting. Connection and schema pickers. Read-only pill that is on for production; click to allow writes in this tab only.
+- gpui-component editor with SQL highlighting. Connection picker. The schema picker of the mock-up is not part of this task: it needs the catalog, and a follow-up issue covers it. Read-only pill that is on for production; click to allow writes in this tab only.
 - Run the statement under the cursor, the selection, or everything. The button names the environment on production.
 - With writes on, a High risk statement on production asks once, showing the summary.
 - While running: time so far, rows so far, Cancel.
 - Errors show below the editor and underline the position.
-- Several statements give several result tabs. Notices have their own tab.
-- Text is saved as you type and restored after a restart or crash.
+- Several statements give several result tabs, up to 50. Statements after those still run and their rows are counted, and the console says that only the first results are shown. Notices have their own tab.
+- Text is saved as you type and restored after a restart or crash. A saved tab that cannot be read stays in the data file, and the app says which one it is. Closing a tab deletes its text, so that asks first.
 
 **Grid**, built on `TableDelegate`
 - Rows arrive in batches without moving the scroll position.
 - Column widths come from the first 100 rows and can be dragged. Headers show the type.
-- `null` is dim and italic, so it differs from the text "null". Long values are cut; `Space` opens the full row in the details panel, with JSON formatted.
+- `null` is dim and italic, so it differs from the text "null". Long values are cut; `Space` opens the row in the details panel, with JSON formatted and up to 10,000 characters of each value. Copying a cell gives all of it.
 - Select cells, rows, columns and ranges. Copy as tab-separated, CSV, JSON or SQL `insert`.
-- Export to a file streams from the database again rather than from the grid, so it is not cut by the row limit.
+- Export to a file streams from the database again rather than from the grid, so it is not cut by the row limit. It always runs read only. The file appears once it is complete. Until then its rows are in a file beside it that only its owner can read, which goes away when the export fails or the app quits.
 - Table and JSON views.
 
 ## Done when
 
 - [ ] Matches the mock-up in both themes.
-- [ ] 100,000 rows by 30 columns scrolls with no dropped frames in a release build. Attach the Instruments summary.
-- [ ] Typing in a 5,000-line file drops no frames.
+- [ ] 100,000 rows by 30 columns scrolls with no more late frames than a window where nothing moves, in a release build. Count them in the `hitches-frame-lifetimes` table of an Animation Hitches recording, next to a recording of the still window. Its `hitches` table stays empty for GPUI, even when the app stalls on purpose. Afterwards delete the raw file that `xctrace` leaves in `$TMPDIR`: half a minute took over 20 GB.
+- [ ] Typing in a 5,000-line file adds no late frames, judged in the same way.
 - [ ] Unit tests: statement under the cursor (with strings, comments and `$$`), range copy, SQL `insert` quoting.
 - [ ] Closing a tab during a run cancels the query on the server.
