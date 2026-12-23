@@ -218,6 +218,8 @@ async fn results_stay_within_limits(version: &str) {
 
     let ran = playground.run("db.large.find().toArray()").await;
     assert!(matches!(ran.outcome, Err(EngineError::Query { .. })));
+    // It stops at its own limit, before the script's memory is full
+    assert_eq!(ran.done[&0].returned.count, 68);
 
     let rows = |ran: &Ran| {
         let Value::Array(rows) = ran.value() else {
