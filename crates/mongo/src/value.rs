@@ -29,6 +29,8 @@ pub enum ValueError {
     TooPrecise,
     #[error("the shell has no date this far from 1970")]
     NoShellDate,
+    #[error("mongosh would change the order of the fields")]
+    NoShellOrder,
 }
 
 /// Reads the bytes the server sent. `Bson` has already lost repeated field names, and building

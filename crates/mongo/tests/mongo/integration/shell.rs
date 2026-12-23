@@ -16,6 +16,13 @@ fn tagged(type_name: &str, text: &str) -> Value {
     }
 }
 
+fn numbered(names: &[&str]) -> Value {
+    let fields = names
+        .iter()
+        .map(|name| ((*name).to_owned(), Value::Int32(1)));
+    Value::Document(fields.collect())
+}
+
 /// One of every type that mongosh can write.
 fn values() -> Vec<Value> {
     let date = |text: &str| Value::TimestampTz(parse_date(text));
@@ -42,6 +49,7 @@ fn values() -> Vec<Value> {
         Value::ObjectId([0xAB; 12]),
         Value::Array(vec![Value::Int32(1), Value::Array(vec![])]),
         Value::Document(vec![]),
+        numbered(&["0", "7", "4294967294", "a", "4294967295", "07", "-1"]),
         tagged("binary", "03:AAEC"),
         tagged("binary", "80:AAEC"),
         tagged("regex", "/^a/b\\d$/im"),

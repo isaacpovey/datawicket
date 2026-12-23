@@ -446,6 +446,35 @@ fn shell_text_quotes_field_names_that_need_it() {
 }
 
 #[test]
+fn shell_text_is_refused_when_objects_would_change_the_order() {
+    let numbered = |names: &[&str]| {
+        let fields = names.iter().map(|name| ((*name).to_owned(), Value::Null));
+        Value::Document(fields.collect())
+    };
+    let kept = [
+        &["0", "7", "10", "4294967294", "a"][..],
+        &["a", "07", "-1", "1.5", "4294967295"],
+    ];
+    for names in kept {
+        assert!(to_shell_text(&numbered(names)).is_ok(), "{names:?}");
+    }
+    for names in [&["a", "7"][..], &["10", "9"], &["a", "4294967294"]] {
+        let document = numbered(names);
+        let nested = Value::Array(vec![Value::Document(vec![(
+            "b".to_owned(),
+            document.clone(),
+        )])]);
+        for value in [document, nested] {
+            assert_eq!(
+                to_shell_text(&value),
+                Err(ValueError::NoShellOrder),
+                "{names:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn shell_text_shows_the_scope_of_code() {
     let scope = RawDocumentBuf::try_from(doc! { "a": 1_i64 }).unwrap();
     let mut holder = RawDocumentBuf::new();

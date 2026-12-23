@@ -1,8 +1,4 @@
-use std::{
-    process::Command,
-    sync::atomic::{AtomicBool, Ordering},
-    thread,
-};
+use std::{process::Command, thread};
 
 use datawicket_mongo::{to_bson, to_value};
 use mongodb::bson::{
@@ -42,20 +38,17 @@ fn large_value_under_many_scopes() -> RawDocumentBuf {
 #[ignore = "nested_scopes_do_not_multiply_memory starts it"]
 fn measure() {
     let document = large_value_under_many_scopes();
-    let done = AtomicBool::new(false);
     let peak = thread::scope(|threads| {
-        let watcher = threads.spawn(|| {
-            let mut peak = resident_kilobytes();
-            while !done.load(Ordering::SeqCst) {
-                peak = peak.max(resident_kilobytes());
-            }
-            peak
+        let work = threads.spawn(|| {
+            let value = to_value(RawBsonRef::Document(&document)).unwrap();
+            to_bson(&value).unwrap()
         });
-        let value = to_value(RawBsonRef::Document(&document)).unwrap();
-        let bson = to_bson(&value);
-        done.store(true, Ordering::SeqCst);
-        assert!(bson.is_ok());
-        watcher.join().unwrap()
+        let mut peak = resident_kilobytes();
+        while !work.is_finished() {
+            peak = peak.max(resident_kilobytes());
+        }
+        work.join().unwrap();
+        peak
     });
     assert!(peak < LIMIT_KILOBYTES, "used {peak} kB");
 }

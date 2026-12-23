@@ -25,7 +25,7 @@ Connect to MongoDB, and turn BSON into `Value` and back with nothing lost.
 - `Tagged` values that came from BSON convert back exactly.
 - Read from raw BSON, because `Document` drops repeated field names and follows any depth of nesting. Repeated names are shown but not written back. More than 200 levels is an error.
 - `Decimal128` is text both ways. `int` and `long` stay different.
-- `to_shell_text(&Value)` prints mongosh syntax: `ObjectId("…")`, `ISODate("…")`, `NumberLong("…")`. mongosh has no `undefined` or `DBPointer`, so those come out as the old shell wrote them. A date past JavaScript's range (8.64e15 ms from 1970) is an error.
+- `to_shell_text(&Value)` prints mongosh syntax: `ObjectId("…")`, `ISODate("…")`, `NumberLong("…")`. mongosh has no `undefined` or `DBPointer`, so those come out as the old shell wrote them. A date past JavaScript's range (8.64e15 ms from 1970) is an error. So is a document whose fields a JavaScript object would reorder, because their names are whole numbers.
 
 ## Done when
 

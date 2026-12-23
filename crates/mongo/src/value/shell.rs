@@ -18,23 +18,26 @@ const LAST_SHELL_DATE: u64 = 8_640_000_000_000_000;
 /// `undefined` and `DBPointer`, so those come out as the old `mongo` shell wrote them.
 pub fn to_shell_text(value: &Value) -> Result<String, ValueError> {
     let bson = to_bson(value)?;
-    check_dates(&bson)?;
+    check_can_be_written(&bson)?;
     Ok(Shell(&bson).to_string())
 }
 
-fn check_dates(bson: &Bson) -> Result<(), ValueError> {
+fn check_can_be_written(bson: &Bson) -> Result<(), ValueError> {
     if let Bson::DateTime(date) = bson
         && date.timestamp_millis().unsigned_abs() > LAST_SHELL_DATE
     {
         return Err(ValueError::NoShellDate);
     }
     if let Bson::Array(items) = bson {
-        return items.iter().try_for_each(check_dates);
+        return items.iter().try_for_each(check_can_be_written);
     }
     if let Bson::Document(fields)
     | Bson::JavaScriptCodeWithScope(JavaScriptCodeWithScope { scope: fields, .. }) = bson
     {
-        return fields.values().try_for_each(check_dates);
+        if !object_keeps_order(fields) {
+            return Err(ValueError::NoShellOrder);
+        }
+        return fields.values().try_for_each(check_can_be_written);
     }
     Ok(())
 }
@@ -133,6 +136,20 @@ fn write_document(out: &mut Formatter<'_>, document: &Document) -> fmt::Result {
         write!(out, "{before}{}: {}", FieldName(name), Shell(value))?;
     }
     write!(out, " }}")
+}
+
+/// JavaScript objects list names that are whole numbers first, in number order. A `Map` keeps
+/// any order, but mongosh stores one as an empty document when it is the whole document.
+fn object_keeps_order(document: &Document) -> bool {
+    let whole_number = |name: &String| {
+        name.parse()
+            .ok()
+            .filter(|number: &u32| number.to_string() == *name)
+    };
+    document
+        .keys()
+        .map(|name| whole_number(name).unwrap_or(u32::MAX))
+        .is_sorted()
 }
 
 struct FieldName<'a>(&'a str);
