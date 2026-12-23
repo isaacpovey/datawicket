@@ -126,7 +126,7 @@ Reads also run inside `begin read only`, so a mistake here is caught by the serv
 
 ## Seals
 
-Connections and the rows that grant access carry an HMAC-SHA256 over their own content. The key is random, made on first run, and stored in the Keychain where only our signed app can read it without a prompt.
+Connections and the rows that grant access carry an HMAC-SHA256 over their own content. The key is random, made on first run, and stored in the Keychain where only our signed app can read it without a prompt. It is made only when the Keychain says there is none. Any other failure is an error, because a replaced key would make every sealed row look changed.
 
 - Checked when loaded. A bad seal means the row is ignored and the Agents page says "This access was changed outside DataWicket".
 - Levels with a bad seal fall back to Ask, Ask, Deny.
