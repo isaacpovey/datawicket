@@ -1,13 +1,17 @@
 //! What a real server never answers.
 
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU32, Ordering},
+};
 
 use datawicket_core::{
+    browse::BrowseRequest,
     catalog::{ObjectKind, ObjectRef},
     engine::{Engine, EngineError, Session},
 };
 use datawicket_mongo::MongoEngine;
-use mongodb::bson::{Document, RawDocument, RawDocumentBuf, doc};
+use mongodb::bson::{Bson, Document, RawDocument, RawDocumentBuf, doc};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, Result},
     net::{TcpListener, TcpStream},
@@ -113,6 +117,16 @@ fn view(name: &str) -> ObjectRef {
     }
 }
 
+fn page_of(name: &str) -> BrowseRequest {
+    BrowseRequest {
+        object: view(name),
+        filter: None,
+        sort: None,
+        after: None,
+        limit: 1.try_into().unwrap(),
+    }
+}
+
 #[tokio::test]
 async fn names_that_are_too_long_are_refused() {
     let names = |database: usize, collection: usize| {
@@ -171,4 +185,42 @@ async fn an_answer_that_is_too_large_is_refused() {
     let session = connected(move |_| doc! { "ok": 1, "databases": [], "more": &more }).await;
     let refused = session.catalog().await;
     assert!(matches!(refused, Err(EngineError::Unsupported(_))));
+}
+
+#[tokio::test]
+async fn a_view_that_takes_long_to_check_is_not_read() {
+    let session = connected(|command| match name_of(command) {
+        "listCollections" => {
+            let pipeline = [doc! { "$match": { "a": "x".repeat(2 * MEGABYTE) } }];
+            let options = doc! { "viewOn": "carts", "pipeline": pipeline.to_vec() };
+            documents(vec![
+                doc! { "name": "v", "type": "view", "options": options },
+            ])
+        }
+        name => panic!("sent {name}"),
+    })
+    .await;
+    let refused = session.browse(&page_of("v")).await;
+    assert!(matches!(refused, Err(EngineError::Refused(_))));
+}
+
+/// Every collection that is asked for is a view of one more.
+#[tokio::test]
+async fn views_without_an_end_are_not_read() {
+    let asked = Arc::new(AtomicU32::new(0));
+    let count = Arc::clone(&asked);
+    let session = connected(move |command| match name_of(command) {
+        "listCollections" => {
+            let next = count.fetch_add(1, Ordering::Relaxed);
+            let options = doc! { "viewOn": format!("v{next}"), "pipeline": Bson::Array(vec![]) };
+            documents(vec![
+                doc! { "name": "v", "type": "view", "options": options },
+            ])
+        }
+        name => panic!("sent {name}"),
+    })
+    .await;
+    let refused = session.browse(&page_of("v")).await;
+    assert!(matches!(refused, Err(EngineError::Refused(_))));
+    assert!(asked.load(Ordering::Relaxed) < 30);
 }

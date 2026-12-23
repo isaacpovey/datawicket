@@ -1,15 +1,15 @@
 use std::sync::Arc;
 
 use datawicket_core::{
-    catalog::{ObjectKind, ObjectRef},
     connection::{SignIn, Target},
     engine::{EngineError, Session},
 };
 
 use super::{
-    catalog::{collection, field, object},
+    catalog::{collection, field},
     on_each_version,
     server::{Access, Server, connect, with_password},
+    views::{page_of, view},
 };
 use crate::support::{direct, target};
 
@@ -45,10 +45,6 @@ async fn signed_in(server: &Server, user: &str) -> Arc<dyn Session> {
 async fn listed(session: &dyn Session) -> Vec<String> {
     let catalog = session.catalog().await.unwrap();
     catalog.iter().map(|it| it.object.path.join(".")).collect()
-}
-
-fn view(name: &str) -> ObjectRef {
-    object(ObjectKind::View, ["activity", name])
 }
 
 async fn users_with_few_rights(version: &str) {
@@ -120,4 +116,10 @@ async fn reads_one_collection(finder: &dyn Session) {
         .map(|it| it.fields.len())
         .collect();
     assert_eq!(fields, [0, 2]);
+
+    // Nobody can say what the view does without the right to list collections
+    let names = finder.describe(&view("names")).await.unwrap();
+    assert_eq!((names.fields, names.sampled_documents), (vec![], None));
+    let refused = finder.browse(&page_of(view("names"))).await;
+    assert!(matches!(refused, Err(EngineError::Refused(_))));
 }

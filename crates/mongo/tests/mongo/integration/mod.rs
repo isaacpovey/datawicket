@@ -11,6 +11,7 @@ mod shell;
 mod sign_in;
 mod ssh;
 mod tls;
+mod views;
 
 macro_rules! on_each_version {
     ($($test:ident),+ $(,)?) => {

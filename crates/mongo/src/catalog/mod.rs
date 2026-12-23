@@ -11,6 +11,7 @@ mod namespace;
 mod read;
 mod relations;
 mod sample;
+mod view;
 
 pub(crate) use browse::{Browsing, ReadsOnly};
 pub(crate) use error::CatalogError;

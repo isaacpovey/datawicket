@@ -21,6 +21,7 @@ use super::{
     namespace::Namespace,
     read::{Command, Reader},
     relations::guesses,
+    view::{JavaScript, javascript},
 };
 use tally::Tally;
 
@@ -47,6 +48,10 @@ impl Catalog {
                 Some(kind) => kind,
                 None => namespace.kind(reader).await?,
             };
+            match javascript(reader, namespace, kind).await? {
+                JavaScript::Possible => return Ok(Sample::withheld()),
+                JavaScript::Absent => {}
+            }
             let tally = tally(reader, namespace).await?;
             let (documents, bytes) = (tally.count(), tally.bytes());
             let sampled = tally.into_fields();

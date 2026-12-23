@@ -117,6 +117,17 @@ impl Samples {
 }
 
 impl Sample {
+    /// Of something that may not be sampled.
+    pub(super) fn withheld() -> Self {
+        Self {
+            documents: None,
+            fields: vec![],
+            relations: vec![],
+            bytes: 0,
+            taken_at: Instant::now(),
+        }
+    }
+
     fn is_recent(&self) -> bool {
         self.taken_at.elapsed() < KEPT_FOR
     }

@@ -31,7 +31,7 @@ pub(super) fn risk(filter: &Document) -> (Risk, BTreeSet<Trait>) {
     }
 }
 
-fn runs_javascript(document: &Document) -> bool {
+pub(in crate::catalog) fn runs_javascript(document: &Document) -> bool {
     document.iter().any(|(name, value)| {
         RUNS_JAVASCRIPT.contains(&name.as_str())
             || name.starts_with(INTERNAL)

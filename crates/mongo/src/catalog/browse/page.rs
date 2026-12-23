@@ -4,7 +4,7 @@ use datawicket_core::{
     browse::{BrowseRequest, Page, PageContent},
     catalog::ObjectKind,
     engine::Gate,
-    operation::Operation,
+    operation::{Operation, Risk, Trait},
     value::Value,
 };
 use mongodb::bson::{Document, RawDocument, RawDocumentBuf, doc};
@@ -20,6 +20,7 @@ use crate::{
         error::CatalogError,
         namespace::{CollectionKind, Namespace},
         read::{Command, Reader},
+        view::{JavaScript, javascript},
     },
     value::{to_shell_text, to_value},
 };
@@ -66,7 +67,7 @@ impl Catalog {
         let kind = namespace.kind(reader).await?;
         let reading = Reading::of(request, kind)?;
         let start = reading.order.start(request.after.as_ref())?;
-        let operation = self.operation(&reading)?;
+        let operation = self.operation(&reading, javascript(reader, &namespace, kind).await?)?;
         gate.admit(&operation).await?;
 
         let Reading { filter, order, .. } = reading;
@@ -91,9 +92,20 @@ impl Catalog {
         answers.page(&order)
     }
 
-    fn operation(&self, reading: &Reading<'_>) -> Result<Operation, CatalogError> {
+    fn operation(
+        &self,
+        reading: &Reading<'_>,
+        in_view: JavaScript,
+    ) -> Result<Operation, CatalogError> {
         let object = &reading.request.object;
-        let (risk, traits) = risk(&reading.filter);
+        let (mut risk, mut traits) = risk(&reading.filter);
+        match in_view {
+            JavaScript::Possible => {
+                risk = risk.max(Risk::Change);
+                traits.insert(Trait::HiddenEffects);
+            }
+            JavaScript::Absent => {}
+        }
         Ok(Operation {
             summary: format!("find {}", Namespace::of(object)?.collection),
             source: self.source(reading)?,
