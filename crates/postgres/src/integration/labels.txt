@@ -1,4 +1,5 @@
-# Risk and traits | objects, without the database | statement
+# Risk and traits | objects | statement
+# An object is a table in the database `shop` unless it says otherwise.
 
 # Reads
 read | | select 1
@@ -24,11 +25,11 @@ read | public.orders | select case status when 'paid' then 1 else 2 end from ord
 read | public.orders | select * from orders where total between 1 and 2 and status in ('paid')
 read | | select * from generate_series(1, 3) as n
 read | public.orders | select * from orders tablesample system (10)
-read | public.open_orders | select * from open_orders
-read | public.order_totals | select * from order_totals
-read | pg_catalog.pg_stat_activity | select * from pg_stat_activity
-read | pg_catalog.pg_locks | select * from pg_catalog.pg_locks
-read | information_schema.tables | select table_name from information_schema.tables
+read | view:public.open_orders | select * from open_orders
+read | materialized_view:public.order_totals | select * from order_totals
+read | view:pg_catalog.pg_stat_activity | select * from pg_stat_activity
+read | view:pg_catalog.pg_locks | select * from pg_catalog.pg_locks
+read | view:information_schema.tables | select table_name from information_schema.tables
 read | public.orders_id_seq | select last_value from orders_id_seq
 read | public.orders | with paid as (select * from orders) select * from paid
 read | | with recursive n as (select 1 as i union all select i + 1 from n where i < 3) select * from n
@@ -59,7 +60,7 @@ read | | explain select evil()
 
 # What its author says cannot be checked.
 read hidden_effects | | select claims_to_read(1)
-read hidden_effects | public.claimed | select * from claimed
+read hidden_effects | view:public.claimed | select * from claimed
 read hidden_effects | | explain select claims_to_read(1)
 
 # Changes
@@ -204,19 +205,19 @@ change hidden_effects | | select json_value(1, 'x')
 change hidden_effects | | select merge_action()
 
 # Behind something else.
-change hidden_effects | public.evil_view | select * from evil_view
-change hidden_effects | public.view_of_evil_view | select * from view_of_evil_view
-change hidden_effects | public.evil_view | table evil_view
+change hidden_effects | view:public.evil_view | select * from evil_view
+change hidden_effects | view:public.view_of_evil_view | select * from view_of_evil_view
+change hidden_effects | view:public.evil_view | table evil_view
 change hidden_effects | public.guarded | select * from guarded
-change hidden_effects | public.locking | select * from locking
-change hidden_effects | public.locking_within | select * from locking_within
-read | public.locking | explain select * from locking
+change hidden_effects | view:public.locking | select * from locking
+change hidden_effects | view:public.locking_within | select * from locking_within
+read | view:public.locking | explain select * from locking
 change hidden_effects | public.parent_of_guarded | select * from parent_of_guarded
 
 # A `with` query only hides a name inside its own statement.
-change hidden_effects | public.evil_view | select (with evil_view as (select 1) select 1), (select count(*) from evil_view)
-change hidden_effects | public.evil_view | with evil_view as (select * from evil_view) select * from evil_view
-change hidden_effects | public.evil_view | with x as (select 1) select * from public.evil_view
+change hidden_effects | view:public.evil_view | select (with evil_view as (select 1) select 1), (select count(*) from evil_view)
+change hidden_effects | view:public.evil_view | with evil_view as (select * from evil_view) select * from evil_view
+change hidden_effects | view:public.evil_view | with x as (select 1) select * from public.evil_view
 
 # High
 high no_filter | public.orders | update orders set total = 0
@@ -241,7 +242,7 @@ high changes_schema | public.orders | alter table orders add note text
 high changes_schema | public.orders | alter table orders rename to gone
 high changes_schema | public.customers public.orders | drop table orders, customers
 high changes_schema | public.orders | drop index orders_status_idx
-high changes_schema | public | drop schema public cascade
+high changes_schema | schema:public | drop schema public cascade
 high changes_schema | | drop function evil
 high changes_schema | public.customers public.orders | truncate orders, customers
 high changes_schema | public.orders | create index on orders (status)
@@ -254,8 +255,8 @@ high changes_schema | public.orders | revoke all on orders from public
 high changes_schema | | comment on table orders is 'x'
 high changes_schema | | create role reader
 high changes_schema | | create database other
-high changes_schema drops_database | activity | drop database activity
-high changes_schema drops_database | activity | DROP DATABASE IF EXISTS activity WITH (FORCE)
+high changes_schema drops_database | database:activity | drop database activity
+high changes_schema drops_database | database:activity | DROP DATABASE IF EXISTS activity WITH (FORCE)
 
 # The session
 high | | begin
@@ -275,7 +276,7 @@ high | public.orders | lock table orders
 high | public.orders | vacuum orders
 high | public.orders | analyze orders
 high | public.orders | reindex table orders
-high | public.order_totals | refresh materialized view order_totals
+high | materialized_view:public.order_totals | refresh materialized view order_totals
 high | | alter system set work_mem = '1GB'
 high | public.orders | declare c cursor for select * from orders
 high | public.orders | prepare p as delete from orders where id = 1
@@ -312,7 +313,7 @@ high hidden_effects | | select table_to_xml('evil_view', true, true, '')
 high hidden_effects | | select database_to_xml(true, true, '')
 high hidden_effects | | select dblink_exec('dbname=shop', 'drop table orders')
 high hidden_effects | | select * from dblink('dbname=shop', 'select 1') as t (id int)
-high hidden_effects | public.killer | select * from killer
+high hidden_effects | view:public.killer | select * from killer
 high hidden_effects | public.orders | insert into orders (id) values (nextval('orders_id_seq'))
 
 # What cannot be read

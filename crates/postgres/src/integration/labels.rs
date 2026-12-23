@@ -1,7 +1,14 @@
-use datawicket_core::operation::{Operation, Risk};
+use datawicket_core::{
+    catalog::{ObjectKind, ObjectRef},
+    operation::{Operation, Risk},
+};
 use serde_json::json;
 
-use super::{console::Console, on_each_version, server::Server};
+use super::{
+    console::Console,
+    on_each_version,
+    server::{Server, USER},
+};
 
 on_each_version!(
     labels,
@@ -101,16 +108,21 @@ fn as_row(operation: &Operation) -> String {
     let label = [json!(operation.risk)]
         .into_iter()
         .chain(operation.traits.iter().map(|reason| json!(reason)));
-    let objects = operation.objects.iter().map(|object| {
-        let path = object.path.as_slice();
-        path.get(1..)
-            .filter(|path| !path.is_empty())
-            .unwrap_or(path)
-            .join(".")
-    });
     let label: Vec<_> = label
         .filter_map(|word| word.as_str().map(str::to_owned))
         .collect();
-    let objects: Vec<_> = objects.collect();
+    let objects: Vec<_> = operation.objects.iter().map(object).collect();
     format!("{} | {} | ", label.join(" "), objects.join(" ")).replace("|  |", "| |")
+}
+
+/// `view:public.open_orders`. Tables have no prefix, and only another database is named.
+fn object(object: &ObjectRef) -> String {
+    let path = match object.path.as_slice() {
+        [database, path @ ..] if database == USER && !path.is_empty() => path.join("."),
+        path => path.join("/"),
+    };
+    match object.kind {
+        ObjectKind::Table => path,
+        kind => format!("{}:{path}", json!(kind).as_str().unwrap()),
+    }
 }
