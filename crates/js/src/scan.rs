@@ -1,8 +1,10 @@
 // Adapted from dbflux crates/dbflux_js/src/scan.rs at 9494af22a552e5fe50c557373bb8c3f9d223b652.
 
+use crate::lexing::{is_line_end, is_space};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScanOutcome {
-    /// The script cannot call any of the methods.
+    /// Nothing was found that calls one of the methods.
     ProvenSafe,
     /// It names one of them, or does something that could reach one without naming it.
     MayExceed,
@@ -21,16 +23,20 @@ const INDIRECT_WORDS: &[&str] = &[
     "getOwnPropertyDescriptors",
     "getPrototypeOf",
     "import",
+    "parse",
     "prototype",
+    "setPrototypeOf",
     "with",
 ];
 
-/// Says whether a script could call any of `method_names`, without running it.
+/// Guesses whether a script could call any of `method_names`, without running it.
 ///
-/// Works on the text alone, so names in comments and strings count too: it may flag a harmless
-/// script, but must never pass one that calls a listed method. It says nothing about what is
-/// inside an argument, which a script can build from pieces. To catch those, list the method
-/// that takes the argument.
+/// A hint to show before a run, never a reason to skip a check. It looks for words in the text,
+/// so it flags harmless scripts too, and it cannot rule out that a script finds a way to
+/// reach a method without any of the words. The host has to check every call it gets.
+///
+/// It says nothing about what is inside an argument, which a script can build from pieces.
+/// To catch those, list the method that takes the argument.
 pub fn static_scan(source: &str, method_names: &[&str]) -> ScanOutcome {
     // An escape in a string can split a name: 'd\elete' is 'delete'
     let unescaped = source.replace('\\', "");
@@ -69,7 +75,8 @@ fn has_computed_name(source: &str) -> bool {
         .any(|(index, _)| !starts_array(&source[..index]) && !is_written_out(&source[index + 1..]));
     let has_computed_key = source.match_indices(']').any(|(index, _)| {
         let after = source[index + 1..].trim_start_matches(is_space);
-        after.starts_with([':', '/'])
+        // The last three can start a comment that comes before the colon
+        after.starts_with([':', '/', '<', '-'])
     });
     has_computed_member || has_computed_key
 }
@@ -85,7 +92,7 @@ fn starts_array(before: &str) -> bool {
             .iter()
             .any(|comment| last_line.contains(comment))
     };
-    if gap.contains(['\n', '\r', '\u{2028}', '\u{2029}']) && may_end_in_comment() {
+    if gap.contains(is_line_end) && may_end_in_comment() {
         return false;
     }
     code.is_empty() || code.ends_with(|c| BEFORE_AN_ARRAY.contains(c))
@@ -104,8 +111,4 @@ fn is_written_out(index: &str) -> bool {
             .is_some_and(|text| !text.contains([quote, '\\']))
     };
     is_number || is_text('"') || is_text('\'')
-}
-
-fn is_space(c: char) -> bool {
-    c.is_whitespace() || c == '\u{feff}'
 }
