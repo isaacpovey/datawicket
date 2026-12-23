@@ -1,6 +1,6 @@
 # What to take from dbflux
 
-Source: `https://github.com/0xErwin1/dbflux`, commit `9494af22a552e5fe50c557373bb8c3f9d223b652`. MIT OR Apache-2.0, copyright 2025 Ignacio Perez. Paths below are under `crates/`.
+Source: `https://github.com/0xErwin1/dbflux`, commit `9494af22a552e5fe50c557373bb8c3f9d223b652`. MIT OR Apache-2.0, copyright 2025 Ignacio Perez. We use it under MIT, which GPL v3 allows. Paths below are under `crates/`.
 
 "Port" means take the logic and its tests, then rewrite to our types and to async. dbflux uses blocking drivers; we do not.
 
