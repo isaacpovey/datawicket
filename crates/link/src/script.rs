@@ -1,7 +1,7 @@
 use std::{
     ffi::{OsStr, OsString},
     fs::File,
-    io::Read,
+    io::{BufRead, BufReader, Read},
     os::unix::{
         ffi::OsStrExt,
         fs::{MetadataExt, OpenOptionsExt},
@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use aws_lc_rs::digest::{SHA256, digest};
+use aws_lc_rs::digest::{Context, SHA256, SHA256_OUTPUT_LEN};
 use datawicket_core::agent::ScriptIdentity;
 use libc::pid_t;
 
@@ -177,24 +177,37 @@ fn open_script(path: &Path) -> Result<File, IdentityError> {
     }
 }
 
-fn hash(script: &File) -> Result<[u8; 32], IdentityError> {
-    let mut content = Vec::new();
-    let mut limited = script.take(LARGEST_SCRIPT);
-    limited
-        .read_to_end(&mut content)
-        .map_err(IdentityError::ScriptUnreadable)?;
-    if limited.limit() == 0 {
+/// A piece at a time, because many agents can connect at once.
+fn hash(script: impl Read) -> Result<[u8; 32], IdentityError> {
+    let mut limited = BufReader::new(script.take(LARGEST_SCRIPT));
+    let mut hash = Context::new(&SHA256);
+    loop {
+        let read = limited
+            .fill_buf()
+            .map_err(IdentityError::ScriptUnreadable)?;
+        if read.is_empty() {
+            break;
+        }
+        hash.update(read);
+        let length = read.len();
+        limited.consume(length);
+    }
+    if limited.get_ref().limit() == 0 {
         return Err(IdentityError::ScriptTooLarge);
     }
-    digest(&SHA256, &content)
-        .as_ref()
-        .try_into()
-        .or(Err(IdentityError::NoScript))
+    let mut sha256 = [0; SHA256_OUTPUT_LEN];
+    sha256.copy_from_slice(hash.finish().as_ref());
+    Ok(sha256)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, iter, os::unix::fs::symlink};
+    use std::{
+        fs,
+        io::{self, Repeat, Take},
+        iter,
+        os::unix::fs::symlink,
+    };
 
     use super::*;
 
@@ -359,6 +372,28 @@ mod tests {
             running.identify(),
             Err(IdentityError::ScriptChanged)
         ));
+    }
+
+    /// Fails when it is asked for a lot at once.
+    struct SmallReads(Take<Repeat>);
+
+    impl Read for SmallReads {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            assert!(buffer.len() <= 64 * 1024, "{}", buffer.len());
+            self.0.read(buffer)
+        }
+    }
+
+    #[test]
+    fn a_large_script_is_not_held_in_memory() {
+        let script = SmallReads(io::repeat(b'a').take(1_000_000));
+        let expected = "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0";
+        let found: String = hash(script)
+            .unwrap()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(found, expected);
     }
 
     #[test]
