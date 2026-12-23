@@ -38,7 +38,7 @@ Rules for the agent:
 
 ## Tasks
 
-Issue numbers match task numbers: T05 is #5. Everything in a wave can run at the same time once its dependencies are merged.
+Issue numbers match task numbers: T05 is #5. T29 was added later and is #41. Everything in a wave can run at the same time once its dependencies are merged.
 
 | Issue | Task | Needs | Size |
 |---|---|---|---|

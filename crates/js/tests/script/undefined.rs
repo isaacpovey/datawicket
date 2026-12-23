@@ -206,7 +206,7 @@ async fn an_array_that_shrinks_while_it_is_read_has_holes() {
 }
 
 #[tokio::test]
-async fn a_getter_cannot_swap_in_an_inherited_value() {
+async fn a_getter_cannot_hide_a_missing_value() {
     let cases = [
         (
             "Array.prototype[1] = 'inherited';
@@ -219,6 +219,11 @@ async fn a_getter_cannot_swap_in_an_inherited_value() {
             "Object.prototype.b = 'inherited';
             const sent = { get a() { delete sent.b; return 0 }, b: 1 }",
             "filter.b",
+        ),
+        (
+            "const sent = [0, , 2]; sent._id = undefined;
+            Object.defineProperty(sent, 0, { get() { sent[1] = 1; return 0 } })",
+            "filter[1]",
         ),
     ];
     for (setup, path) in cases {

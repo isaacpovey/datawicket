@@ -116,6 +116,32 @@ async fn a_script_cannot_pass_off_a_value_as_its_last_one() {
 }
 
 #[tokio::test]
+async fn reading_the_last_value_runs_none_of_the_scripts_code() {
+    let replacements = [
+        "new Proxy({}, { getOwnPropertyDescriptor() { shop.echo(1) } })",
+        "{ get value() { return shop.echo(1) } }",
+        "undefined",
+        "1",
+    ];
+    for replacement in replacements {
+        let source = format!(
+            "Object.prototype.then = function (resolve) {{
+                delete Object.prototype.then;
+                Object.defineProperty(Object.prototype, 'value', {{ get: () => shop.echo(1) }});
+                resolve({replacement});
+            }};
+            1 + 1"
+        );
+        let shop = Default::default();
+        let ended = run_with(&source, &shop).await;
+
+        assert_eq!(ended.outcome, Ok(()), "{replacement}");
+        assert_eq!(ended.results, [], "{replacement}");
+        assert_eq!(shop.methods(), [""; 0], "{replacement}");
+    }
+}
+
+#[tokio::test]
 async fn none_of_the_scripts_code_runs_after_an_error() {
     let source = "Error.prepareStackTrace = () => { shop.echo(1); return '' };
         const a = Object.create(Date.prototype);

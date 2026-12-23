@@ -114,14 +114,24 @@ fn finish<'js>(
     if let Some(reason) = intrinsics.rejections.first() {
         return Err(thrown_error(ctx, &reason, source));
     }
-    // QuickJS wraps the value, so that a promise at the end of a script is not waited for. A
-    // script that changes `Object.prototype` can get in between, and then has no last value
-    let wrapped: Option<Object> = intrinsics
-        .own_property
-        .call((ended, "value"))
-        .map_err(|error| engine_error(ctx, &error))?;
-    wrapped
-        .map(|property| property.get("value"))
-        .transpose()
-        .map_err(|error| engine_error(ctx, &error))
+    completion_value(ctx, &ended).map_err(|error| engine_error(ctx, &error))
+}
+
+/// QuickJS wraps the value of the last statement, so that a promise there is not waited for.
+/// A script that changes `Object.prototype` can replace the wrapper, so it is not trusted.
+fn completion_value<'js>(
+    ctx: &Ctx<'js>,
+    wrapper: &JsValue<'js>,
+) -> rquickjs::Result<Option<JsValue<'js>>> {
+    let Some(wrapper) = wrapper.as_object().filter(|object| !object.is_proxy()) else {
+        return Ok(None);
+    };
+    let own_property = &Intrinsics::of(ctx)?.own_property;
+    let property: Option<Object> = own_property.call((wrapper.clone(), "value"))?;
+    let Some(property) = property else {
+        return Ok(None);
+    };
+    // The property of a getter has no `value`, and must not inherit one
+    property.set_prototype(None)?;
+    property.get("value").map(Some)
 }

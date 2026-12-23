@@ -14,7 +14,7 @@ Run a script in QuickJS, safely, where the host supplies the objects. This crate
 - Value bridge between JS and core `Value`:
   - Never use `JSON.stringify` or `JSON.parse`.
   - **`undefined` anywhere inside an argument throws**, naming the path: `filter._id is undefined`. This stops `{ _id: undefined }` from matching everything.
-  - Objects that would lose something on the way also throw: class instances, `Proxy`, `Map`, hidden and symbol fields, extra fields on an array or a `Date`.
+  - Objects that would lose something on the way also throw: class instances, `Proxy`, `Map`, hidden and symbol fields, extra fields on an array or a `Date`. A `RegExp` is sent as its pattern and flags; `lastIndex` is left out, because no database has a place for it.
   - `Date` ⇄ `TimestampTz`. `ObjectId`, `NumberLong`, `NumberDecimal`, `UUID`, `BinData` are real classes with `toString`, `equals` and tidy printing.
   - A `Value::Int64` too large for a JS number becomes a `NumberLong` object, not a rounded number.
   - Circular objects throw. Depth limit 100.
@@ -38,7 +38,7 @@ Left as they are, because they are rare or only change what is shown:
 - The value of an expression in the middle of a script is not shown. `print` shows it, and the Operations panel shows what each database call returned.
 - A variable shows what it holds at the end of the script. `undefined` is left out, and so is anything taken apart with `const { a } = …`.
 - Showing `var x = 1` reads `x` once more, which runs a getter if the script defined one on `globalThis`.
-- A script that defines a setter for `value` on `Object.prototype` gets no result for its last expression.
+- A script that puts `then` or `value` on `Object.prototype` decides what is shown for its last expression, if anything. It cannot run code by doing so.
 - A label joins its lines and collapses spaces, also inside strings.
 - A generator, a built-in iterator or a call site from a stack is sent as `{}` if the script replaced its prototype with a plain one. A script can send `{}` anyway.
 - Until T29 runs scripts in their own process, about 50,000 chained iterator helpers (`it = it.map(…)`) overflow the stack and end the app, and a built-in that never returns keeps one thread busy until the app restarts.

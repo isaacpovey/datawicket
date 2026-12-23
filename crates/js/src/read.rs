@@ -272,8 +272,7 @@ impl<'a, 'js> Reader<'a, 'js> {
         let count = object
             .own_keys::<Atom>(Filter::new().string().symbol().private())
             .try_fold(0, |count, key| key.map(|_key| count + 1))?;
-        // A hole in an array makes it fewer, and is refused when it is read
-        match count <= expected {
+        match count == expected {
             true => Ok(()),
             false => Err(Unfit::LostField.into()),
         }
@@ -299,6 +298,7 @@ impl<'a, 'js> Reader<'a, 'js> {
     /// Sends the array as it is now, whatever its getters change while it is read.
     fn array(&mut self, array: &Array<'js>) -> Result<Value, ReadError> {
         let length = array.len();
+        self.refuse_holes(array, length)?;
         // The one other field is `length`
         self.refuse_fields_past(array, length + 1)?;
         (0..length)
@@ -308,6 +308,21 @@ impl<'a, 'js> Reader<'a, 'js> {
             })
             .collect::<Result<_, _>>()
             .map(Value::Array)
+    }
+
+    /// A hole would leave room for a field nobody counted.
+    fn refuse_holes(&self, array: &Array<'js>, length: usize) -> Result<(), ReadError> {
+        if self.purpose == Purpose::Display {
+            return Ok(());
+        }
+        // Indexes come first and in order
+        let mut keys = array.own_keys::<Atom>(Filter::new().string());
+        for index in 0..length {
+            if keys.next().transpose()? != Some(self.index(index)?) {
+                return Err(ReadError::from(Unfit::Undefined).inside(|| Step::Index(index)));
+            }
+        }
+        Ok(())
     }
 
     fn index(&self, index: usize) -> Result<Atom<'js>, ReadError> {
