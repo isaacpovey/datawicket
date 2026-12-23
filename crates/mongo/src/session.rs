@@ -117,6 +117,14 @@ impl MongoSession {
         self.client().map(Call::on)
     }
 
+    fn connected(&self) -> Result<Connected, EngineError> {
+        Ok(Connected {
+            client: self.client()?,
+            failures: Arc::clone(&self.failures),
+            closed: self.closed.clone(),
+        })
+    }
+
     fn client(&self) -> Result<Client, EngineError> {
         self.slot().clone().ok_or(EngineError::Lost)
     }
@@ -282,16 +290,11 @@ impl Session for MongoSession {
     }
 
     async fn run(&self, request: RunRequest) -> Result<RunHandle, EngineError> {
-        let connected = Connected {
-            client: self.client()?,
-            failures: Arc::clone(&self.failures),
-            closed: self.closed.clone(),
-        };
-        Ok(self.scripts.run(connected, request))
+        Ok(self.scripts.run(self.connected()?, request))
     }
 
-    async fn preview(&self, _request: PreviewRequest) -> Result<Preview, EngineError> {
-        unsupported("previews")
+    async fn preview(&self, request: PreviewRequest) -> Result<Preview, EngineError> {
+        self.scripts.preview(self.connected()?, request).await
     }
 
     fn plan_edits(&self, _edits: &[RowEdit]) -> Result<Vec<PlannedEdit>, EngineError> {

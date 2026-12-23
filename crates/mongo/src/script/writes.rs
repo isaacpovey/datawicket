@@ -3,7 +3,7 @@
 
 use datawicket_core::value::Value;
 use datawicket_js::{HostError, Reply};
-use mongodb::bson::{Bson, Document, RawBson, RawDocument, doc, oid::ObjectId};
+use mongodb::bson::{Bson, Document, RawDocument, doc, oid::ObjectId};
 
 use super::{
     arguments::{Arguments, Options},
@@ -11,7 +11,7 @@ use super::{
     run::stop,
     target::{Call, Target, document},
 };
-use crate::error::malformed_answer;
+use crate::{error::malformed_answer, value::sent_value};
 
 pub(super) const ID: &str = "_id";
 /// Options that belong to one statement of an `update` or `delete` command.
@@ -21,7 +21,7 @@ pub(super) const OF_DELETE: [&str; 2] = ["collation", "hint"];
 
 /// How many documents a statement may change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Reach {
+pub(crate) enum Reach {
     One,
     Many,
 }
@@ -83,7 +83,7 @@ impl Written {
 impl Target {
     pub(super) async fn insert_one(&self, mut call: Call) -> Result<Reply, HostError> {
         let new = with_id(call.arguments.document("a document")?);
-        let id = new.get(ID).map(sent_value).transpose()?;
+        let id = new.get(ID).map(returned).transpose()?;
         let mut options = call.arguments.options()?;
         let mut command = self.write("insert", &mut options)?;
         options.end()?;
@@ -298,9 +298,8 @@ pub(super) fn with_id(document: Document) -> Document {
 }
 
 /// A value on its way to the server, as the script gets it back.
-pub(super) fn sent_value(sent: &Bson) -> Result<Value, HostError> {
-    let sent = RawBson::try_from(sent.clone()).or(Err(stop(malformed_answer())))?;
-    script_value(sent.as_raw_bson_ref())
+pub(super) fn returned(sent: &Bson) -> Result<Value, HostError> {
+    sent_value(sent).map_err(|error| HostError::Throw(error.to_string()))
 }
 
 pub(super) fn number(number: u64) -> Value {

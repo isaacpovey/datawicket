@@ -11,7 +11,7 @@ use super::{
     target::{Call, Target, document},
     writes::{
         ID, OF_DELETE, OF_REPLACEMENT, OF_UPDATE, Reach, Written, is_replacement, length, number,
-        operators, sent_value, with_id,
+        operators, returned, with_id,
     },
 };
 
@@ -254,7 +254,7 @@ fn inserted_ids(statements: &[Statement]) -> Result<Value, HostError> {
     inserts
         .filter(|(_, statement)| statement.kind == Kind::Insert)
         .filter_map(|(index, statement)| Some((index, statement.document.get(ID)?)))
-        .map(|(index, id)| Ok((index.to_string(), sent_value(id)?)))
+        .map(|(index, id)| Ok((index.to_string(), returned(id)?)))
         .collect::<Result<_, _>>()
         .map(Value::Document)
 }

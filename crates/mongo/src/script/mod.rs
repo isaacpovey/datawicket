@@ -38,6 +38,7 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 pub(crate) use label::{Label, filter_label, only_reads};
 pub(crate) use prepare::prepare;
+pub(crate) use writes::Reach;
 
 use crate::error::Failures;
 use database::Database;
@@ -66,6 +67,10 @@ pub(crate) struct Connected {
 }
 
 impl Scripts {
+    pub(crate) fn default_database(&self) -> &str {
+        &self.default_database
+    }
+
     pub(crate) fn on(default_database: &str) -> Self {
         Self {
             default_database: default_database.into(),

@@ -6,7 +6,7 @@ use mongodb::bson::{Bson, DateTime, JavaScriptCodeWithScope, doc};
 use super::{
     arguments::{Arguments, wrong},
     methods::method,
-    writes::sent_value,
+    writes::returned,
 };
 use crate::{
     catalog::{Literal, literal},
@@ -54,7 +54,7 @@ impl HostObject for Types {
         let value = made(method, &arguments)
             .ok_or_else(|| wrong(method, "does not take these arguments"))?;
         let Bson::Double(number) = value else {
-            return sent_value(&value).map(Reply::Value);
+            return returned(&value).map(Reply::Value);
         };
         // As a plain number, a whole one would reach the server as an integer
         Ok(Reply::Value(Value::Tagged {

@@ -69,7 +69,7 @@ impl Namespace {
         })
     }
 
-    pub(super) fn object(&self, kind: ObjectKind) -> ObjectRef {
+    pub(crate) fn object(&self, kind: ObjectKind) -> ObjectRef {
         ObjectRef {
             kind,
             path: vec![self.database.clone(), self.collection.clone()],

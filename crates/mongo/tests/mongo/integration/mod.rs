@@ -4,6 +4,7 @@ mod bastion;
 mod browse;
 mod catalog;
 mod limits;
+mod preview;
 mod rights;
 mod script;
 mod server;
