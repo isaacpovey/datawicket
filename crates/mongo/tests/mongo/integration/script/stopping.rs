@@ -108,11 +108,12 @@ async fn every_way_to_stop(version: &str) {
     let work = playground.work().await;
     let limit = work[0].get_document("command").unwrap().get("maxTimeMS");
     let limit = limit.and_then(|limit| limit.as_i64().or(limit.as_i32().map(i64::from)));
-    assert!((50_000..=61_000).contains(&limit.unwrap()));
 
     playground.session.close().await;
     assert_eq!(running.await.unwrap().outcome, Err(EngineError::Lost));
     playground.until_idle().await;
+    // A failure while the script still runs would hang, as the container cannot be removed then
+    assert!((50_000..=61_000).contains(&limit.unwrap()));
 }
 
 async fn when_time_is_up(playground: &Playground) {
