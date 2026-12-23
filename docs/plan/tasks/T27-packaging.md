@@ -11,7 +11,7 @@
 - Sign the bridge and the app with the same team. Release builds check the bridge by signature and leave out the debug path check. Leave out `DATAWICKET_DEV_SECRETS` too.
 - Notarize, staple, DMG, Homebrew cask with `datawicket-mcp` linked into `bin`.
 - Updates: check GitHub releases once a day, show a quiet line in the sidebar, open the download page. No self-update in v1.
-- Third-party licences in the About window, made by `cargo about`.
+- Third-party licences in the About window, made by `cargo about`, with our own licence and a link to the source for that version, as the GPL requires.
 - Release notes from PR titles.
 
 ## Done when

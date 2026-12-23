@@ -1,6 +1,6 @@
 # DataWicket v1 plan
 
-A macOS database client for Postgres and MongoDB, written in Rust with GPUI. AI agents can use it over MCP, and you approve what they run. Open source, MIT OR Apache-2.0.
+A macOS database client for Postgres and MongoDB, written in Rust with GPUI. AI agents can use it over MCP, and you approve what they run. Open source, GPL-3.0-or-later.
 
 The name DataWicket appears in crate names, one `APP_NAME` const and `packaging/app.toml`. The name was free on crates.io, Homebrew, npm and GitHub on 2026-12-23. Trademarks and domains are not checked.
 

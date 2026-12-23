@@ -24,4 +24,4 @@ A fast macOS database client for Postgres and MongoDB, with safe access for AI a
 
 ## Licence
 
-[MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), whichever you prefer. Parts will be adapted from other projects; see [NOTICE](NOTICE).
+[GPL-3.0-or-later](LICENSE). You can use DataWicket for anything, including commercial work. If you distribute it or a modified version, you must make the source available under the same licence. Parts will be adapted from other projects; see [NOTICE](NOTICE).

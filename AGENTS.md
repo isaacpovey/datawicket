@@ -149,4 +149,6 @@ cargo test -p <crates you changed>
 
 ## Licence
 
-MIT OR Apache-2.0. Code taken from dbflux keeps its copyright line in `NOTICE` and a one-line header naming the source file and commit. Do not use the dbflux name or logo.
+GPL-3.0-or-later. Dependencies and copied code must be compatible with GPL v3: MIT, Apache-2.0, BSD, ISC and MPL-2.0 are; GPL-2.0-only, CDDL, EPL and source-available licences are not.
+
+Code taken from dbflux is used under MIT. Keep its entry in `NOTICE` and add a one-line header naming the source file and commit. Do not use the dbflux name or logo.
