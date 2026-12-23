@@ -140,3 +140,4 @@ Compiled together on macOS 27 with cargo 1.100:
 | aws-config, aws-sdk-rds | 1.15.0, 1.171.0 | |
 | keyring, security-framework | 4.2.0, 3.7.0 | |
 | tray-icon | 0.28.0 | |
+| testcontainers | 0.29.2 | tests only |
