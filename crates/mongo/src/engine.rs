@@ -1,0 +1,52 @@
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use datawicket_core::{
+    connection::{Connection, EngineId, RouteKind, SignInKind},
+    engine::{
+        ConnectRequest, Engine, EngineDescriptor, EngineError, Language, ParsedUrl, Session,
+        SpecError,
+    },
+};
+
+use crate::{session::MongoSession, settings::settings, url};
+
+pub struct MongoEngine {
+    descriptor: EngineDescriptor,
+}
+
+impl Default for MongoEngine {
+    fn default() -> Self {
+        Self {
+            descriptor: EngineDescriptor {
+                id: EngineId("mongo".to_owned()),
+                name: "MongoDB",
+                logo: "mongo",
+                language: Language::JavaScript,
+                url_schemes: url::SCHEMES,
+                default_port: url::DEFAULT_PORT,
+                sign_ins: &[SignInKind::None, SignInKind::Password, SignInKind::AwsIam],
+                routes: &[RouteKind::Direct, RouteKind::Ssh],
+            },
+        }
+    }
+}
+
+#[async_trait]
+impl Engine for MongoEngine {
+    fn descriptor(&self) -> &EngineDescriptor {
+        &self.descriptor
+    }
+
+    fn parse_url(&self, url: &str) -> Result<ParsedUrl, SpecError> {
+        url::parse(url)
+    }
+
+    fn validate(&self, connection: &Connection) -> Result<(), SpecError> {
+        settings(connection).map(drop)
+    }
+
+    async fn connect(&self, request: ConnectRequest) -> Result<Arc<dyn Session>, EngineError> {
+        Ok(Arc::new(MongoSession::open(request).await?))
+    }
+}

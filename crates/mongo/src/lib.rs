@@ -1,1 +1,10 @@
+mod aws;
+mod engine;
+mod error;
+mod session;
+mod settings;
+mod url;
+mod value;
 
+pub use engine::MongoEngine;
+pub use value::{ValueError, to_bson, to_shell_text, to_value};

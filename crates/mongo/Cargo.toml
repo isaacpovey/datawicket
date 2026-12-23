@@ -7,5 +7,29 @@ license.workspace = true
 [features]
 integration = []
 
+[dependencies]
+async-trait.workspace = true
+aws-credential-types.workspace = true
+base64.workspace = true
+datawicket-core.workspace = true
+mongodb.workspace = true
+percent-encoding.workspace = true
+rustls.workspace = true
+secrecy.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+time = { workspace = true, features = ["formatting"] }
+tokio = { workspace = true, features = ["time"] }
+uuid.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+rcgen.workspace = true
+tempfile.workspace = true
+testcontainers.workspace = true
+time = { workspace = true, features = ["macros", "parsing"] }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "test-util"] }
+tokio-rustls.workspace = true
+
 [lints]
 workspace = true
