@@ -9,7 +9,7 @@ Connect to MongoDB, and turn BSON into `Value` and back with nothing lost.
 ## Build
 
 **Connect**
-- `parse_url` for `mongodb://` and `mongodb+srv://`. Unknown options are kept in `Target::options` and passed to the driver.
+- `parse_url` for `mongodb://` and `mongodb+srv://`. Other options are kept in `Target::options` and passed to the driver. Options the driver does not know are refused.
 - `validate`:
   - `AwsIam`: Direct only, verified TLS, no user, password or `authMechanismProperties`.
   - `Ssh`: exactly one host, no TLS, and `directConnection=true` is added. The driver cannot check a certificate for a name it did not dial.
@@ -17,6 +17,7 @@ Connect to MongoDB, and turn BSON into `Value` and back with nothing lost.
 - For `AwsIam`: set mechanism `MONGODB-AWS` and source `$external` before SRV lookup. Give the driver a credential provider that calls `credentials.aws_keys()` for each sign-in.
 - A URL has no place for an AWS profile, so `MONGODB-AWS` in one gives the profile `default`. That mechanism with any other sign-in is refused, because the driver would use whatever AWS keys it finds on the machine.
 - One client per connection, pool of 5, `appName` set. These beat the options, and so does `retryWrites=false`: a write is approved once, so the driver must not send it twice.
+- Verified TLS trusts the driver's built-in Mozilla roots or the given CA file, not the macOS Keychain.
 - `server()` from `buildInfo` and `connectionStatus`.
 
 **Values**
@@ -24,7 +25,7 @@ Connect to MongoDB, and turn BSON into `Value` and back with nothing lost.
 - `Tagged` values that came from BSON convert back exactly.
 - Read from raw BSON, because `Document` drops repeated field names and follows any depth of nesting. Repeated names are shown but not written back. More than 200 levels is an error.
 - `Decimal128` is text both ways. `int` and `long` stay different.
-- `to_shell_text(&Value)` prints mongosh syntax: `ObjectId("…")`, `ISODate("…")`, `NumberLong("…")`. mongosh has no `undefined` or `DBPointer`, so those come out as the old shell wrote them.
+- `to_shell_text(&Value)` prints mongosh syntax: `ObjectId("…")`, `ISODate("…")`, `NumberLong("…")`. mongosh has no `undefined` or `DBPointer`, so those come out as the old shell wrote them. A date past JavaScript's range (8.64e15 ms from 1970) is an error.
 
 ## Done when
 
