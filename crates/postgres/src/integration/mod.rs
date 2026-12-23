@@ -1,0 +1,31 @@
+//! Tests against real servers. They need Docker.
+
+mod console;
+mod memory;
+mod read_only;
+mod run;
+mod server;
+mod sign_in;
+mod statement;
+mod tls;
+mod types;
+
+macro_rules! on_each_version {
+    ($($test:ident),+ $(,)?) => {
+        mod postgres_14 {
+            $(#[tokio::test(flavor = "multi_thread")]
+            async fn $test() {
+                super::$test(crate::integration::server::Server::start("14").await).await;
+            })+
+        }
+
+        mod postgres_18 {
+            $(#[tokio::test(flavor = "multi_thread")]
+            async fn $test() {
+                super::$test(crate::integration::server::Server::start("18").await).await;
+            })+
+        }
+    };
+}
+
+use on_each_version;

@@ -11,4 +11,8 @@ mod tab;
 mod tls;
 mod url;
 
+#[cfg(test)]
+#[cfg(feature = "integration")]
+mod integration;
+
 pub use engine::PostgresEngine;
