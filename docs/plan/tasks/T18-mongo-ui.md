@@ -7,6 +7,7 @@
 ## Build
 
 - The console from T16 with JavaScript highlighting, a database picker, and the same read-only pill, run and cancel.
+- The picker adds `database` to `RunRequest`, and to `PreviewRequest`, which reads `db` in the source in the same way.
 - Result tabs: one for each top-level variable, labelled with its name and count, and one for the last expression, then Output and Errors.
 - **Tree view**, shared with T20: virtual, expand and collapse (`→` `←`, `⌥→` for everything below), types beside values that need them, first three documents open. Copy value, path or document in mongosh syntax. `Space` opens the document in the details panel.
 - Table view: top-level fields as columns, nested values summarised. JSON view: extended JSON.

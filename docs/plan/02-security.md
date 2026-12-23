@@ -137,18 +137,31 @@ What a label cannot tell:
 - What another session changes between the label and the run. For a Read, the read-only transaction still stops writes. For a Change, nothing does. In a repeatable read or serializable transaction the label is about how things were when it began, while a function that was replaced since then runs as it is now.
 - What a read-only transaction does not stop: ending sessions, reading or writing files on the server, other connections, advisory locks, and `nextval` on a temporary sequence. Those that come with the server are High for that reason.
 
-**MongoDB** (labelled from the operation actually being sent)
+**MongoDB** (labelled from the command that is sent, whatever method of the script built it)
 
 | Operation | Risk |
 |---|---|
-| `find`, `findOne`, `countDocuments`, `estimatedDocumentCount`, `distinct`, `explain`, `getIndexes` | Read |
-| `aggregate` | Read, or Change if any stage at any depth is `$out` or `$merge` |
-| `insert*`, `update*`, `replaceOne`, `delete*`, `findOneAnd*`, `bulkWrite` with a filter | Change |
-| `updateMany` or `deleteMany` with an empty filter | High, `NoFilter` |
+| `find`, `findOne`, `countDocuments`, `estimatedDocumentCount`, `distinct`, `getIndexes`, `getCollectionNames` | Read |
+| `aggregate` | Read |
+| `$merge` at any depth | At least Change, also with `whenMatched: "replace"`. The label names the target |
+| `$out` at any depth | High, `NoFilter`, because it drops what the target holds. The label names the target |
+| `insert*`, `update*`, `replaceOne`, `delete*`, `findOneAnd*`, `bulkWrite` | Change |
+| `updateMany` or `deleteMany` whose filter names no field, such as `{}`, `{ $and: [{}] }` or `{ $or: [{ a: 1 }, {}] }` | High, `NoFilter` |
+| Any write to `admin`, `config`, `local` or a `system.` collection | High, `HiddenEffects` |
 | `createIndex`, `dropIndex`, `drop`, `renameCollection`, `createCollection` | High, `ChangesSchema` |
 | `dropDatabase` | High, `DropsDatabase` |
-| `runCommand`, `adminCommand` | Known read commands are Read. `dropDatabase` as above. Everything else High |
+| `runCommand`, `adminCommand` | The same as the method that sends that command. Any other command is High, `NotUnderstood` |
+| `explain` | Same as what it explains |
 | `$where`, `$function`, `$accumulator` | At least Change, `HiddenEffects` |
+| `mapReduce` | High, `HiddenEffects` |
+| An operator, a command or a field of a command that we do not know | High, `NotUnderstood` |
+
+- A command with a field named `dropDatabase`, first or not and in any case, counts as dropping a database, because that is always denied.
+- A filter that names a field can still match everything, as in `{ _id: { $exists: true } }`. We do not find those.
+- A collection with `$` in its name is not understood, because the server's own ones, such as `$cmd`, have hidden meanings.
+- A script cannot set `comment`, or ask for a write without an answer (`w: 0`).
+- The gate sees an operation when it starts. More of a cursor's documents are fetched without asking again.
+- When a script ends, everything it still does on the server is stopped with `$currentOp` and `killOp`. These are fixed commands: they find the work by a comment that is unique to the run.
 
 ## Approvals
 

@@ -15,7 +15,7 @@ Run a script in QuickJS, safely, where the host supplies the objects. This crate
   - Never use `JSON.stringify` or `JSON.parse`.
   - **`undefined` anywhere inside an argument throws**, naming the path: `filter._id is undefined`. This stops `{ _id: undefined }` from matching everything.
   - Objects that would lose something on the way also throw: class instances, `Proxy`, `Map`, hidden and symbol fields, extra fields on an array or a `Date`. A `RegExp` is sent as its pattern and flags; `lastIndex` is left out, because no database has a place for it.
-  - `Date` ⇄ `TimestampTz`. `ObjectId`, `NumberLong`, `NumberDecimal`, `UUID`, `BinData` are real classes with `toString`, `equals` and tidy printing.
+  - `Date` ⇄ `TimestampTz`. `ObjectId`, `NumberLong`, `NumberDecimal`, `UUID`, `BinData` are real classes with `toString`, `equals` and tidy printing. `ObjectId()` and `UUID()` make a new id, as in mongosh. With an explicit `undefined` they throw, so `ObjectId(user.missingId)` never makes one.
   - A `Value::Int64` too large for a JS number becomes a `NumberLong` object, not a rounded number.
   - Circular objects throw. Depth limit 100.
 - Host objects can be iterators, so `for (const x of cursor)` and `forEach` fetch as they go.
