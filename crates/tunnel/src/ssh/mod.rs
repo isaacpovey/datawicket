@@ -42,6 +42,8 @@ use crate::TunnelError;
 const SSH_PORT: u16 = 22;
 const KEEPALIVE: Duration = Duration::from_secs(15);
 const MISSED_KEEPALIVES: u32 = 3;
+/// Far more than the pools of one connection need. More wait their turn.
+pub const MAX_CONNECTIONS: usize = 64;
 
 type Session = client::Handle<HostKeyCheck>;
 

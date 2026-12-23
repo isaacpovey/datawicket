@@ -7,7 +7,7 @@ use tokio::{
 };
 
 use super::server::{Client, ECHO_PORT, ENDLESS_PORT, Server, assert_echoes};
-use crate::Tunnel;
+use crate::{Tunnel, ssh::MAX_CONNECTIONS};
 
 const SOON: Duration = Duration::from_secs(10);
 
@@ -34,7 +34,7 @@ async fn dropping_the_tunnel_closes_everything() {
     let address = tunnel.local_address();
     let mut connection = TcpStream::connect(address).await.unwrap();
     connection.write_all(b"x").await.unwrap();
-    connection.read_u8().await.unwrap();
+    timeout(SOON, connection.read_u8()).await.unwrap().unwrap();
     assert!(server.has_sessions(1).await);
 
     drop(tunnel);
@@ -96,4 +96,25 @@ async fn forwards_many_connections_at_once() {
         assert_echoes(&tunnel),
         assert_echoes(&tunnel)
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_over_the_limit_waits_for_a_free_place() {
+    let server = Server::start().await;
+    let tunnel = open_to(&server, ECHO_PORT).await;
+    let mut open = Vec::new();
+    for _ in 0..MAX_CONNECTIONS {
+        let mut stream = TcpStream::connect(tunnel.local_address()).await.unwrap();
+        stream.write_all(b"x").await.unwrap();
+        timeout(SOON, stream.read_u8()).await.unwrap().unwrap();
+        open.push(stream);
+    }
+
+    let mut waiting = TcpStream::connect(tunnel.local_address()).await.unwrap();
+    waiting.write_all(b"x").await.unwrap();
+    let while_full = timeout(Duration::from_millis(500), waiting.read_u8()).await;
+    assert!(while_full.is_err());
+
+    open.pop();
+    timeout(SOON, waiting.read_u8()).await.unwrap().unwrap();
 }

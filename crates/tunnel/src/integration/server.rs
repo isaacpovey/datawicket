@@ -93,12 +93,15 @@ impl Server {
             .exec(ExecCommand::new(["sh", "-c", script]))
             .await
             .unwrap();
-        loop {
-            match result.exit_code().await.unwrap() {
-                Some(code) => return code == 0,
-                None => sleep(Duration::from_millis(20)).await,
+        let ended = async {
+            loop {
+                match result.exit_code().await.unwrap() {
+                    Some(code) => return code == 0,
+                    None => sleep(Duration::from_millis(20)).await,
+                }
             }
-        }
+        };
+        timeout(Duration::from_secs(10), ended).await.unwrap()
     }
 
     /// Counts the clients signed in to either server.

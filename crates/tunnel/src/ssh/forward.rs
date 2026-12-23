@@ -1,14 +1,17 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use datawicket_core::connection::HostPort;
 use tokio::{
     io::copy_bidirectional,
     net::{TcpListener, TcpStream},
     task::JoinSet,
+    time::timeout,
 };
 use tokio_util::sync::CancellationToken;
 
-use super::{Session, open_channel};
+use super::{MAX_CONNECTIONS, Session, open_channel};
+
+const OPEN_LIMIT: Duration = Duration::from_secs(15);
 
 pub struct Forward {
     pub listener: TcpListener,
@@ -25,7 +28,7 @@ impl Forward {
             tokio::select! {
                 () = self.ended.cancelled() => return,
                 Some(_) = connections.join_next() => {}
-                accepted = self.listener.accept() => {
+                accepted = self.listener.accept(), if connections.len() < MAX_CONNECTIONS => {
                     let Ok((local, _)) = accepted else { return };
                     connections.spawn(relay(local, Arc::clone(&self.session), self.target.clone()));
                 }
@@ -39,7 +42,7 @@ impl Forward {
 async fn relay(mut local: TcpStream, session: Arc<Session>, target: HostPort) {
     // Whatever goes wrong, the program on the local side sees its connection close.
     if local.set_nodelay(true).is_ok()
-        && let Ok(channel) = open_channel(&session, &target).await
+        && let Ok(Ok(channel)) = timeout(OPEN_LIMIT, open_channel(&session, &target)).await
     {
         copy_bidirectional(&mut local, &mut channel.into_stream())
             .await

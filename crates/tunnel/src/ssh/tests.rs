@@ -10,6 +10,8 @@ use tokio::{
 
 use crate::{AwsTools, OpenTunnel, Tunnel, TunnelError, TunnelSettings, Tunnels};
 
+const SOON: Duration = Duration::from_secs(10);
+
 async fn open(port: u16) -> Result<Option<Tunnel>, TunnelError> {
     let home = TempDir::new().unwrap();
     let tunnels = Tunnels::new(TunnelSettings {
@@ -40,22 +42,23 @@ async fn open(port: u16) -> Result<Option<Tunnel>, TunnelError> {
 async fn cancelling_hangs_up_on_a_server_that_stalls() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let opening = tokio::spawn(open(listener.local_addr().unwrap().port()));
-    let (mut server, _) = listener.accept().await.unwrap();
-    server.write_all(b"SSH-2.0-stalls\r\n").await.unwrap();
-    let mut greeting_and_key_exchange = [0; 512];
-    server
-        .read_exact(&mut greeting_and_key_exchange)
-        .await
-        .unwrap();
+    let greeted = async {
+        let (mut server, _) = listener.accept().await.unwrap();
+        server.write_all(b"SSH-2.0-stalls\r\n").await.unwrap();
+        let mut greeting_and_key_exchange = [0; 512];
+        server
+            .read_exact(&mut greeting_and_key_exchange)
+            .await
+            .unwrap();
+        server
+    };
+    let mut server = timeout(SOON, greeted).await.unwrap();
 
     opening.abort();
 
     let mut rest = Vec::new();
     let hung_up = server.read_to_end(&mut rest);
-    timeout(Duration::from_secs(10), hung_up)
-        .await
-        .unwrap()
-        .unwrap();
+    timeout(SOON, hung_up).await.unwrap().unwrap();
 }
 
 #[tokio::test(start_paused = true)]

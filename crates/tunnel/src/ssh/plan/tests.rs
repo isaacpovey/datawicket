@@ -86,6 +86,13 @@ fn reads_what_openssh_would() {
             "local@db:22",
         ),
         ("Host other\nInclude missing\nPort zero", "local@db:22"),
+        ("Host 'd*'\nHostName 'one.example'", "local@one.example:22"),
+        ("User a\"b c\"d#e", "ab cd#e@db:22"),
+        (r#"User a\ b\'c\"d\\e\f"#, r#"a b'c"d\e\f@db:22"#),
+        ("Host \"db other\"\nPort 2", "local@db:22"),
+        ("Match host=db user='local'\nPort 2", "local@db:2"),
+        ("Match user=other host db\nPort 2", "local@db:22"),
+        ("Match exec=x host other\nPort 2", "local@db:22"),
     ];
     for (config, expected) in cases {
         assert_eq!(addresses(config, "db"), [expected], "{config}");
@@ -130,9 +137,12 @@ fn refuses_malformed_lines() {
         "HostName",
         "HostName a b",
         "Host \"db",
+        "Host 'db",
+        "Host d\"b",
         "ProxyJump a, b",
         "ProxyJump a:x",
         "Match host",
+        "Match host= db",
         "Include config",
         "HostName %d",
         "HostKeyAlias a b",
@@ -198,6 +208,13 @@ fn refuses_routes_it_cannot_follow() {
         failure("HostName %h.shop.example\nMatch host db.shop.example\nProxyCommand nc"),
         ConfigError::ProxyCommand { .. }
     ));
+    for block in ["Host 'db'", "Host d\"b\"", "Match host=db"] {
+        let error = failure(&format!("{block}\nProxyCommand nc"));
+        assert!(
+            matches!(error, ConfigError::ProxyCommand { .. }),
+            "{block}: {error:?}"
+        );
+    }
     assert!(matches!(failure("ProxyJump db"), ConfigError::TooManyJumps));
     assert!(matches!(
         failure("ProxyJump a,b,c,d,e,f,g,h"),

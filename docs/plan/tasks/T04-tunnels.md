@@ -18,7 +18,8 @@
 - Signs in with the SSH agent, then the key file. A key with a passphrase returns `KeyNeedsPassphrase`. The form passes the answer to `Tunnels::unlock_key`, once per app run.
 - Checks `known_hosts`. An unknown host returns `TunnelError::UnknownHost(HostKey)`. The form shows `HostKey::fingerprint()` and, if accepted, passes the key to `Tunnels::trust_host`. Each `ProxyJump` host is checked too. A changed key is refused with no way to skip it.
 - `HostKeyAlias` replaces the host and port in `known_hosts`. Files named by `UserKnownHostsFile` are read as well as the default file, and missing ones are skipped. Accepted keys always go to the default file. A path we cannot work out, such as `${VAR}/hosts`, is refused, because skipping it could hide a changed key.
-- Listens on `127.0.0.1:0` and forwards each connection.
+- Known limit: accepting a key checks the default file again, but not the files named by `UserKnownHostsFile`.
+- Listens on `127.0.0.1:0` and forwards each connection, up to 64 at once.
 - Keepalive every 15 s. When the link drops, `Tunnel::closed()` resolves.
 
 **SSM** by running `aws ssm start-session`
@@ -28,7 +29,7 @@
 - Ready when the local port accepts a connection, checked every 200 ms for up to 30 s. The same limit covers opening an SSH tunnel. If the process exits first, fail at once.
 - Expired session in the output becomes `AwsSessionExpired`.
 - Start it in its own process group and stop the group. `aws` starts the plugin as a child, which otherwise stays running. Kill the group before collecting its first process, so the id cannot belong to something else by then.
-- Another local program could take the port before the plugin does. We accept that: programs already running as the user are outside the threat model, and `aws` exits when it cannot take the port.
+- Known limit: another local program could take the port before the plugin does and be taken for the tunnel. Verified TLS to the database protects against that. T28 checks what `aws` does when it cannot take the port.
 
 ## Done when
 

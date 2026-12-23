@@ -155,7 +155,11 @@ impl Lookup<'_> {
         let mut words = words.iter().map(String::as_str);
         let mut block = outer;
         while let Some(word) = words.next() {
-            let criterion = word.to_ascii_lowercase();
+            let (name, attached) = match word.split_once('=') {
+                Some((name, patterns)) => (name, Some(patterns)),
+                None => (word, None),
+            };
+            let criterion = name.to_ascii_lowercase();
             let subject = match criterion.as_str() {
                 "all" => continue,
                 "host" => self.found.host_name.as_deref().unwrap_or(self.alias),
@@ -167,12 +171,15 @@ impl Lookup<'_> {
                     continue;
                 }
                 _ => {
-                    words.next();
+                    attached.or_else(|| words.next());
                     block = block.and(Block::Unknown);
                     continue;
                 }
             };
-            let patterns = words.next().ok_or(Fault::Malformed)?;
+            let patterns = attached
+                .or_else(|| words.next())
+                .filter(|patterns| !patterns.is_empty())
+                .ok_or(Fault::Malformed)?;
             let matches = match criterion.as_str() {
                 "host" | "originalhost" => list_matches(
                     patterns.to_ascii_lowercase().split(','),
@@ -301,19 +308,39 @@ impl<'a> Setting<'a> {
     }
 }
 
-/// `None` when a quote is left open. A `#` outside quotes starts a comment.
+/// `None` when a quote is left open. A `#` that starts a word starts a comment.
 fn words(value: &str) -> Option<Vec<String>> {
     let mut words = Vec::new();
     let mut rest = value.trim_start();
     while !rest.is_empty() && !rest.starts_with('#') {
-        let (word, after) = match rest.strip_prefix('"') {
-            Some(quoted) => quoted.split_once('"')?,
-            None => rest.split_at(rest.find(char::is_whitespace).unwrap_or(rest.len())),
-        };
-        words.push(word.to_owned());
+        let (word, after) = first_word(rest)?;
+        words.push(word);
         rest = after.trim_start();
     }
     Some(words)
+}
+
+/// Quotes may start and end inside a word, as in OpenSSH. Misreading one could
+/// skip a block that refuses the route.
+fn first_word(text: &str) -> Option<(String, &str)> {
+    let mut word = String::new();
+    let mut quote = None;
+    let mut chars = text.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        match (quote, c) {
+            (_, '\\') => {
+                let escaped = chars.next_if(|(_, next)| {
+                    matches!(next, '\'' | '"' | '\\') || (quote.is_none() && *next == ' ')
+                });
+                word.push(escaped.map_or('\\', |(_, next)| next));
+            }
+            (None, '\'' | '"') => quote = Some(c),
+            (Some(open), _) if open == c => quote = None,
+            (None, _) if c.is_whitespace() => return Some((word, text.split_at(at).1)),
+            _ => word.push(c),
+        }
+    }
+    quote.is_none().then_some((word, ""))
 }
 
 fn word(value: &str) -> Option<String> {
