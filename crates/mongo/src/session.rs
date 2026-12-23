@@ -35,6 +35,7 @@ use crate::{
     aws::AwsKeySource,
     catalog::{Browsing, Call, Catalog, CatalogError, ReadsOnly, TIME_LIMIT},
     error::{Failures, malformed_answer},
+    script::{Connected, Scripts, prepare},
     settings::settings,
 };
 
@@ -50,6 +51,7 @@ pub(crate) struct MongoSession {
     client: Mutex<Option<Client>>,
     failures: Arc<Failures>,
     catalog: Catalog,
+    scripts: Scripts,
     /// Pages may be slow, so they take turns and leave the other connections to the catalog.
     pages: Semaphore,
     closed: CancellationToken,
@@ -64,10 +66,12 @@ impl MongoSession {
             .await
             .or(Err(failures.unreachable()))?
             .map_err(|error| failures.explain(&error))?;
+        let default_database = default_database(&request.connection.target);
         let session = Self {
             client: Mutex::new(Some(client(options, &failures)?)),
             failures,
-            catalog: Catalog::of(default_database(&request.connection.target)),
+            scripts: Scripts::on(&default_database),
+            catalog: Catalog::of(default_database),
             pages: Semaphore::new(1),
             closed: CancellationToken::new(),
         };
@@ -273,12 +277,17 @@ impl Session for MongoSession {
             .map_err(|error| error.explain(&self.failures))
     }
 
-    async fn prepare(&self, _source: &str) -> Result<Prepared, EngineError> {
-        unsupported("scripts")
+    async fn prepare(&self, source: &str) -> Result<Prepared, EngineError> {
+        Ok(prepare(source))
     }
 
-    async fn run(&self, _request: RunRequest) -> Result<RunHandle, EngineError> {
-        unsupported("scripts")
+    async fn run(&self, request: RunRequest) -> Result<RunHandle, EngineError> {
+        let connected = Connected {
+            client: self.client()?,
+            failures: Arc::clone(&self.failures),
+            closed: self.closed.clone(),
+        };
+        Ok(self.scripts.run(connected, request))
     }
 
     async fn preview(&self, _request: PreviewRequest) -> Result<Preview, EngineError> {

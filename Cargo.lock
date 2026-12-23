@@ -2348,6 +2348,7 @@ dependencies = [
  "aws-credential-types",
  "base64 0.22.1",
  "datawicket-core",
+ "datawicket-js",
  "futures-util",
  "indexmap 2.15.0",
  "mongodb",

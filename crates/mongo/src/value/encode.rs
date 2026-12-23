@@ -67,6 +67,8 @@ impl Depth {
                 .map(Bson::DateTime)
                 .ok(),
             tag::DECIMAL => decimal_bytes(text),
+            tag::SCRIPT_REGEX => script_regex(text),
+            tag::DOUBLE => text.parse().map(Bson::Double).ok(),
             _ => None,
         }
         .ok_or_else(|| invalid(type_name))
@@ -169,6 +171,13 @@ fn regex(text: &str) -> Option<Bson> {
         pattern: pattern.try_into().ok()?,
         options: options.as_ref().try_into().ok()?,
     }))
+}
+
+/// Other flags, such as `g`, mean nothing to the server.
+fn script_regex(text: &str) -> Option<Bson> {
+    let (_, flags) = text.rsplit_once('/')?;
+    let is_known = flags.chars().all(|flag| "imsu".contains(flag));
+    is_known.then(|| regex(text))?
 }
 
 fn timestamp(text: &str) -> Option<Bson> {

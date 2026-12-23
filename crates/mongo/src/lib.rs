@@ -2,6 +2,7 @@ mod aws;
 mod catalog;
 mod engine;
 mod error;
+mod script;
 mod session;
 mod settings;
 mod url;

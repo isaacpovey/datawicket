@@ -1,0 +1,256 @@
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use datawicket_core::{
+    engine::{EngineError, Gate, Limits, Refusal},
+    operation::{Operation, Risk},
+};
+use datawicket_js::HostError;
+use mongodb::{
+    Client,
+    action::Action,
+    bson::{Bson, Document, RawDocumentBuf, serialize_to_bson},
+    options::SelectionCriteria,
+    raw_batch_cursor::RawBatchCursor,
+};
+use tokio::{
+    select,
+    sync::{OwnedSemaphorePermit, Semaphore},
+    time::Instant,
+};
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
+use uuid::Uuid;
+
+use super::{
+    arguments::wrong,
+    label::{Label, label},
+    operations::Operations,
+};
+use crate::error::Failures;
+
+/// The script is stopped first, and what it runs is killed. The server's own limit is for when
+/// it cannot be told.
+const SERVER_GRACE: Duration = Duration::from_secs(1);
+/// Each open cursor holds up to one batch of documents, which can be 16 MB.
+const MAX_OPEN_CURSORS: usize = 20;
+const SHOWN_SOURCE_BYTES: usize = 64 * 1024;
+
+/// What every object of one script shares.
+pub(super) struct Run {
+    pub client: Client,
+    pub failures: Arc<Failures>,
+    /// The comment on every command of this run, by which the server's work can be found.
+    pub id: String,
+    /// What `db` means in the script.
+    pub default_database: Arc<str>,
+    pub gate: Arc<dyn Gate>,
+    pub read_only: bool,
+    pub limits: Limits,
+    pub deadline: Instant,
+    pub operations: Operations,
+    /// Scripts share the client's few connections with everything else.
+    pub turns: Arc<Semaphore>,
+    pub cursors: Arc<Semaphore>,
+    /// Commands on their way. They outlive the script, which can stop at any time.
+    pub sent: TaskTracker,
+    /// Cancelled when the server did not end them in time.
+    pub given_up: CancellationToken,
+    /// A result was cut short.
+    pub truncated: AtomicBool,
+}
+
+/// One thing a script asks for. Large ones take several commands.
+pub(super) struct Request {
+    /// The method and what it is called on, such as `find carts`.
+    pub summary: String,
+    pub source: String,
+    pub database: String,
+    pub commands: Vec<Document>,
+    pub on_error: OnError,
+}
+
+/// What a failed write means for the commands after it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum OnError {
+    Stop,
+    GoOn,
+}
+
+/// An operation that may be sent.
+pub(super) struct Admitted {
+    pub index: usize,
+    pub commands: Vec<Document>,
+    pub on_error: OnError,
+    pub route: Route,
+    pub turn: OwnedSemaphorePermit,
+}
+
+/// Where commands go.
+#[derive(Clone)]
+pub(super) struct Route {
+    pub database: String,
+    /// `None` is the primary, which is the only one that can write.
+    servers: Option<SelectionCriteria>,
+}
+
+pub(super) fn open_cursors() -> Arc<Semaphore> {
+    Arc::new(Semaphore::new(MAX_OPEN_CURSORS))
+}
+
+pub(super) fn run_id() -> String {
+    format!("datawicket {}", Uuid::now_v7())
+}
+
+impl Run {
+    /// Labels exactly what would be sent and asks the gate.
+    pub(super) async fn admit(&self, mut request: Request) -> Result<Admitted, HostError> {
+        for command in &mut request.commands {
+            self.mark(command)?;
+        }
+        let turn = self.turn().await?;
+        let labels = request.commands.iter();
+        let label = Label::of_all(labels.map(|command| label(&request.database, command)));
+        let risk = label.risk;
+        let operation = Operation {
+            summary: request.summary,
+            source: shown(request.source),
+            risk,
+            objects: label.objects,
+            traits: label.traits,
+        };
+        self.gate.admit(&operation).await.map_err(stop)?;
+        let servers = match risk {
+            Risk::Read => self.client.selection_criteria().cloned(),
+            Risk::Change | Risk::High if self.read_only => return Err(stop(Refusal::Denied)),
+            Risk::Change | Risk::High => None,
+        };
+        Ok(Admitted {
+            index: self.operations.start(operation).await,
+            commands: request.commands,
+            on_error: request.on_error,
+            route: Route {
+                database: request.database,
+                servers,
+            },
+            turn,
+        })
+    }
+
+    pub(super) async fn turn(&self) -> Result<OwnedSemaphorePermit, HostError> {
+        let turns = Arc::clone(&self.turns);
+        turns.acquire_owned().await.or(Err(stop(EngineError::Lost)))
+    }
+
+    /// Says whose command this is and how long it may take.
+    fn mark(&self, command: &mut Document) -> Result<(), HostError> {
+        if command.contains_key("comment") {
+            let what = "cannot have a comment, because DataWicket finds the script's work by it";
+            return Err(wrong("a command", what));
+        }
+        if let Ok(concern) = command.get_document("writeConcern")
+            && concern.get("w").is_some_and(is_zero)
+        {
+            return Err(wrong("a command", "has to wait for the server's answer"));
+        }
+        let left = self.deadline.saturating_duration_since(Instant::now()) + SERVER_GRACE;
+        let left = i64::try_from(left.as_millis()).unwrap_or(i64::MAX);
+        let limit = match command.get("maxTimeMS").map(whole_number) {
+            Some(Some(asked)) if asked > 0 => asked.min(left),
+            Some(Some(0)) | None => left,
+            Some(_) => return Err(wrong("maxTimeMS", "needs a whole number from 0")),
+        };
+        command.insert("comment", &self.id);
+        command.insert("maxTimeMS", limit);
+        Ok(())
+    }
+
+    pub(super) async fn send(
+        &self,
+        route: &Route,
+        command: Document,
+    ) -> Result<RawDocumentBuf, HostError> {
+        let database = self.client.database(&route.database);
+        let answer = database
+            .run_command(command)
+            .optional(route.servers.clone(), |run, servers| {
+                run.selection_criteria(servers)
+            })
+            .as_raw();
+        self.unless_given_up(answer).await
+    }
+
+    pub(super) async fn open(
+        &self,
+        route: &Route,
+        command: Document,
+    ) -> Result<RawBatchCursor, HostError> {
+        let database = self.client.database(&route.database);
+        let cursor = database
+            .run_cursor_command(command)
+            .comment(self.id.clone())
+            .optional(route.servers.clone(), |run, servers| {
+                run.selection_criteria(servers)
+            })
+            .batch();
+        self.unless_given_up(cursor).await
+    }
+
+    pub(super) async fn unless_given_up<T>(
+        &self,
+        answer: impl Future<Output = Result<T, mongodb::error::Error>>,
+    ) -> Result<T, HostError> {
+        select! {
+            biased;
+            () = self.given_up.cancelled() => Err(stop(EngineError::Cancelled)),
+            answer = answer => answer.map_err(|error| self.explain(&error)),
+        }
+    }
+
+    /// A script may catch what the server says about its command, but not a lost connection.
+    pub(super) fn explain(&self, error: &mongodb::error::Error) -> HostError {
+        let error = self.failures.explain(error);
+        if let EngineError::Query { message, .. } = error {
+            return HostError::Throw(message);
+        }
+        HostError::Stop(error)
+    }
+
+    pub(super) fn cut_short(&self) {
+        self.truncated.store(true, Ordering::Relaxed);
+    }
+
+    /// What the connection asks of every write, unless the script asks for something else.
+    pub(super) fn write_concern(&self) -> Result<Option<Bson>, HostError> {
+        let concern = self.client.write_concern().map(serialize_to_bson);
+        concern
+            .transpose()
+            .map_err(|error| self.explain(&error.into()))
+    }
+}
+
+pub(super) fn stop(reason: impl Into<EngineError>) -> HostError {
+    HostError::Stop(reason.into())
+}
+
+fn whole_number(number: &Bson) -> Option<i64> {
+    number.as_i64().or(number.as_i32().map(i64::from))
+}
+
+fn is_zero(number: &Bson) -> bool {
+    whole_number(number) == Some(0) || number.as_f64() == Some(0.0)
+}
+
+/// Inserting a file's worth of documents would make a source nobody can read.
+fn shown(source: String) -> String {
+    if source.len() <= SHOWN_SOURCE_BYTES {
+        return source;
+    }
+    let end = source.floor_char_boundary(SHOWN_SOURCE_BYTES);
+    let hidden = source.len() - end;
+    format!("{} … and {hidden} bytes more", &source[..end])
+}

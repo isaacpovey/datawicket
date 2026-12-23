@@ -12,6 +12,7 @@ async-trait.workspace = true
 aws-credential-types.workspace = true
 base64.workspace = true
 datawicket-core.workspace = true
+datawicket-js.workspace = true
 futures-util.workspace = true
 indexmap.workspace = true
 mongodb.workspace = true
@@ -22,7 +23,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 time = { workspace = true, features = ["formatting"] }
 tokio = { workspace = true, features = ["macros", "time"] }
-tokio-util.workspace = true
+tokio-util = { workspace = true, features = ["rt"] }
 uuid.workspace = true
 
 [dev-dependencies]
