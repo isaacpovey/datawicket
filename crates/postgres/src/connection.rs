@@ -12,7 +12,7 @@ use datawicket_core::{
 use secrecy::ExposeSecret;
 use tokio::{
     io::{AsyncRead, AsyncWrite},
-    sync::mpsc,
+    sync::{mpsc, oneshot},
     task::JoinHandle,
     time::timeout,
 };
@@ -52,10 +52,15 @@ pub(crate) struct Connection {
 /// What a run needs next to the client: the server's notices, and a way to interrupt it.
 pub(crate) struct Link {
     pub notices: mpsc::Receiver<String>,
-    cancel_token: CancelToken,
-    tls: MakeRustlsConnect,
+    canceller: Canceller,
     /// `None` once the socket was dropped.
     driver: Option<JoinHandle<()>>,
+}
+
+#[derive(Clone)]
+struct Canceller {
+    token: CancelToken,
+    tls: MakeRustlsConnect,
 }
 
 impl Connector {
@@ -100,8 +105,10 @@ impl Connector {
         let (sender, notices) = mpsc::channel(NOTICE_BUFFER);
         let mut link = Link {
             notices,
-            cancel_token: client.cancel_token(),
-            tls: self.tls.clone(),
+            canceller: Canceller {
+                token: client.cancel_token(),
+                tls: self.tls.clone(),
+            },
             driver: Some(tokio::spawn(drive(connection, sender))),
         };
         link.discard_notices_during(pin!(client.batch_execute(SESSION_SETTINGS)))
@@ -127,6 +134,15 @@ impl Connection {
     }
 }
 
+impl Canceller {
+    async fn cancel(&self) -> Result<(), PostgresError> {
+        timeout(CONNECT_TIMEOUT, self.token.cancel_query(self.tls.clone()))
+            .await
+            .or(Err(PostgresError::Unresponsive))?
+            .map_err(PostgresError::Server)
+    }
+}
+
 impl Link {
     /// Awaiting the server without taking its notices would block both.
     pub(crate) async fn discard_notices_during<T>(
@@ -142,13 +158,22 @@ impl Link {
     }
 
     pub(crate) async fn cancel_statement(&self) -> Result<(), PostgresError> {
-        timeout(
-            CONNECT_TIMEOUT,
-            self.cancel_token.cancel_query(self.tls.clone()),
-        )
-        .await
-        .or(Err(PostgresError::Unresponsive))?
-        .map_err(PostgresError::Server)
+        self.canceller.cancel().await
+    }
+
+    /// Cancels the running statement when the sender is dropped without being used. Ending the
+    /// connection does not: the server looks at that only after the statement, which may be
+    /// waiting for a lock while its transaction holds others.
+    pub(crate) fn cancel_unless_finished(&self) -> oneshot::Sender<()> {
+        let canceller = self.canceller.clone();
+        let (finished, is_finished) = oneshot::channel();
+        tokio::spawn(async move {
+            if is_finished.await.is_err() {
+                // Nobody is left to tell. The statement has its own time limit.
+                canceller.cancel().await.unwrap_or(());
+            }
+        });
+        finished
     }
 
     /// Drops the socket without waiting for the server.

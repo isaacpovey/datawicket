@@ -88,10 +88,14 @@ impl PostgresSession {
             Some(spare) => spare,
             None => self.connector.open().await?,
         };
+        let finished = spare.link.cancel_unless_finished();
         let outcome = {
             let done = pin!(work(&mut spare.client));
-            spare.link.discard_notices_during(done).await?
+            spare.link.discard_notices_during(done).await
         };
+        // It fails when the runtime is shutting down.
+        finished.send(()).unwrap_or(());
+        let outcome = outcome?;
         if let Some(connections) = self.connections().as_mut() {
             connections.spare = Some(spare);
         }
