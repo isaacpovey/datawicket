@@ -68,6 +68,8 @@ fn a_command_without_usable_keys_leaves_nothing_of_its_output() {
                     KEYS.replace("\"Version\": 1", "\"Version\": 2")
                 ),
                 format!("echo '{}'", KEYS.replace("2100", "2020")),
+                format!("echo '{}'", KEYS.replace("PROCESSKEY", "")),
+                format!("echo '{}'", KEYS.replace("process-secret", "")),
                 format!("trap '' PIPE; echo '{KEYS}'; while :; do echo '   '; done"),
             ] {
                 write_program(&home.join("bin/keys"), &script);

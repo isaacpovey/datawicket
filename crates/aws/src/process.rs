@@ -21,6 +21,15 @@ struct ProcessKeys {
     expiration: Option<OffsetDateTime>,
 }
 
+impl ProcessKeys {
+    fn are_usable(&self, now: OffsetDateTime) -> bool {
+        self.version == 1
+            && !self.access_key_id.is_empty()
+            && !self.secret_access_key.expose_secret().is_empty()
+            && self.expiration.is_none_or(|end| end > now)
+    }
+}
+
 /// Splits the command into arguments and uses no shell, like the `aws` command. The caller sets
 /// the time limit: dropping the future stops the process.
 pub(crate) async fn run_credential_process(command: &str) -> Result<Credentials, ProfileFault> {
@@ -57,12 +66,10 @@ pub(crate) async fn run_credential_process(command: &str) -> Result<Credentials,
 
 /// The parser's error can quote the output, so it is dropped here.
 fn usable_keys(output: &SecretBox<Vec<u8>>, now: OffsetDateTime) -> Option<Credentials> {
-    let keys: ProcessKeys =
-        serde_json::from_slice(output.expose_secret())
-            .ok()
-            .filter(|keys: &ProcessKeys| {
-                keys.version == 1 && keys.expiration.is_none_or(|end| end > now)
-            })?;
+    let keys: ProcessKeys = serde_json::from_slice(output.expose_secret()).ok()?;
+    if !keys.are_usable(now) {
+        return None;
+    }
     Some(Credentials::new(
         keys.access_key_id,
         keys.secret_access_key.expose_secret(),
