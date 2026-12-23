@@ -2,6 +2,7 @@
 
 mod console;
 mod memory;
+mod notices;
 mod read_only;
 mod run;
 mod server;

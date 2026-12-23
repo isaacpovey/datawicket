@@ -1,4 +1,9 @@
-use std::{future::poll_fn, sync::Arc, time::Duration};
+use std::{
+    future::poll_fn,
+    pin::{Pin, pin},
+    sync::Arc,
+    time::Duration,
+};
 
 use datawicket_core::{
     connection::{HostPort, SignIn, Target, Tls},
@@ -21,7 +26,8 @@ use crate::{
 
 /// Covers the network, TLS and signing in.
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-const NOTICE_BUFFER: usize = 64;
+/// The run's outbox counts bytes, and a notice may be large, so they wait there and not here.
+const NOTICE_BUFFER: usize = 1;
 
 /// The text forms that `decode` reads. The user may change them with `set`, and
 /// then sees the text they asked for.
@@ -92,13 +98,14 @@ impl Connector {
         let (client, connection) = config.connect(self.tls.clone()).await?;
         let server = server_info(&connection);
         let (sender, notices) = mpsc::channel(NOTICE_BUFFER);
-        let link = Link {
+        let mut link = Link {
             notices,
             cancel_token: client.cancel_token(),
             tls: self.tls.clone(),
             driver: Some(tokio::spawn(drive(connection, sender))),
         };
-        client.batch_execute(SESSION_SETTINGS).await?;
+        link.discard_notices_during(pin!(client.batch_execute(SESSION_SETTINGS)))
+            .await?;
         Ok(Connection {
             client,
             server,
@@ -111,6 +118,8 @@ impl Connection {
     /// Says goodbye, so the server rolls back an open transaction before this returns.
     pub(crate) async fn close(self) {
         drop(self.client);
+        // The driver waits for someone to take a notice, and nobody will.
+        drop(self.link.notices);
         if let Some(driver) = self.link.driver {
             // It can only fail by panicking, and then the socket is closed too.
             driver.await.unwrap_or(());
@@ -119,6 +128,19 @@ impl Connection {
 }
 
 impl Link {
+    /// Awaiting the server without taking its notices would block both.
+    pub(crate) async fn discard_notices_during<T>(
+        &mut self,
+        mut work: Pin<&mut impl Future<Output = T>>,
+    ) -> T {
+        loop {
+            tokio::select! {
+                outcome = &mut work => return outcome,
+                Some(_) = self.notices.recv() => {}
+            }
+        }
+    }
+
     pub(crate) async fn cancel_statement(&self) -> Result<(), PostgresError> {
         timeout(
             CONNECT_TIMEOUT,

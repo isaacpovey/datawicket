@@ -354,17 +354,9 @@ impl Runner<'_> {
     /// Lets work that is already on its way end, whether or not anyone is still reading.
     async fn settle<T>(
         &mut self,
-        mut work: Pin<&mut impl Future<Output = Result<T, tokio_postgres::Error>>>,
+        work: Pin<&mut impl Future<Output = Result<T, tokio_postgres::Error>>>,
     ) -> Result<T, PostgresError> {
-        let ended = timeout(CONNECT_TIMEOUT, async {
-            loop {
-                tokio::select! {
-                    outcome = &mut work => break outcome,
-                    Some(_) = self.link.notices.recv() => {}
-                }
-            }
-        })
-        .await;
+        let ended = timeout(CONNECT_TIMEOUT, self.link.discard_notices_during(work)).await;
         match ended {
             Ok(outcome) => Ok(outcome?),
             Err(_) => {

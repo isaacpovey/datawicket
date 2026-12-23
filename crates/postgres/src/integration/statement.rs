@@ -4,7 +4,7 @@ use std::{
 };
 
 use datawicket_core::{
-    engine::{EngineError, Limits, RunEvent, RunRequest},
+    engine::{EngineError, Limits, RunRequest},
     value::Value,
 };
 
@@ -16,6 +16,7 @@ use super::{
 
 on_each_version!(
     cancel,
+    cancel_nobody_reads,
     reader_gone,
     close_tab,
     close_tab_nobody_reads,
@@ -23,7 +24,6 @@ on_each_version!(
     time_limit_covers_every_batch,
     a_slow_reader_uses_no_time,
     an_administrator_cancels,
-    notices,
     error_position,
     lost_connection,
     undecodable_text,
@@ -75,6 +75,32 @@ async fn cancel(server: Server) {
             console.value("select count(*) from cart").await,
             Value::Int64(0)
         );
+    }
+}
+
+async fn cancel_nobody_reads(server: Server) {
+    let console = Console::open(&server).await;
+    console.setup("set application_name = 'kept'").await;
+    let connection = "select pg_backend_pid() || current_setting('application_name')";
+    let before = console.value(connection).await;
+    for source in [
+        "select repeat('x', 100000) from generate_series(1, 2000)",
+        // The server stores a batch before it sends any of it, so none of these rows arrive.
+        "select repeat('x', 100000), pg_sleep(case id when 500 then 60 else 0 end) \
+         from generate_series(1, 500) id",
+    ] {
+        let request = console.request_within(source, A_MINUTE);
+        let cancel = request.cancel.clone();
+        let handle = console.session.run(request).await.unwrap();
+        tokio::time::sleep(2 * A_SECOND).await;
+
+        let asked = Instant::now();
+        cancel.cancel();
+        let outcome = Outcome::of(handle).await;
+
+        assert!(asked.elapsed() < 5 * A_SECOND);
+        assert_eq!(outcome.result, Err(EngineError::Cancelled));
+        assert_eq!(console.value(connection).await, before);
     }
 }
 
@@ -174,19 +200,6 @@ async fn an_administrator_cancels(server: Server) {
         .setup("select pg_cancel_backend(pid) from pg_stat_activity where wait_event = 'PgSleep'")
         .await;
     assert_eq!(reading.await.unwrap().code(), "57014");
-}
-
-async fn notices(server: Server) {
-    let console = Console::open(&server).await;
-    let request = console.request("do $$ begin raise notice 'packed % orders', 3; end $$");
-    let mut handle = console.session.run(request).await.unwrap();
-    let mut notices = vec![];
-    while let Some(event) = handle.events.recv().await {
-        if let RunEvent::Notice(notice) = event {
-            notices.push(notice);
-        }
-    }
-    assert_eq!(notices, ["packed 3 orders"]);
 }
 
 async fn error_position(server: Server) {

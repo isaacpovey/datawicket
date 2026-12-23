@@ -29,6 +29,8 @@ Implement `Engine` and the connecting and running half of `Session`.
 - Cancel sends a real cancel request over the same TLS and tunnel settings. The tab's connection works afterwards.
 - Server errors keep the message, SQLSTATE and position. Turn Postgres's character position into a byte offset.
 - `raise notice` becomes `RunEvent::Notice`.
+- Known limit: a query with no columns, such as `select from t`, reports an affected count instead of empty rows.
+- Known limit: Postgres stores a batch before sending it, and sends all of it even after a cancel. If the rest takes over 15 s to arrive, as wide rows may on a slow link, the run ends as `Lost` and the tab gets a new connection.
 
 ## Done when
 
