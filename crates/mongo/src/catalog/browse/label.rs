@@ -1,15 +1,8 @@
-use std::collections::BTreeSet;
-
 use async_trait::async_trait;
 use datawicket_core::{
     engine::{Gate, Refusal},
-    operation::{Operation, Risk, Trait},
+    operation::{Operation, Risk},
 };
-use mongodb::bson::{Bson, Document};
-
-const RUNS_JAVASCRIPT: [&str; 3] = ["$accumulator", "$function", "$where"];
-/// Some of the server's own operators run JavaScript too.
-const INTERNAL: &str = "$_internal";
 
 /// `Session::browse` is not given a gate, and a filter can hold JavaScript for the server to run.
 pub(crate) struct ReadsOnly;
@@ -24,31 +17,19 @@ impl Gate for ReadsOnly {
     }
 }
 
-pub(super) fn risk(filter: &Document) -> (Risk, BTreeSet<Trait>) {
-    match runs_javascript(filter) {
-        true => (Risk::Change, BTreeSet::from([Trait::HiddenEffects])),
-        false => (Risk::Read, BTreeSet::new()),
-    }
-}
-
-pub(in crate::catalog) fn runs_javascript(document: &Document) -> bool {
-    document.iter().any(|(name, value)| {
-        RUNS_JAVASCRIPT.contains(&name.as_str())
-            || name.starts_with(INTERNAL)
-            || holds_javascript(value)
-    })
-}
-
-fn holds_javascript(value: &Bson) -> bool {
-    let is_in = |items: &Vec<Bson>| items.iter().any(holds_javascript);
-    value.as_document().is_some_and(runs_javascript) || value.as_array().is_some_and(is_in)
-}
-
 #[cfg(test)]
 mod tests {
-    use mongodb::bson::doc;
+    use std::collections::BTreeSet;
 
-    use super::*;
+    use datawicket_core::operation::{Risk, Trait};
+    use mongodb::bson::{Document, doc};
+
+    use crate::script::{Label, filter_label};
+
+    fn risk(filter: &Document) -> (Risk, BTreeSet<Trait>) {
+        let Label { risk, traits, .. } = filter_label(filter);
+        (risk, traits)
+    }
 
     #[test]
     fn only_javascript_is_more_than_reading() {
@@ -69,10 +50,15 @@ mod tests {
             doc! { "$expr": { "$function": run() } },
             doc! { "$expr": { "$gt": [1, { "$cond": [{ "$function": run() }, 1, 2] }] } },
             doc! { "$expr": { "$accumulator": {} } },
-            doc! { "$expr": { "$_internalJsEmit": {} } },
         ] {
             let expected = (Risk::Change, BTreeSet::from([Trait::HiddenEffects]));
             assert_eq!(risk(&filter), expected, "{filter}");
         }
+        // Runs JavaScript too, but only the server itself may use it
+        let expected = (Risk::High, BTreeSet::from([Trait::NotUnderstood]));
+        assert_eq!(
+            risk(&doc! { "$expr": { "$_internalJsEmit": {} } }),
+            expected
+        );
     }
 }

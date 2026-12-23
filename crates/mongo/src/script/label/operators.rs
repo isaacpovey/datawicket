@@ -18,6 +18,11 @@ pub(crate) fn filter_label(filter: &Document) -> Label {
     Operators { database: "" }.in_document(filter)
 }
 
+/// Whether nothing in it runs JavaScript, writes, or is unknown.
+pub(crate) fn only_reads(pipeline: &Document) -> bool {
+    filter_label(pipeline).risk == Risk::Read
+}
+
 /// Finds every operator at every depth, also where the server would refuse it.
 #[derive(Clone, Copy)]
 pub(super) struct Operators<'a> {
@@ -55,10 +60,7 @@ impl Operators<'_> {
                 self.target(into.unwrap_or(value))
                     .map_or_else(Label::not_understood, writing_to)
             }
-            _ if RUNS_JAVASCRIPT.contains(&name) => Label {
-                risk: Risk::Change,
-                ..Label::high(Trait::HiddenEffects)
-            },
+            _ if RUNS_JAVASCRIPT.contains(&name) => Label::runs_javascript(),
             _ if READS_COLLECTION.contains(&name) => self.read_from(value),
             _ if is_harmless(name) => Label::plain(Risk::Read),
             _ => Label::not_understood(),

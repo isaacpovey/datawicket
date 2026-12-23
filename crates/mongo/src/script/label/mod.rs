@@ -14,7 +14,9 @@ use datawicket_core::{
 };
 
 pub(crate) use commands::label;
-pub(crate) use operators::filter_label;
+pub(crate) use operators::{filter_label, only_reads};
+
+use crate::catalog::JavaScript;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Label {
@@ -44,6 +46,22 @@ impl Label {
         Self::high(Trait::NotUnderstood)
     }
 
+    /// At least a change, because nobody can say what the code does.
+    fn runs_javascript() -> Self {
+        Self {
+            risk: Risk::Change,
+            ..Self::high(Trait::HiddenEffects)
+        }
+    }
+
+    /// For the views that a command reads.
+    pub(crate) fn of_reading(views: JavaScript) -> Self {
+        match views {
+            JavaScript::Possible => Self::runs_javascript(),
+            JavaScript::Absent => Self::plain(Risk::Read),
+        }
+    }
+
     fn on(object: ObjectRef) -> Self {
         Self {
             objects: vec![object],
@@ -51,7 +69,7 @@ impl Label {
         }
     }
 
-    fn and(mut self, other: Self) -> Self {
+    pub(crate) fn and(mut self, other: Self) -> Self {
         self.risk = self.risk.max(other.risk);
         self.traits.extend(other.traits);
         let known = self.objects.len();

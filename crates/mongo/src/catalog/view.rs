@@ -5,12 +5,14 @@ use std::collections::BTreeSet;
 use mongodb::bson::{Bson, Document, RawDocument, RawDocumentBuf, doc};
 
 use super::{
-    browse::runs_javascript,
     error::{CatalogError, if_available},
     namespace::{CollectionKind, Namespace},
     read::{Command, Reader},
 };
-use crate::value::{to_bson, to_value};
+use crate::{
+    script::only_reads,
+    value::{to_bson, to_value},
+};
 
 /// The server follows views no deeper.
 const MAX_LEVELS: usize = 20;
@@ -23,7 +25,7 @@ const COLLECTION: [&str; 2] = ["from", "coll"];
 const DATABASE: &str = "db";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum JavaScript {
+pub(crate) enum JavaScript {
     Absent,
     /// It is there, or nobody can say.
     Possible,
@@ -89,7 +91,7 @@ fn read_by(listed: &RawDocument) -> Option<Names> {
     let options = listed.get_document("options").ok()?;
     let options = to_bson(&to_value(options.into()).ok()?).ok()?;
     let options = options.as_document()?;
-    if runs_javascript(options) {
+    if !only_reads(options) {
         return None;
     }
     let mut names = Names::from([options.get_str("viewOn").ok()?.to_owned()]);

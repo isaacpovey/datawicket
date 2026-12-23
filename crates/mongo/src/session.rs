@@ -368,6 +368,7 @@ mod tests {
             failures: Arc::new(Failures::of("localhost".to_owned())),
             catalog: Catalog::of("activity".to_owned()),
             pages: Semaphore::new(1),
+            scripts: Scripts::on("activity"),
             closed: CancellationToken::new(),
         };
         let _turn = session.pages.acquire().await.unwrap();

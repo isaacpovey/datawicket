@@ -4,14 +4,13 @@ use datawicket_core::{
     browse::{BrowseRequest, Page, PageContent},
     catalog::ObjectKind,
     engine::Gate,
-    operation::{Operation, Risk, Trait},
+    operation::Operation,
     value::Value,
 };
 use mongodb::bson::{Document, RawDocument, RawDocumentBuf, doc};
 
 use super::{
     filter,
-    label::risk,
     order::{Last, Order},
 };
 use crate::{
@@ -22,6 +21,7 @@ use crate::{
         read::{Command, Reader},
         view::{JavaScript, javascript},
     },
+    script::{Label, filter_label},
     value::{to_shell_text, to_value},
 };
 
@@ -98,14 +98,8 @@ impl Catalog {
         in_view: JavaScript,
     ) -> Result<Operation, CatalogError> {
         let object = &reading.request.object;
-        let (mut risk, mut traits) = risk(&reading.filter);
-        match in_view {
-            JavaScript::Possible => {
-                risk = risk.max(Risk::Change);
-                traits.insert(Trait::HiddenEffects);
-            }
-            JavaScript::Absent => {}
-        }
+        let Label { risk, traits, .. } =
+            filter_label(&reading.filter).and(Label::of_reading(in_view));
         Ok(Operation {
             summary: format!("find {}", Namespace::of(object)?.collection),
             source: self.source(reading)?,
