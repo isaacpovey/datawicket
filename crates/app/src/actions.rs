@@ -35,7 +35,7 @@ actions!(
     ]
 );
 
-/// Opens the tab at this position, counted from one as on the keyboard.
+/// Opens the tab at this position, counted from zero.
 #[derive(Debug, Clone, PartialEq, Action)]
 #[action(namespace = datawicket, no_json)]
 pub struct GoToTab(pub usize);
@@ -83,8 +83,8 @@ fn shortcuts() -> Vec<KeyBinding> {
         "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9",
     ]
     .into_iter()
-    .zip(1..)
-    .map(|(keys, number)| KeyBinding::new(keys, GoToTab(number), None));
+    .zip(0..)
+    .map(|(keys, position)| KeyBinding::new(keys, GoToTab(position), None));
     everywhere
         .into_iter()
         .chain(in_a_grid)

@@ -14,7 +14,6 @@ impl<T> Tabs<T> {
         }
     }
 
-    /// Adds a tab at the end and brings it to the front.
     pub fn open(&mut self, tab: T) {
         self.open.push(tab);
         self.active = self.open.len() - 1;

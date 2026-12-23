@@ -8,7 +8,8 @@ use datawicket_core::connection::TabId;
 use datawicket_ui::{ActiveTokens, Button, EmptyState, window_surface};
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, InteractiveElement,
-    IntoElement, ParentElement, Render, Styled, Window, div, prelude::FluentBuilder, px,
+    IntoElement, ParentElement, Render, ScrollHandle, Styled, Subscription, Window, div,
+    prelude::FluentBuilder, px,
 };
 use gpui_component::resizable::{ResizableState, h_resizable, resizable_panel};
 use tokio::sync::watch;
@@ -29,13 +30,22 @@ use crate::actions::{
 struct OpenTab {
     saved: SavedTab,
     view: Box<dyn View>,
+    focus: FocusHandle,
+    _scroll_on_focus: Subscription,
 }
 
-impl From<SavedTab> for OpenTab {
-    fn from(saved: SavedTab) -> Self {
+impl OpenTab {
+    fn new(saved: SavedTab, window: &mut Window, cx: &mut Context<Shell>) -> Self {
+        let focus = cx.focus_handle().tab_stop(true);
+        let id = saved.id;
         Self {
             view: open_view(saved.kind),
             saved,
+            // GPUI drops a redraw asked for while it reports a focus change, so ask afterwards.
+            _scroll_on_focus: cx.on_focus(&focus, window, move |_, window, cx| {
+                cx.defer_in(window, move |shell, _, cx| shell.scroll_to_tab(id, cx));
+            }),
+            focus,
         }
     }
 }
@@ -43,6 +53,7 @@ impl From<SavedTab> for OpenTab {
 /// The frame every screen sits in.
 pub struct Shell {
     tabs: Tabs<OpenTab>,
+    tab_scroll: ScrollHandle,
     sidebar: Panel,
     sidebar_split: Entity<ResizableState>,
     details: Panel,
@@ -64,11 +75,17 @@ impl Shell {
             .detach();
         // The sidebar asks which actions are handled, and the first frame is what answers that.
         cx.on_next_frame(window, |_, _, cx| cx.notify());
+        let tabs = saved
+            .tabs
+            .into_iter()
+            .map(|tab| OpenTab::new(tab, window, cx))
+            .collect();
+        let tabs = Tabs::restore(tabs, saved.active_tab);
+        let tab_scroll = ScrollHandle::new();
+        tab_scroll.scroll_to_item(tabs.active_position());
         Self {
-            tabs: Tabs::restore(
-                saved.tabs.into_iter().map(OpenTab::from).collect(),
-                saved.active_tab,
-            ),
+            tabs,
+            tab_scroll,
             sidebar: saved.sidebar,
             sidebar_split: new_split(cx),
             details: saved.details,
@@ -88,18 +105,27 @@ impl Shell {
         });
     }
 
-    fn changed(&self, window: &Window, cx: &mut Context<Self>) {
+    fn show_active_tab(&self, window: &Window, cx: &mut Context<Self>) {
+        self.tab_scroll.scroll_to_item(self.tabs.active_position());
         self.save(window);
         cx.notify();
     }
 
+    fn scroll_to_tab(&self, id: TabId, cx: &mut Context<Self>) {
+        if let Some(position) = self.tabs.iter().position(|tab| tab.saved.id == id) {
+            self.tab_scroll.scroll_to_item(position);
+            cx.notify();
+        }
+    }
+
     fn open_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.tabs.open(OpenTab::from(SavedTab {
+        let query = SavedTab {
             id: TabId::generate(),
             kind: TabKind::Query,
-        }));
+        };
+        self.tabs.open(OpenTab::new(query, window, cx));
         self.focus.focus(window, cx);
-        self.changed(window, cx);
+        self.show_active_tab(window, cx);
     }
 
     /// With no tab left to close, closes the window instead.
@@ -109,20 +135,31 @@ impl Shell {
             Some(tab) if tab.view.can_close(cx) => {
                 self.tabs.close_active();
                 self.focus.focus(window, cx);
-                self.changed(window, cx);
+                self.show_active_tab(window, cx);
             }
             Some(_) => {}
         }
     }
 
+    fn toggle_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.sidebar = self.sidebar.toggled();
+        self.sidebar_split = new_split(cx);
+        self.save(window);
+        cx.notify();
+    }
+
+    fn toggle_details(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.details = self.details.toggled();
+        self.details_split = new_split(cx);
+        self.save(window);
+        cx.notify();
+    }
+
     fn body(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let view = self.tabs.active().map(|tab| &tab.view);
-        let details = view
-            .and_then(|view| view.details(window, cx))
-            .unwrap_or_else(|| {
-                EmptyState::new("Nothing selected", "Select a row to see its details here.")
-                    .into_any_element()
-            });
+        let details = self
+            .details
+            .is_shown()
+            .then(|| self.details_content(window, cx));
         h_resizable("body")
             .with_state(&self.details_split)
             .child(resizable_panel().child(self.content(window, cx)))
@@ -132,7 +169,7 @@ impl Shell {
                     .size_range(px(240.)..px(560.))
                     .fixed()
                     .visible(self.details.is_shown())
-                    .child(details),
+                    .children(details),
             )
             .on_resize(
                 cx.listener(|shell, panels: &Entity<ResizableState>, window, cx| {
@@ -142,6 +179,16 @@ impl Shell {
                     }
                 }),
             )
+    }
+
+    fn details_content(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.tabs
+            .active()
+            .and_then(|tab| tab.view.details(window, cx))
+            .unwrap_or_else(|| {
+                EmptyState::new("Nothing selected", "Select a row to see its details here.")
+                    .into_any_element()
+            })
     }
 
     fn content(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -221,18 +268,14 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &NewQuery, window, cx| shell.open_query(window, cx)))
             .on_action(cx.listener(|shell, _: &CloseTab, window, cx| shell.close_tab(window, cx)))
             .on_action(cx.listener(|shell, tab: &GoToTab, window, cx| {
-                shell.tabs.activate(tab.0 - 1);
-                shell.changed(window, cx);
+                shell.tabs.activate(tab.0);
+                shell.show_active_tab(window, cx);
             }))
             .on_action(cx.listener(|shell, _: &ToggleSidebar, window, cx| {
-                shell.sidebar = shell.sidebar.toggled();
-                shell.sidebar_split = new_split(cx);
-                shell.changed(window, cx);
+                shell.toggle_sidebar(window, cx);
             }))
             .on_action(cx.listener(|shell, _: &ToggleDetails, window, cx| {
-                shell.details = shell.details.toggled();
-                shell.details_split = new_split(cx);
-                shell.changed(window, cx);
+                shell.toggle_details(window, cx);
             }))
             .on_action(|_: &CloseWindow, window, _| window.remove_window())
             .on_action(|_: &Minimize, window, _| window.minimize_window())
@@ -243,7 +286,11 @@ impl Render for Shell {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{TestAppContext, VisualTestContext};
+    use std::{cell::Cell, rc::Rc};
+
+    use datawicket_core::connection::Environment;
+    use datawicket_ui::{Icon, IconName};
+    use gpui::{Modifiers, SharedString, TestAppContext, VisualTestContext, point, size};
 
     use super::*;
     use crate::actions;
@@ -272,6 +319,14 @@ mod tests {
         }
     }
 
+    fn twenty_tabs() -> SavedLayout {
+        SavedLayout {
+            tabs: (0..20).map(|_| query()).collect(),
+            active_tab: 19,
+            ..SavedLayout::default()
+        }
+    }
+
     #[gpui::test]
     fn shortcuts_open_reach_and_close_tabs(cx: &mut TestAppContext) {
         let (_, saved, cx) = open_shell(SavedLayout::default(), cx);
@@ -291,6 +346,89 @@ mod tests {
         cx.simulate_keystrokes("alt-cmd-b");
         let widths = shell.read_with(cx, |shell, cx| shell.details_split.read(cx).sizes().clone());
         assert_eq!(widths[1], SavedLayout::default().details.width);
+    }
+
+    /// Counts how often its details are built.
+    struct CountsDetails(Rc<Cell<usize>>);
+
+    impl View for CountsDetails {
+        fn title(&self, _: &App) -> SharedString {
+            "orders".into()
+        }
+
+        fn logo(&self, _: &App) -> Icon {
+            IconName::Table.into()
+        }
+
+        fn environment(&self, _: &App) -> Option<Environment> {
+            None
+        }
+
+        fn can_close(&self, _: &App) -> bool {
+            true
+        }
+
+        fn render(&self, _: &mut Window, _: &mut App) -> AnyElement {
+            div().into_any_element()
+        }
+
+        fn footer(&self, _: &mut Window, _: &mut App) -> Option<AnyElement> {
+            None
+        }
+
+        fn details(&self, _: &mut Window, _: &mut App) -> Option<AnyElement> {
+            self.0.set(self.0.get() + 1);
+            None
+        }
+    }
+
+    #[gpui::test]
+    fn details_are_built_only_while_their_panel_is_shown(cx: &mut TestAppContext) {
+        let (shell, _, cx) = open_shell(SavedLayout::default(), cx);
+        let built = Rc::new(Cell::new(0));
+        shell.update_in(cx, |shell, window, cx| {
+            shell.tabs.open(OpenTab {
+                view: Box::new(CountsDetails(built.clone())),
+                ..OpenTab::new(query(), window, cx)
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(built.get(), 0);
+
+        cx.simulate_keystrokes("alt-cmd-b");
+        assert!(built.get() > 0);
+    }
+
+    #[gpui::test]
+    fn the_buttons_stay_in_the_window_however_many_tabs_are_open(cx: &mut TestAppContext) {
+        let (_, saved, cx) = open_shell(twenty_tabs(), cx);
+        cx.simulate_resize(size(px(880.), px(520.)));
+        cx.run_until_parked();
+        cx.simulate_click(point(px(880. - 26.), px(22.)), Modifiers::none());
+        assert!(saved.borrow().details.is_shown());
+    }
+
+    #[gpui::test]
+    fn the_tab_in_front_or_with_the_keyboard_is_scrolled_into_view(cx: &mut TestAppContext) {
+        let (shell, _, cx) = open_shell(twenty_tabs(), cx);
+        cx.update(|window, _| window.activate_window());
+        let assert_visible = |cx: &mut VisualTestContext, position| {
+            let scroll = shell.read_with(cx, |shell, _| shell.tab_scroll.clone());
+            let tab = scroll.bounds_for_item(position).unwrap() + scroll.offset();
+            assert_eq!(scroll.bounds().intersect(&tab), tab, "tab {position}");
+        };
+        assert_visible(cx, 19);
+        cx.simulate_keystrokes("cmd-1");
+        assert_visible(cx, 0);
+        cx.simulate_keystrokes("cmd-t");
+        assert_visible(cx, 20);
+        cx.simulate_keystrokes("cmd-w");
+        assert_visible(cx, 19);
+
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        assert_visible(cx, 0);
     }
 
     #[gpui::test]

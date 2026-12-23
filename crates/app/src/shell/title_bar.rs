@@ -1,7 +1,7 @@
 use datawicket_ui::{ActiveTokens, Button, IconName, Selection, Tab};
 use gpui::{
-    App, Context, Div, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Styled,
-    Window, div, px,
+    App, Context, Div, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use super::Shell;
@@ -10,6 +10,9 @@ use crate::actions::{GoToTab, NewQuery, ToggleDetails, button_for};
 pub const HEIGHT: Pixels = px(44.);
 /// Room for the close, minimise and zoom buttons when no sidebar is behind them.
 const WINDOW_BUTTONS_WIDTH: Pixels = px(84.);
+/// Always left empty beside the tabs, so a full tab bar can still move the window.
+const DRAG_AREA_MIN_WIDTH: Pixels = px(40.);
+const TAB_GAP: Pixels = px(2.);
 
 /// Moves the window, as the title bar it replaces would.
 pub fn drag_area() -> Div {
@@ -33,18 +36,27 @@ pub fn tab_bar(shell: &Shell, window: &Window, cx: &Context<Shell>) -> impl Into
         .flex_none()
         .flex()
         .items_center()
-        .gap(px(2.))
+        .gap(TAB_GAP)
         .pl(left)
         .pr(px(12.))
         .border_b_1()
         .border_color(tokens.line)
-        .children(tabs(shell, cx))
+        .child(
+            div()
+                .id("tabs")
+                .min_w_0()
+                .flex()
+                .gap(TAB_GAP)
+                .overflow_x_scroll()
+                .track_scroll(&shell.tab_scroll)
+                .children(tabs(shell, cx)),
+        )
         .child(button_for(
             NewQuery,
             Button::icon_only(IconName::Plus, "New query"),
             window,
         ))
-        .child(drag_area().flex_1().h_full())
+        .child(drag_area().flex_1().min_w(DRAG_AREA_MIN_WIDTH).h_full())
         .child(button_for(
             ToggleDetails,
             Button::icon_only(IconName::DetailsPanel, "Show or hide details"),
@@ -59,9 +71,10 @@ fn tabs(shell: &Shell, cx: &App) -> Vec<Tab> {
         .enumerate()
         .map(|(position, open)| {
             let tab = Tab::new(("tab", position), open.view.title(cx), open.view.logo(cx))
+                .focus_handle(&open.focus)
                 .selection(Selection::from(position == shell.tabs.active_position()))
                 .on_click(move |_, window, cx| {
-                    window.dispatch_action(Box::new(GoToTab(position + 1)), cx);
+                    window.dispatch_action(Box::new(GoToTab(position)), cx);
                 });
             match open.view.environment(cx) {
                 Some(environment) => tab.environment(environment),
