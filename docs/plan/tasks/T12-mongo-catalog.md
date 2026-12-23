@@ -18,9 +18,19 @@ Work out a schema for data that does not declare one.
 - Indexes with definition, size and use, from `listIndexes` and `$indexStats`.
 - Validator rules, if the collection has any, as constraints.
 - Relations: suggest one when a field is named like a collection (`userId` to `users`), both are ObjectIds, and at least 8 of 10 sampled values exist there. Mark these as guesses.
-- `browse()`: page by sort value and `_id`. The filter is relaxed JSON or mongosh syntax, read as data and never run as code. dbflux's `relaxed_json.rs` rewrites text until a JSON parser takes it, so it cannot refuse a call or a repeated field. Only its test cases are used. A view or time series has no `_id` to count on, so it shows the first page only. Known limit: sorting by a field other than `_id` uses no index, so each page sorts every document that the filter finds.
+- `browse()`: page by sort value and `_id`. The filter is relaxed JSON or mongosh syntax, read as data and never run as code. dbflux's `relaxed_json.rs` rewrites text until a JSON parser takes it, so it cannot refuse a call or a repeated field. Only its test cases are used. A view or time series has no `_id` to count on, so it shows the first page only. The server works out the value to sort by, with its own rules for arrays and missing fields, and sends it after each document as a result of its own. Together they could be over the server's 16 MB for one result.
+- Views: the server runs JavaScript in a view's pipeline without a time limit. So before a view is browsed or sampled, read its pipeline and those of every view it leads to. With JavaScript, or when a pipeline cannot be read, browsing it is a `Change` with `HiddenEffects`, and it shows no fields.
 - `definition()` gives the pipeline of a view and `None` for collections.
-- `completion_data()` for T19, for the collections asked for. Keep samples in memory for 10 minutes per collection, 64 MiB in total.
+- `completion_data()` for T19, for the collections asked for. Keep samples in memory for 10 minutes per collection, 64 MiB in total. That limit counts an estimate for each sample, not what the allocator gives it.
+
+## Known limits
+
+- Sorting by a field other than `_id` uses no index, so each page sorts every document that the filter finds.
+- Sorting by `a.0` finds a field named `0`, but not the first item of an array, unlike `sort()` in a script.
+- `browse_source()` cannot ask the server, so for a time series it gives a script that sorts by `_id`, as for any collection. The page itself is not sorted.
+- Someone can replace a collection or view between the check for JavaScript and the read.
+- The driver takes the largest message it reads from what the server says about itself. So a hostile server can make it read more than 48 MB, 300 MB for example, before our own limits apply.
+- A document is decoded without a pause. One of 16 MB can take over a second.
 
 ## Done when
 
