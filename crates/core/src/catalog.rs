@@ -49,11 +49,21 @@ pub struct Field {
     pub nullable: bool,
     pub default: Option<String>,
     pub in_primary_key: bool,
-    /// Share of sampled documents that have the field, from 0.0 to 1.0.
+    /// How often it is there within its parent, from 0.0 to 1.0. The parent is a sampled document,
+    /// or an object inside one.
     pub presence: f64,
     pub examples: Vec<Value>,
+    /// Of the numbers and dates in a sample.
+    pub range: Option<ValueRange>,
     /// Labels of a Postgres enum.
     pub allowed_values: Vec<String>,
+}
+
+/// In the order that the server sorts by.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ValueRange {
+    pub smallest: Value,
+    pub largest: Value,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -75,10 +85,20 @@ pub struct Index {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Relation {
     pub name: String,
+    pub source: RelationSource,
     pub from: ObjectRef,
     pub from_fields: Vec<String>,
     pub to: ObjectRef,
     pub to_fields: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelationSource {
+    /// The server keeps to it.
+    Declared,
+    /// Names and sampled values suggest it.
+    Guessed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

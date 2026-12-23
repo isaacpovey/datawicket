@@ -1,5 +1,6 @@
 mod cache;
 mod example;
+mod range;
 mod tally;
 #[cfg(test)]
 mod tests;

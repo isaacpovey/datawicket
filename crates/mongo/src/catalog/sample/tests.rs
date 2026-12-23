@@ -4,7 +4,7 @@ use std::{
 };
 
 use datawicket_core::{
-    catalog::{Field, ObjectKind},
+    catalog::{Field, ObjectKind, ValueRange},
     value::Value,
 };
 use mongodb::bson::{
@@ -195,6 +195,96 @@ fn five_different_short_examples() {
     assert_eq!(
         examples(vec![long[2..].into(), long.as_str().into()]),
         [text(&"é".repeat(80)), text(&("é".repeat(79) + "…"))]
+    );
+}
+
+/// Each is smaller than the next.
+fn numbers_and_dates() -> Vec<Bson> {
+    let decimal = |text: &str| Bson::Decimal128(text.parse().unwrap());
+    let large = 9_007_199_254_740_993_i64;
+    vec![
+        f64::NAN.into(),
+        f64::NEG_INFINITY.into(),
+        decimal("-1E+6000"),
+        f64::MIN.into(),
+        (-large).into(),
+        (-9_007_199_254_740_992.0).into(),
+        Bson::Int32(-20),
+        decimal("-3.5"),
+        (-3.25).into(),
+        decimal("-1E-6000"),
+        Bson::Int64(0),
+        f64::from_bits(1).into(),
+        decimal("0.1"),
+        // A little more than a tenth
+        0.1.into(),
+        Bson::Int32(1),
+        decimal("9007199254740991.5"),
+        9_007_199_254_740_992.0.into(),
+        large.into(),
+        1e300.into(),
+        decimal("1E+301"),
+        f64::INFINITY.into(),
+        Bson::DateTime(DateTime::from_millis(-1)),
+        Bson::DateTime(DateTime::MAX),
+    ]
+}
+
+#[test]
+fn the_range_covers_numbers_and_dates() {
+    let range = |values: Vec<&Bson>| {
+        let documents: Vec<_> = values
+            .iter()
+            .map(|value| raw(&doc! { "a": *value }))
+            .collect();
+        fields(&documents).remove(0).range
+    };
+    for pair in numbers_and_dates().windows(2) {
+        let [smallest, largest] = pair else { panic!() };
+        let expected = format!("{:?}", (range(vec![smallest]), range(vec![largest])));
+        for both in [vec![smallest, largest], vec![largest, smallest]] {
+            let found = range(both).unwrap();
+            let alone = |value: Value| {
+                Some(ValueRange {
+                    smallest: value.clone(),
+                    largest: value,
+                })
+            };
+            let found = format!("{:?}", (alone(found.smallest), alone(found.largest)));
+            assert_eq!(found, expected);
+        }
+    }
+    let zeros = [
+        Bson::Int32(0),
+        (-0.0).into(),
+        Bson::Decimal128("0E+3".parse().unwrap()),
+    ];
+    let zeros = range(zeros.iter().collect()).unwrap();
+    assert_eq!(
+        (zeros.smallest, zeros.largest),
+        (Value::Int32(0), Value::Int32(0))
+    );
+    assert_eq!(range(vec![&"5".into(), &Bson::Null, &true.into()]), None);
+}
+
+#[test]
+fn the_range_covers_arrays_and_maps() {
+    let range = |smallest, largest| {
+        Some(ValueRange {
+            smallest: Value::Int32(smallest),
+            largest: Value::Int32(largest),
+        })
+    };
+    let counts = (0..300).map(|id| (format!("id{id}"), Bson::Int32(id - 7)));
+    let document = doc! {
+        "sizes": [5, "x", 2, 9],
+        "items": [{ "qty": 3 }, { "qty": 1 }],
+        "counts": mongodb::bson::Document::from_iter(counts),
+    };
+    let ranges = fields(&[raw(&document)]).into_iter().map(|it| it.range);
+    assert_eq!(
+        ranges.collect::<Vec<_>>(),
+        [range(2, 9), None, range(1, 3), None, range(-7, 292)]
     );
 }
 

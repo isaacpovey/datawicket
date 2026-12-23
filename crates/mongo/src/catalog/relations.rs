@@ -1,7 +1,7 @@
 use std::{collections::HashMap, time::Duration};
 
 use datawicket_core::{
-    catalog::{ObjectKind, ObjectRef, Relation},
+    catalog::{ObjectKind, ObjectRef, Relation, RelationSource},
     value::Value,
 };
 use futures_util::{StreamExt, TryStreamExt, stream};
@@ -28,7 +28,7 @@ struct Guess {
 }
 
 /// Fields that hold the ids of documents in the collection they are named after. MongoDB does
-/// not declare relations, so their names say that they are guesses.
+/// not declare relations.
 pub(super) async fn guesses(
     reader: Reader<'_>,
     object: &ObjectRef,
@@ -114,7 +114,8 @@ async fn is_right(reader: Reader<'_>, guess: &Guess) -> Result<bool, CatalogErro
 
 fn relation(guess: Guess, object: &ObjectRef) -> Relation {
     Relation {
-        name: format!("{} (guess)", guess.field),
+        name: guess.field.clone(),
+        source: RelationSource::Guessed,
         from: object.clone(),
         from_fields: vec![guess.field],
         to: guess.target.object(ObjectKind::Collection),

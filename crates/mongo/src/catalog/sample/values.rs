@@ -8,6 +8,7 @@ use mongodb::bson::{RawBsonRef, RawDocument, raw::RawElement, spec::ElementType}
 
 use super::{
     example::{bytes, is_same, shortened},
+    range::Range,
     tally::{Documents, Place, Space},
 };
 use crate::value::to_value;
@@ -25,6 +26,7 @@ pub(super) struct Values {
     types: Types,
     in_arrays: Types,
     examples: Vec<Value>,
+    range: Range,
     /// The ones it holds itself and the ones in its arrays.
     documents: Option<Box<Documents>>,
 }
@@ -62,6 +64,7 @@ impl Values {
         if let Some(document) = value.as_document() {
             return self.add_document(document, place);
         }
+        self.range.add(value);
         // The server looks for a path in arrays, but not in arrays inside those
         let is_example = !matches!(
             value,
@@ -96,6 +99,7 @@ impl Values {
     pub(super) fn merge(&mut self, other: Self) {
         self.types.merge(other.types);
         self.in_arrays.merge(other.in_arrays);
+        self.range.merge(&other.range);
         for example in other.examples {
             let is_new = !self.examples.iter().any(|known| is_same(known, &example));
             if is_new && self.examples.len() < KEPT_EXAMPLES {
@@ -121,6 +125,7 @@ impl Values {
             default: None,
             presence,
             examples: shown,
+            range: self.range.into_values(),
             allowed_values: vec![],
         };
         let sampled = Sampled {

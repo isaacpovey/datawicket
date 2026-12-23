@@ -4,10 +4,15 @@ use std::{
 };
 
 use datawicket_core::{
-    catalog::{CatalogObject, Field, ObjectDetail, ObjectKind, ObjectRef},
+    catalog::{
+        CatalogObject, Field, ObjectDetail, ObjectKind, ObjectRef, RelationSource, ValueRange,
+    },
     engine::{EngineError, Session},
     value::Value,
 };
+
+use datawicket_mongo::to_value;
+use mongodb::bson::{Bson, Document, RawDocument, bson, doc};
 
 use super::{
     on_each_version,
@@ -18,6 +23,7 @@ use crate::support::{direct, target};
 on_each_version!(
     the_seed_looks_like_the_mock_up,
     every_kind_of_collection,
+    ranges_are_in_the_order_of_the_server,
     a_million_documents,
 );
 
@@ -108,6 +114,37 @@ async fn the_seed_looks_like_the_mock_up(version: &str) {
     indexes_and_relations(&carts);
     listed_with_storage(&session.catalog().await.unwrap());
     completes(&*session).await;
+    smallest_and_largest(&server, &*session).await;
+}
+
+/// The mock-up shows the range of the whole collection, so this reads the few carts around it.
+async fn smallest_and_largest(server: &Server, session: &dyn Session) {
+    server
+        .script(
+            "db.createView('around', 'carts', [{ $match: { $or: [
+               { total: { $lt: 10 } }, { total: { $gt: 5000 } },
+             ] } }])",
+        )
+        .await;
+    let around = session.describe(&view("around")).await.unwrap();
+    assert!(around.sampled_documents < Some(1000));
+    let range = |path: &[&str]| field(&around, path).range.clone();
+    assert_eq!(
+        range(&["total"]),
+        Some(ValueRange {
+            smallest: Value::Double(0.0),
+            largest: Value::Double(18420.0),
+        })
+    );
+    assert!(matches!(
+        range(&["updatedAt"]),
+        Some(ValueRange {
+            smallest: Value::TimestampTz(first),
+            largest: Value::TimestampTz(last),
+        }) if first < last
+    ));
+    assert_eq!(range(&["status"]), None);
+    assert_eq!(range(&["shipping"]), None);
 }
 
 fn indexes_and_relations(carts: &ObjectDetail) {
@@ -118,7 +155,7 @@ fn indexes_and_relations(carts: &ObjectDetail) {
     };
     assert_eq!(relation.from_fields, ["userId"]);
     assert_eq!(relation.to, collection("users"));
-    assert!(relation.name.ends_with("(guess)"));
+    assert_eq!(relation.source, RelationSource::Guessed);
 }
 
 fn listed_with_storage(catalog: &[CatalogObject]) {
@@ -243,6 +280,70 @@ fn kinds(catalog: &[CatalogObject]) {
     assert_eq!(readings.object, collection("readings"));
     assert_eq!(readings.estimated_rows, None);
     assert!(readings.size_bytes > Some(0));
+}
+
+/// Two of these are in each field, so the server has to say which one is smaller.
+const NUMBERS: &str = r#"
+const values = [
+  NumberDecimal("NaN"), NaN, -Infinity, NumberDecimal("-1E+6000"), NumberLong("-9007199254740993"),
+  Double(-9007199254740992), NumberInt(-20), NumberDecimal("-3.5"), Double(-3.25), NumberDecimal("-1E-6000"),
+  NumberLong(0), Double(5e-324), NumberDecimal("0.1"), Double(0.1), NumberInt(1),
+  NumberDecimal("9007199254740991.5"), Double(9007199254740992), NumberLong("9007199254740993"), Double(1e300),
+  NumberDecimal("1E+301"), Infinity, new Date(-1), new Date(5),
+];
+const fields = values.flatMap((left, first) => values.slice(first + 1).map((right, second) =>
+  [`f${first}_${first + 1 + second}`, left, right]));
+// NaN of either type is the same value
+const pairs = fields.filter(([name]) => name !== "f0_1");
+const document = (side) => Object.fromEntries(pairs.map((pair) => [pair[0], pair[side]]));
+db.numbers.insertMany([document(1), document(2)]);
+"#;
+
+async fn ranges_are_in_the_order_of_the_server(version: &str) {
+    let server = Server::start(version, Access::Open).await;
+    server.script(NUMBERS).await;
+    let session = ready(direct(target(vec![server.address().await])), None).await;
+    let numbers = session.describe(&collection("numbers")).await.unwrap();
+    let fields: Vec<_> = numbers
+        .fields
+        .iter()
+        .filter(|it| it.path != ["_id"])
+        .collect();
+    assert_eq!(fields.len(), 23 * 22 / 2 - 1);
+
+    let of_each = |operator: &str| -> Document {
+        let one = |field: &&Field| {
+            let name = field.path.concat();
+            let path = format!("${name}");
+            (name, bson!({ operator: path }))
+        };
+        fields
+            .iter()
+            .map(one)
+            .chain([("_id".to_owned(), Bson::Null)])
+            .collect()
+    };
+    let server_says = async |operator: &str| {
+        let group = doc! { "$group": of_each(operator) };
+        let activity = server.driver().await.database("activity");
+        let numbers = activity.collection::<Document>("numbers");
+        let mut answers = numbers.aggregate([group]).await.unwrap();
+        assert!(answers.advance().await.unwrap());
+        answers.current().to_owned()
+    };
+    let (smallest, largest) = (server_says("$min").await, server_says("$max").await);
+    let value = |answer: &RawDocument, name: &str| to_value(answer.get(name).unwrap().unwrap());
+    for field in fields {
+        let name = field.path.concat();
+        let expected = (
+            value(&smallest, &name).unwrap(),
+            value(&largest, &name).unwrap(),
+        );
+        let range = field.range.clone().unwrap();
+        // As text, because not a number is not equal to itself
+        let found = format!("{:?}", (range.smallest, range.largest));
+        assert_eq!(found, format!("{expected:?}"), "{name}");
+    }
 }
 
 async fn rules(session: &dyn Session) {
