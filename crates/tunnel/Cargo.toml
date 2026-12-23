@@ -7,5 +7,39 @@ license.workspace = true
 [features]
 integration = []
 
+[dependencies]
+aws-lc-rs.workspace = true
+datawicket-core.workspace = true
+glob.workspace = true
+russh = { workspace = true, features = [
+    "aws-lc-rs",
+    "cipher-aes-ctr",
+    "cipher-aes-gcm",
+    "kex-dh",
+    "kex-mlkem",
+    "key-ecdsa",
+    "key-encryption",
+    "key-rsa",
+] }
+rustix.workspace = true
+secrecy.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = [
+    "io-util",
+    "macros",
+    "net",
+    "process",
+    "rt",
+    "signal",
+    "time",
+] }
+tokio-util = { workspace = true, features = ["rt"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+testcontainers.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
+
 [lints]
 workspace = true
