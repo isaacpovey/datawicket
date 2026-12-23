@@ -23,6 +23,7 @@ on_each_version!(
     waiting_counts_for_a_preview,
     connections_open_when_needed,
     never_more_than_four_connections,
+    the_next_connection_waits_for_the_stopped_one,
 );
 
 const SOON: Duration = Duration::from_secs(5);
@@ -181,6 +182,31 @@ async fn never_more_than_four_connections(server: Server) {
     until(&watcher, ("state = 'active'", 0)).await;
     let saved = timeout(SOON, console.save(vec![close(1)])).await;
     assert_eq!(saved.unwrap(), Ok(()));
+}
+
+/// The first page goes on for a second after its cancel.
+async fn the_next_connection_waits_for_the_stopped_one(server: Server) {
+    let (shop, console) = with_orders(server).await;
+    let stubborn = "create function stubborn() returns boolean language plpgsql stable as $$ begin
+        perform pg_sleep(600); return true;
+        exception when query_canceled then perform pg_sleep(1); return true; end $$";
+    shop.admin.batch_execute(stubborn).await.unwrap();
+    let slow = page("stubborn()");
+    tokio::select! {
+        page = console.session.browse(&slow) => panic!("{page:?}"),
+        () = until(&shop.admin, ("wait_event = 'PgSleep'", 1)) => {}
+    }
+    let next = page("true");
+    let mut next = pin!(timeout(SOON, console.session.browse(&next)));
+    loop {
+        tokio::select! {
+            page = &mut next => {
+                page.unwrap().unwrap();
+                break;
+            }
+            open = count(&shop.admin, "true") => assert!(open <= 2, "{open}"),
+        }
+    }
 }
 
 async fn drop_after<T>(moment: Duration, call: impl Future<Output = T>) {

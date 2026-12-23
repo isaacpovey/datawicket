@@ -54,7 +54,7 @@ Issue numbers match task numbers: T05 is #5. T29 was added later and is #41. Eve
 | [#8](https://github.com/isaacpovey/datawicket/issues/8) | [T08 UI kit and app shell](tasks/T08-ui-shell.md) | T01 | L |
 | [#9](https://github.com/isaacpovey/datawicket/issues/9) | [T09 Agent identity, socket and bridge](tasks/T09-identity.md) | T01 | L |
 | | **Wave 2: engines complete** | | |
-| [#10](https://github.com/isaacpovey/datawicket/issues/10) | [T10 Postgres catalog](tasks/T10-postgres-catalog.md) | T05 | M |
+| [#10](https://github.com/isaacpovey/datawicket/issues/10) | [T10 Postgres catalog](tasks/T10-postgres-catalog.md) | T05, T11 | M |
 | [#11](https://github.com/isaacpovey/datawicket/issues/11) | [T11 Postgres risk, preview and edits](tasks/T11-postgres-risk.md) | T05 | L |
 | [#12](https://github.com/isaacpovey/datawicket/issues/12) | [T12 MongoDB catalog and sampling](tasks/T12-mongo-catalog.md) | T06 | M |
 | [#13](https://github.com/isaacpovey/datawicket/issues/13) | [T13 MongoDB playground engine](tasks/T13-mongo-scripts.md) | T06, T07 | L |
