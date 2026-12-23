@@ -12,6 +12,8 @@ mod connect;
 #[cfg(feature = "integration")]
 mod integration;
 #[cfg(test)]
+mod memory;
+#[cfg(test)]
 mod support;
 #[cfg(test)]
 mod url;

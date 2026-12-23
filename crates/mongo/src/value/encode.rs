@@ -1,8 +1,8 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use datawicket_core::value::Value;
 use mongodb::bson::{
-    Binary, Bson, DateTime, Decimal128, Document, JavaScriptCodeWithScope, RawDocument,
-    RawDocumentBuf, Regex, Timestamp, oid::ObjectId, raw::cstr, spec::BinarySubtype,
+    Binary, Bson, DateTime, Decimal128, Document, JavaScriptCodeWithScope, RawArray, RawBsonRef,
+    RawDocument, RawDocumentBuf, Regex, Timestamp, oid::ObjectId, raw::cstr, spec::BinarySubtype,
 };
 use percent_encoding::percent_decode_str;
 use time::OffsetDateTime;
@@ -72,7 +72,6 @@ impl Depth {
         .ok_or_else(|| invalid(type_name))
     }
 
-    /// The scope is decoded like any other document, so its depth and field names are checked.
     fn encode_code_with_scope(self, text: &str) -> Result<Bson, ValueError> {
         let malformed = || invalid(tag::CODE_WITH_SCOPE);
         let (scope, code) = text.split_once(':').ok_or_else(malformed)?;
@@ -80,8 +79,55 @@ impl Depth {
         let scope = RawDocument::from_bytes(&scope).or(Err(malformed()))?;
         Ok(Bson::JavaScriptCodeWithScope(JavaScriptCodeWithScope {
             code: code.to_owned(),
-            scope: self.encode_document(&self.decode_document(scope)?)?,
+            scope: self.copy_document(scope)?,
         }))
+    }
+
+    /// The driver's own conversion copies everything below each level before it goes deeper, so
+    /// nesting would multiply the memory a large value takes. It also sorts regex options.
+    fn copy(self, value: RawBsonRef<'_>) -> Result<Bson, ValueError> {
+        if let Some(document) = value.as_document() {
+            return self.copy_document(document).map(Bson::Document);
+        }
+        if let Some(array) = value.as_array() {
+            return self.copy_array(array).map(Bson::Array);
+        }
+        if let Some(code) = value.as_javascript_with_scope() {
+            return Ok(Bson::JavaScriptCodeWithScope(JavaScriptCodeWithScope {
+                code: code.code.to_owned(),
+                scope: self.copy_document(code.scope)?,
+            }));
+        }
+        if let Some(regex) = value.as_regex() {
+            return Ok(Bson::RegularExpression(Regex {
+                pattern: regex.pattern.to_owned(),
+                options: regex.options.to_owned(),
+            }));
+        }
+        value.try_into().or(Err(ValueError::Malformed))
+    }
+
+    fn copy_array(self, array: &RawArray) -> Result<Vec<Bson>, ValueError> {
+        let inside = self.deeper()?;
+        array
+            .into_iter()
+            .map(|item| inside.copy(item.or(Err(ValueError::Malformed))?))
+            .collect()
+    }
+
+    fn copy_document(self, raw: &RawDocument) -> Result<Document, ValueError> {
+        let inside = self.deeper()?;
+        let mut document = Document::new();
+        for field in raw {
+            let (name, value) = field.or(Err(ValueError::Malformed))?;
+            if document
+                .insert(name.as_str(), inside.copy(value)?)
+                .is_some()
+            {
+                return Err(ValueError::RepeatedField);
+            }
+        }
+        Ok(document)
     }
 }
 

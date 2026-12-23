@@ -3,17 +3,40 @@ use std::fmt::{self, Display, Formatter};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use datawicket_core::value::Value;
 use mongodb::bson::{
-    Binary, Bson, DateTime, DbPointer, Document, raw::RawBson, spec::BinarySubtype,
+    Binary, Bson, DateTime, DbPointer, Document, JavaScriptCodeWithScope, raw::RawBson,
+    spec::BinarySubtype,
 };
 use time::format_description::well_known::Rfc3339;
 use uuid::Uuid;
 
 use super::{ValueError, decode, to_bson};
 
+/// How far from 1970 a JavaScript date reaches, in milliseconds.
+const LAST_SHELL_DATE: u64 = 8_640_000_000_000_000;
+
 /// The value as it would be typed into mongosh. It has nothing for the long deprecated
 /// `undefined` and `DBPointer`, so those come out as the old `mongo` shell wrote them.
 pub fn to_shell_text(value: &Value) -> Result<String, ValueError> {
-    Ok(Shell(&to_bson(value)?).to_string())
+    let bson = to_bson(value)?;
+    check_dates(&bson)?;
+    Ok(Shell(&bson).to_string())
+}
+
+fn check_dates(bson: &Bson) -> Result<(), ValueError> {
+    if let Bson::DateTime(date) = bson
+        && date.timestamp_millis().unsigned_abs() > LAST_SHELL_DATE
+    {
+        return Err(ValueError::NoShellDate);
+    }
+    if let Bson::Array(items) = bson {
+        return items.iter().try_for_each(check_dates);
+    }
+    if let Bson::Document(fields)
+    | Bson::JavaScriptCodeWithScope(JavaScriptCodeWithScope { scope: fields, .. }) = bson
+    {
+        return fields.values().try_for_each(check_dates);
+    }
+    Ok(())
 }
 
 struct Shell<'a>(&'a Bson);

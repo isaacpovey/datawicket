@@ -33,10 +33,11 @@ impl Depth {
                 format!("{}:{}", value.time, value.increment),
             ),
             RawBsonRef::JavaScriptCode(value) => tagged(tag::CODE, value.to_owned()),
-            RawBsonRef::JavaScriptCodeWithScope(value) => tagged(
-                tag::CODE_WITH_SCOPE,
-                format!("{}:{}", STANDARD.encode(value.scope.as_bytes()), value.code),
-            ),
+            RawBsonRef::JavaScriptCodeWithScope(value) => {
+                self.check_document(value.scope)?;
+                let scope = STANDARD.encode(value.scope.as_bytes());
+                tagged(tag::CODE_WITH_SCOPE, format!("{scope}:{}", value.code))
+            }
             RawBsonRef::Symbol(value) => tagged(tag::SYMBOL, value.to_owned()),
             RawBsonRef::MinKey => tagged(tag::MIN_KEY, tag::MIN_KEY.to_owned()),
             RawBsonRef::MaxKey => tagged(tag::MAX_KEY, tag::MAX_KEY.to_owned()),
@@ -56,10 +57,7 @@ impl Depth {
             .collect()
     }
 
-    pub(super) fn decode_document(
-        self,
-        document: &RawDocument,
-    ) -> Result<Vec<(String, Value)>, ValueError> {
+    fn decode_document(self, document: &RawDocument) -> Result<Vec<(String, Value)>, ValueError> {
         let inside = self.deeper()?;
         document
             .into_iter()
@@ -68,6 +66,29 @@ impl Depth {
                 Ok((name.as_str().to_owned(), inside.decode(value)?))
             })
             .collect()
+    }
+
+    /// A scope is shown as its bytes, so nothing else looks inside it.
+    fn check_document(self, document: &RawDocument) -> Result<(), ValueError> {
+        let inside = self.deeper()?;
+        document.into_iter().try_for_each(|field| {
+            let (_, value) = field.or(Err(ValueError::Malformed))?;
+            inside.check(value)
+        })
+    }
+
+    fn check(self, value: RawBsonRef<'_>) -> Result<(), ValueError> {
+        if let Some(array) = value.as_array() {
+            let inside = self.deeper()?;
+            return array
+                .into_iter()
+                .try_for_each(|item| inside.check(item.or(Err(ValueError::Malformed))?));
+        }
+        let scope = value.as_javascript_with_scope().map(|code| code.scope);
+        match value.as_document().or(scope) {
+            Some(document) => self.check_document(document),
+            None => Ok(()),
+        }
     }
 }
 

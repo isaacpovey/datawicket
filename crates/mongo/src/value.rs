@@ -27,6 +27,8 @@ pub enum ValueError {
     InvalidText(String),
     #[error("MongoDB keeps dates to the millisecond")]
     TooPrecise,
+    #[error("the shell has no date this far from 1970")]
+    NoShellDate,
 }
 
 /// Reads the bytes the server sent. `Bson` has already lost repeated field names, and building

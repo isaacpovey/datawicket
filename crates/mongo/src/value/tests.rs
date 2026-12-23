@@ -1,3 +1,4 @@
+use base64::{Engine, engine::general_purpose::STANDARD};
 use datawicket_core::value::Value;
 use mongodb::bson::{
     Bson, RawBsonRef, RawDocument, RawDocumentBuf, doc,
@@ -43,6 +44,12 @@ fn binary(subtype: u8, bytes: &[u8]) -> Vec<u8> {
         _ => bytes.to_vec(),
     };
     [&length(&bytes)[..], &[subtype], &bytes].concat()
+}
+
+fn code_with_scope(code: &str, scope: &[u8]) -> Element {
+    let body = [&string(code)[..], scope].concat();
+    let length = i32::try_from(body.len() + 4).unwrap();
+    (0x0F, [&length.to_le_bytes()[..], &body].concat())
 }
 
 fn c_string() -> impl Strategy<Value = String> {
@@ -118,11 +125,8 @@ fn element() -> impl Strategy<Value = Element> {
         prop_oneof![
             fields(inner.clone()).prop_map(|fields| (0x03, document(&fields))),
             vec(inner.clone(), 0..8).prop_map(|items| (0x04, array(items))),
-            (any::<String>(), fields(inner)).prop_map(|(code, scope)| {
-                let body = [string(&code), document(&scope)].concat();
-                let length = i32::try_from(body.len() + 4).unwrap();
-                (0x0F, [&length.to_le_bytes()[..], &body].concat())
-            }),
+            (any::<String>(), fields(inner))
+                .prop_map(|(code, scope)| code_with_scope(&code, &document(&scope))),
         ]
     })
 }
@@ -239,15 +243,44 @@ fn nesting_has_a_limit() {
 /// Scopes hold documents that can hold code with a scope of its own.
 #[test]
 fn nesting_inside_scopes_has_the_same_limit() {
-    let bytes = (0..MAX_DEPTH).fold(document(&[]), |scope, _| {
-        let body = [string(""), scope].concat();
-        let length = i32::try_from(body.len() + 4).unwrap();
-        document(&[(
+    let nested = |levels| {
+        (1..levels).fold(document(&[]), |scope, _| {
+            document(&[("f".to_owned(), code_with_scope("", &scope))])
+        })
+    };
+    assert!(read(&nested(MAX_DEPTH)).is_ok_and(|value| to_bson(&value).is_ok()));
+    let bytes = nested(MAX_DEPTH + 1);
+    assert_eq!(read(&bytes), Err(ValueError::TooDeep));
+
+    let scope = STANDARD.encode(&bytes);
+    let code = tagged("codeWithScope", &format!("{scope}:f()"));
+    assert_eq!(to_bson(&code), Err(ValueError::TooDeep));
+}
+
+#[test]
+fn regex_options_inside_a_scope_keep_their_order() {
+    let regex = document(&[("r".to_owned(), (0x0B, b"^a\0xi\0".to_vec()))]);
+    let bytes = document(&[("f".to_owned(), code_with_scope("f()", &regex))]);
+    assert_eq!(written(&read(&bytes).unwrap()), bytes);
+}
+
+#[test]
+fn repeated_names_inside_a_scope_are_shown_and_never_written_back() {
+    let scope = document(&[
+        ("total".to_owned(), (0x10, vec![1, 0, 0, 0])),
+        ("total".to_owned(), (0x10, vec![2, 0, 0, 0])),
+    ]);
+    let nested = document(&[("order".to_owned(), (0x03, scope.clone()))]);
+    for scope in [scope, nested] {
+        let value = read(&document(&[(
             "f".to_owned(),
-            (0x0F, [&length.to_le_bytes()[..], &body].concat()),
-        )])
-    });
-    assert_eq!(to_bson(&read(&bytes).unwrap()), Err(ValueError::TooDeep));
+            code_with_scope("f()", &scope),
+        )]))
+        .unwrap();
+        let shown = tagged("codeWithScope", &format!("{}:f()", STANDARD.encode(&scope)));
+        assert_eq!(value, Value::Document(vec![("f".to_owned(), shown)]));
+        assert_eq!(to_bson(&value), Err(ValueError::RepeatedField));
+    }
 }
 
 #[test]
@@ -354,8 +387,8 @@ fn shell_text_of_tagged_values() {
     assert_shell_text([
         (tagged("binary", "03:AAEC"), r#"BinData(3, "AAEC")"#),
         (
-            tagged("date", "9000000000000000"),
-            "new Date(9000000000000000)",
+            tagged("date", "300000000000000"),
+            "new Date(300000000000000)",
         ),
         (tagged("regex", "/^a/b$/ix"), r#"BSONRegExp("^a/b$", "ix")"#),
         (tagged("timestamp", "7:1"), "Timestamp({ t: 7, i: 1 })"),
@@ -369,6 +402,30 @@ fn shell_text_of_tagged_values() {
             r#"DBPointer("shop.orders", ObjectId("000102030405060708090a0b"))"#,
         ),
     ]);
+}
+
+#[test]
+fn shell_text_stops_where_javascript_dates_do() {
+    let date = |milliseconds: i64| tagged("date", &milliseconds.to_string());
+    let last = 8_640_000_000_000_000;
+    assert_shell_text([
+        (date(last), "new Date(8640000000000000)"),
+        (date(-last), "new Date(-8640000000000000)"),
+    ]);
+    let scope = RawDocumentBuf::try_from(doc! {
+        "at": mongodb::bson::DateTime::from_millis(last + 1),
+    });
+    let scope = STANDARD.encode(scope.unwrap().as_bytes());
+    for value in [
+        date(last + 1),
+        date(-last - 1),
+        date(i64::MIN),
+        Value::Array(vec![date(last + 1)]),
+        Value::Document(vec![("at".to_owned(), date(last + 1))]),
+        tagged("codeWithScope", &format!("{scope}:f()")),
+    ] {
+        assert_eq!(to_shell_text(&value), Err(ValueError::NoShellDate));
+    }
 }
 
 #[test]

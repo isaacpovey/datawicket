@@ -37,6 +37,8 @@ fn values() -> Vec<Value> {
         date("2024-02-03T04:05:06.12Z"),
         date("0000-01-01T00:00:00.001Z"),
         date("9999-12-31T23:59:59.999Z"),
+        tagged("date", "8640000000000000"),
+        tagged("date", "-8640000000000000"),
         Value::ObjectId([0xAB; 12]),
         Value::Array(vec![Value::Int32(1), Value::Array(vec![])]),
         Value::Document(vec![]),
