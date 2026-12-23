@@ -221,6 +221,18 @@ async fn errors_do_not_repeat_saved_text() {
 }
 
 #[tokio::test]
+async fn an_unknown_word_in_a_column_is_not_repeated_in_the_error() {
+    let test = TestStore::new().await;
+    let history = History::new(test.store.clone());
+    history.record(entry("select 1")).await.unwrap();
+    test.execute("update history set outcome = 'private words'");
+    let Err(error) = history.load().await else {
+        panic!("an unknown outcome loaded");
+    };
+    assert!(!format!("{error:?}").contains("private"));
+}
+
+#[tokio::test]
 async fn text_ids_survive_saving_again() {
     let test = TestStore::new().await;
     let (connections, tabs) = (

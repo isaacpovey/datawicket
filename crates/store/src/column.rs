@@ -27,9 +27,14 @@ impl<T: DeserializeOwned> FromSql for Text<T> {
         let text = value.as_str()?;
         T::deserialize(IntoDeserializer::<value::Error>::into_deserializer(text))
             .map(Self)
-            .map_err(FromSqlError::other)
+            .or(Err(FromSqlError::other(UnexpectedText)))
     }
 }
+
+/// Stands in for serde's own error, which quotes the saved text.
+#[derive(Debug, thiserror::Error)]
+#[error("unexpected text")]
+struct UnexpectedText;
 
 pub(crate) struct Json<T>(pub T);
 
@@ -47,7 +52,7 @@ impl<T: DeserializeOwned> FromSql for Json<T> {
     }
 }
 
-/// Stands in for serde's own error, which quotes the saved text.
+/// For the same reason as [`UnexpectedText`].
 #[derive(Debug, thiserror::Error)]
 #[error("unexpected JSON at column {0}")]
 struct UnexpectedJson(usize);

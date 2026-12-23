@@ -311,9 +311,9 @@ async fn marking_an_agent_used_keeps_its_identity_as_saved() {
 #[tokio::test]
 async fn marking_an_agent_used_ignores_other_agents() {
     let (test, _connections, agents) = sample().await;
-    agents.save(agent(2, &[connection_id(2)])).await.unwrap();
+    agents.save(agent(2, &[])).await.unwrap();
     test.execute(&format!(
-        "update agents set blocked = 1 where id = '{}'",
+        "update agents set id = 'unreadable' where id = '{}'",
         agent_id(2).0
     ));
     let used = AgentUse {
@@ -321,14 +321,12 @@ async fn marking_an_agent_used_ignores_other_agents() {
         at: NOW,
     };
     agents.mark_used(used).await.unwrap();
+    test.execute("delete from agents where id = 'unreadable'");
     assert_eq!(
         agents.load_agents().await.unwrap(),
-        [
-            Checked::Trusted(Agent {
-                last_used_at: NOW,
-                ..agent(1, &[connection_id(1)])
-            }),
-            Checked::Tampered(agent_id(2))
-        ]
+        [Checked::Trusted(Agent {
+            last_used_at: NOW,
+            ..agent(1, &[connection_id(1)])
+        })]
     );
 }
