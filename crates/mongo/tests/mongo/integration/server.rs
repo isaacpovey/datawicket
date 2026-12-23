@@ -46,6 +46,8 @@ pub enum Access {
     Password,
     /// Listens on the container's own loopback address, with no password.
     LocalOnly,
+    /// A script can make commands fail.
+    FailPoints,
 }
 
 pub struct Server {
@@ -77,6 +79,9 @@ impl Server {
                 .with_env_var("MONGO_INITDB_ROOT_USERNAME", USER)
                 .with_env_var("MONGO_INITDB_ROOT_PASSWORD", PASSWORD),
             Access::LocalOnly => image.with_env_var("ARGUMENTS", "--bind_ip 127.0.0.1"),
+            Access::FailPoints => {
+                image.with_env_var("ARGUMENTS", "--setParameter enableTestCommands=1")
+            }
         };
         let files = TempDir::new().unwrap();
         std::fs::write(files.path().join("ca.pem"), certificates.authority).unwrap();
@@ -90,7 +95,7 @@ impl Server {
 
     pub async fn start(version: &str, access: Access) -> Self {
         let connection = |server: HostPort| match access {
-            Access::Open | Access::LocalOnly => direct(target(vec![server])),
+            Access::Open | Access::LocalOnly | Access::FailPoints => direct(target(vec![server])),
             Access::Password => signed_in(server),
         };
         let server = Self::launch(version, access).await;
@@ -139,7 +144,7 @@ impl Server {
     /// Runs in mongosh, with every right, on the `activity` database.
     pub async fn script(&self, script: &str) {
         let sign_in: &[&str] = match self.access {
-            Access::Open | Access::LocalOnly => &[],
+            Access::Open | Access::LocalOnly | Access::FailPoints => &[],
             Access::Password => &[
                 "-u",
                 USER,

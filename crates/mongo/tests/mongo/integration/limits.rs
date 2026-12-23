@@ -20,6 +20,7 @@ use crate::support::{self, APPLICATION, direct, target};
 on_each_version!(
     calls_do_not_get_in_each_others_way,
     a_slow_sample_makes_way_for_the_first_documents,
+    a_refused_sample_makes_way_for_the_first_documents,
 );
 
 /// Takes the server minutes.
@@ -120,4 +121,24 @@ async fn a_slow_sample_makes_way_for_the_first_documents(version: &str) {
     assert!(started.elapsed() > Duration::from_secs(5));
     assert!(slow.sampled_documents > Some(0));
     assert_eq!(slow.fields[1].examples, [0, 1, 2, 3, 4].map(Value::Int32));
+}
+
+/// Not authorized, for every pipeline.
+const REFUSED: &str = r#"
+db.numbers.insertMany(Array.from({ length: 2000 }, (_, n) => ({ n })));
+db.adminCommand({
+  configureFailPoint: "failCommand", mode: "alwaysOn", data: { failCommands: ["aggregate"], errorCode: 13 },
+});
+"#;
+
+async fn a_refused_sample_makes_way_for_the_first_documents(version: &str) {
+    let server = Server::start(version, Access::FailPoints).await;
+    server.script(REFUSED).await;
+    let session = ready(direct(target(vec![server.address().await])), None).await;
+    let refused = session.browse(&request("numbers", 10)).await;
+    assert!(matches!(refused, Err(EngineError::Query { .. })));
+    let numbers = session.describe(&collection("numbers")).await.unwrap();
+    assert_eq!(numbers.sampled_documents, Some(1000));
+    let expected = [0, 1, 2, 3, 4].map(Value::Int32);
+    assert_eq!(numbers.fields[1].examples, expected);
 }

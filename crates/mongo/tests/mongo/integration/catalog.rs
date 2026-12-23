@@ -17,12 +17,14 @@ use mongodb::bson::{Bson, Document, RawDocument, bson, doc};
 use super::{
     on_each_version,
     server::{Access, Server, ready},
+    views::view,
 };
 use crate::support::{direct, target};
 
 on_each_version!(
     the_seed_looks_like_the_mock_up,
     every_kind_of_collection,
+    guesses_need_eight_of_ten,
     ranges_are_in_the_order_of_the_server,
     a_million_documents,
 );
@@ -36,10 +38,6 @@ pub fn object(kind: ObjectKind, path: [&str; 2]) -> ObjectRef {
 
 pub fn collection(name: &str) -> ObjectRef {
     object(ObjectKind::Collection, ["activity", name])
-}
-
-fn view(name: &str) -> ObjectRef {
-    object(ObjectKind::View, ["activity", name])
 }
 
 pub fn field<'a>(detail: &'a ObjectDetail, path: &[&str]) -> &'a Field {
@@ -112,7 +110,7 @@ async fn the_seed_looks_like_the_mock_up(version: &str) {
     assert_eq!(coupon, &[Value::Text("WINTER10".to_owned())]);
 
     indexes_and_relations(&carts);
-    listed_with_storage(&session.catalog().await.unwrap());
+    listed_with_storage(&server, &*session).await;
     completes(&*session).await;
     smallest_and_largest(&server, &*session).await;
 }
@@ -158,7 +156,10 @@ fn indexes_and_relations(carts: &ObjectDetail) {
     assert_eq!(relation.source, RelationSource::Guessed);
 }
 
-fn listed_with_storage(catalog: &[CatalogObject]) {
+async fn listed_with_storage(server: &Server, session: &dyn Session) {
+    // Otherwise the sizes still change
+    server.script("db.adminCommand({ fsync: 1 })").await;
+    let catalog = session.catalog().await.unwrap();
     let listed: Vec<_> = catalog
         .iter()
         .map(|it| (it.object.path.join("."), it.estimated_rows))
@@ -171,7 +172,15 @@ fn listed_with_storage(catalog: &[CatalogObject]) {
         ("activity.users", Some(8_400)),
     ];
     assert_eq!(listed, expected.map(|(name, rows)| (name.to_owned(), rows)));
-    assert!(catalog[1..].iter().all(|it| it.size_bytes > Some(4096)));
+    let activity = server.driver().await.database("activity");
+    for listed in &catalog[1..] {
+        let command = doc! { "collStats": &listed.object.path[1] };
+        let stats = activity.run_command(command).await.unwrap();
+        let size = stats.get("totalSize").unwrap();
+        let size = size.as_i64().or(size.as_i32().map(i64::from));
+        assert_eq!(listed.size_bytes, size.map(i64::cast_unsigned));
+        assert!(listed.size_bytes > Some(4096));
+    }
 }
 
 async fn completes(session: &dyn Session) {
@@ -280,6 +289,33 @@ fn kinds(catalog: &[CatalogObject]) {
     assert_eq!(readings.object, collection("readings"));
     assert_eq!(readings.estimated_rows, None);
     assert!(readings.size_bytes > Some(0));
+}
+
+/// Names say how many different ids there are, and how many of those are owners.
+const OWNED: &str = r#"
+const ids = Array.from({ length: 10 }, () => ObjectId());
+db.owners.insertMany(ids.map((_id) => ({ _id })));
+for (const [all, owners] of [[10, 8], [10, 7], [5, 4], [4, 3], [1, 1], [1, 0]]) {
+  const documents = ids.slice(0, all).map((id, index) => ({ ownerId: index < owners ? id : ObjectId() }));
+  db.getCollection(`owned_${all}_${owners}`).insertMany(documents);
+}
+"#;
+
+async fn guesses_need_eight_of_ten(version: &str) {
+    let server = Server::start(version, Access::Open).await;
+    server.script(OWNED).await;
+    let session = ready(direct(target(vec![server.address().await])), None).await;
+    for (name, expected) in [
+        ("owned_10_8", 1),
+        ("owned_10_7", 0),
+        ("owned_5_4", 1),
+        ("owned_4_3", 0),
+        ("owned_1_1", 1),
+        ("owned_1_0", 0),
+    ] {
+        let owned = session.describe(&collection(name)).await.unwrap();
+        assert_eq!(owned.relations.len(), expected, "{name}");
+    }
 }
 
 /// Two of these are in each field, so the server has to say which one is smaller.
