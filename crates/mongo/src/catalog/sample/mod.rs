@@ -8,6 +8,7 @@ mod values;
 
 use std::{ops::ControlFlow, sync::Arc, time::Duration};
 
+use datawicket_core::catalog::Relation;
 use mongodb::{bson::doc, error::ErrorKind};
 use tokio::time::Instant;
 
@@ -29,6 +30,8 @@ const RANDOM_LIMIT: Duration = Duration::from_secs(5);
 const FIRST_LIMIT: Duration = Duration::from_secs(15);
 /// Documents can be 16 MB each. Fewer of them make a sample too.
 const MAX_BYTES: usize = 64 * 1024 * 1024;
+/// About what a relation takes besides the name of its field, which it holds twice.
+const RELATION_BYTES: usize = 1024;
 
 impl Catalog {
     pub(super) async fn sample(
@@ -36,22 +39,33 @@ impl Catalog {
         reader: Reader<'_>,
         wanted: Wanted<'_>,
     ) -> Result<Arc<Sample>, CatalogError> {
-        let namespace = wanted.namespace;
-        let object = namespace.object(wanted.kind);
+        let Wanted {
+            namespace, kind, ..
+        } = wanted;
         let take = async {
+            let kind = match kind {
+                Some(kind) => kind,
+                None => namespace.kind(reader).await?,
+            };
             let tally = tally(reader, namespace).await?;
             let (documents, bytes) = (tally.count(), tally.bytes());
             let sampled = tally.into_fields();
+            let object = namespace.object(kind.object());
+            let relations = guesses(reader, &object, &sampled).await?;
             Ok(Sample {
-                documents,
-                relations: guesses(reader, &object, &sampled).await?,
+                documents: Some(documents),
+                bytes: bytes + relations.iter().map(estimate).sum::<usize>(),
+                relations,
                 fields: sampled.into_iter().map(|sampled| sampled.field).collect(),
-                bytes,
                 taken_at: Instant::now(),
             })
         };
         self.samples.get(wanted, take).await
     }
+}
+
+fn estimate(relation: &Relation) -> usize {
+    RELATION_BYTES + 2 * relation.name.len()
 }
 
 /// Random documents, or the first ones where the server refuses that or takes too long.

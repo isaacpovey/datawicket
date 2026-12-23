@@ -1,16 +1,12 @@
-use std::{
-    sync::atomic::{AtomicU32, Ordering},
-    time::Instant as Clock,
-};
+use std::time::Instant as Clock;
 
 use datawicket_core::{
-    catalog::{Field, ObjectKind, ValueRange},
+    catalog::{Field, ValueRange},
     value::Value,
 };
 use mongodb::bson::{
     Bson, DateTime, RawDocument, RawDocumentBuf, bson, doc, oid::ObjectId, rawdoc,
 };
-use tokio::{join, time::sleep};
 
 use super::*;
 
@@ -323,7 +319,7 @@ fn hostile_documents_take_little_room_and_time() {
         names.add(&raw(&fields.collect()));
     }
     assert!(names.bytes() <= tally::MAX_BYTES);
-    assert!(names.into_fields().len() * 512 <= tally::MAX_BYTES);
+    assert!(names.into_fields().len() * 1024 <= tally::MAX_BYTES);
 
     let long_names = (0..60).map(|document| {
         let name = format!("{document}{}", "x".repeat(1_000_000));
@@ -337,93 +333,6 @@ fn hostile_documents_take_little_room_and_time() {
         .sum::<usize>();
     assert!(bytes <= tally::MAX_BYTES);
     assert!(started.elapsed() < Duration::from_secs(20));
-}
-
-fn sample(bytes: usize) -> Sample {
-    Sample {
-        documents: 0,
-        fields: vec![],
-        relations: vec![],
-        bytes,
-        taken_at: Instant::now(),
-    }
-}
-
-/// Counts how often a sample is taken.
-#[derive(Default)]
-struct Source {
-    samples: Samples,
-    taken: AtomicU32,
-}
-
-impl Source {
-    async fn get(&self, (collection, age): (&str, Age), bytes: usize) -> u32 {
-        let namespace = Namespace {
-            database: "activity".to_owned(),
-            collection: collection.to_owned(),
-        };
-        let wanted = Wanted {
-            namespace: &namespace,
-            kind: ObjectKind::Collection,
-            age,
-        };
-        let take = async {
-            sleep(Duration::from_secs(1)).await;
-            self.taken.fetch_add(1, Ordering::Relaxed);
-            Ok(sample(bytes))
-        };
-        self.samples.get(wanted, take).await.unwrap();
-        self.taken.load(Ordering::Relaxed)
-    }
-
-    async fn recent(&self, collection: &str) -> u32 {
-        self.get((collection, Age::Recent), 1).await
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_sample_is_kept_for_ten_minutes() {
-    let source = Source::default();
-    assert_eq!(source.recent("carts").await, 1);
-    sleep(Duration::from_secs(10 * 60 - 1)).await;
-    assert_eq!(source.recent("carts").await, 1);
-    assert_eq!(source.recent("users").await, 2);
-    sleep(Duration::from_secs(1)).await;
-    assert_eq!(source.recent("carts").await, 3);
-
-    assert_eq!(source.get(("carts", Age::New), 1).await, 4);
-    assert_eq!(source.recent("carts").await, 4);
-    source.samples.clear();
-    assert_eq!(source.recent("carts").await, 5);
-}
-
-#[tokio::test(start_paused = true)]
-async fn calls_at_the_same_time_share_one_sample() {
-    let source = Source::default();
-    join!(
-        source.recent("carts"),
-        source.recent("carts"),
-        source.get(("carts", Age::New), 1),
-    );
-    assert_eq!(source.taken.load(Ordering::Relaxed), 1);
-
-    // Whoever waits takes over from a call that was stopped
-    let stopped = tokio::time::timeout(Duration::from_millis(500), source.recent("users"));
-    let (stopped, taken) = join!(stopped, source.recent("users"));
-    assert!(stopped.is_err());
-    assert_eq!(taken, 2);
-}
-
-#[tokio::test(start_paused = true)]
-async fn samples_have_a_limit_together() {
-    let source = Source::default();
-    let half = 32 * 1024 * 1024;
-    source.get(("carts", Age::Recent), half).await;
-    source.get(("users", Age::Recent), half).await;
-    assert_eq!(source.recent("carts").await, 2);
-    source.get(("events", Age::Recent), half).await;
-    assert_eq!(source.recent("users").await, 3);
-    assert_eq!(source.recent("carts").await, 4);
 }
 
 #[test]

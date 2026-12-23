@@ -97,7 +97,7 @@ impl Number {
             (Self::Int32(left), Self::Int32(right)) => Some(left.cmp(&right)),
             (Self::Int64(left), Self::Int64(right)) => Some(left.cmp(&right)),
             (Self::Double(left), Self::Double(right)) => left.partial_cmp(&right),
-            _ => None,
+            (Self::Int32(_) | Self::Int64(_) | Self::Double(_) | Self::Decimal(_), _) => None,
         };
         known.unwrap_or_else(|| Digits::of(self).cmp(&Digits::of(other)))
     }

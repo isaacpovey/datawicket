@@ -11,17 +11,18 @@ pub(super) fn shortened(mut value: Value) -> Value {
         *text = text.chars().take(MAX_LENGTH - 1).chain([CUT]).collect();
     }
     if let Value::Bytes(bytes) = &mut value {
-        bytes.truncate(MAX_LENGTH);
+        // Cutting it short would keep all of its memory
+        *bytes = bytes.iter().copied().take(MAX_LENGTH).collect();
     }
     value
 }
 
 /// Not a number is not even equal to itself.
 pub(super) fn is_same(left: &Value, right: &Value) -> bool {
-    match (left, right) {
-        (Value::Double(left), Value::Double(right)) => left.to_bits() == right.to_bits(),
-        _ => left == right,
+    if let (Value::Double(left), Value::Double(right)) = (left, right) {
+        return left.to_bits() == right.to_bits();
     }
+    left == right
 }
 
 /// About what an example takes.
@@ -33,4 +34,18 @@ pub(super) fn bytes(example: &Value) -> usize {
             MAX_LENGTH
         };
     size_of::<Value>() + text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_large_binary_is_not_kept() {
+        let Value::Bytes(shown) = shortened(Value::Bytes(vec![7; 1024 * 1024])) else {
+            panic!("not bytes");
+        };
+        assert_eq!(shown, [7; MAX_LENGTH]);
+        assert!(shown.capacity() <= 2 * MAX_LENGTH);
+    }
 }

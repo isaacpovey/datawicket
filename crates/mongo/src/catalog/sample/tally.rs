@@ -12,8 +12,8 @@ const MAX_NAMES: usize = 200;
 const ANY_NAME: &str = "*";
 /// What everything kept from one sample may take.
 pub(super) const MAX_BYTES: usize = 16 * 1024 * 1024;
-/// About what a field takes besides its path and examples.
-const FIELD_BYTES: usize = 512;
+/// About what a field takes besides its path and examples, with its counts of each type.
+const FIELD_BYTES: usize = 1024;
 
 /// Counts what a sample holds one document at a time, so that no document is kept.
 pub(super) struct Tally {
@@ -122,7 +122,7 @@ impl Documents {
                 path_bytes: place.path_bytes,
             };
             if !self.names.keep(new, place.space) && place.depth > 1 {
-                self.names.make_do();
+                self.names.merge_for_space();
             }
             if let Some(found) = self.names.found(name) {
                 index = found.index + 1;
@@ -233,8 +233,8 @@ impl Names {
         }
     }
 
-    /// Without space, what is already here stands for the rest.
-    fn make_do(&mut self) {
+    /// Without space for a new name, what is already here stands for it too.
+    fn merge_for_space(&mut self) {
         if matches!(self, Self::Fields(fields) if !fields.is_empty()) {
             self.become_ids();
         }

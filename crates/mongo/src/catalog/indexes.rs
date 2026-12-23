@@ -8,7 +8,7 @@ use super::{
     error::{CatalogError, if_available},
     list::{as_whole_number, storage_stats, whole_number},
     namespace::Namespace,
-    read::Reader,
+    read::{Command, Reader},
 };
 use crate::value::shown;
 
@@ -40,9 +40,11 @@ pub(super) async fn indexes(
     let known = |numbers: &Option<ByName>, name: &str| numbers.as_ref()?.get(name).copied();
     let index = |listed: &RawDocumentBuf| {
         let name = listed.get_str("name").or(Err(CatalogError::Malformed))?;
+        let definition = definition(listed, of.in_shell)?;
+        reader.keep(definition.len())?;
         Ok(Index {
             name: name.to_owned(),
-            definition: definition(listed, of.in_shell)?,
+            definition,
             unique: name == ID_INDEX || listed.get_bool("unique").unwrap_or(false),
             size_bytes: known(&sizes, name),
             scans: known(&scans, name),
@@ -55,8 +57,9 @@ async fn list(
     reader: Reader<'_>,
     namespace: &Namespace,
 ) -> Result<Vec<RawDocumentBuf>, CatalogError> {
-    let command = doc! { "listIndexes": &namespace.collection };
-    reader.all(&namespace.database, command).await
+    let document = doc! { "listIndexes": &namespace.collection };
+    let database = &namespace.database;
+    reader.all(Command { database, document }).await
 }
 
 fn definition(listed: &RawDocument, in_shell: &str) -> Result<String, CatalogError> {
@@ -78,7 +81,8 @@ fn definition(listed: &RawDocument, in_shell: &str) -> Result<String, CatalogErr
 }
 
 async fn sizes(reader: Reader<'_>, namespace: &Namespace) -> Result<ByName, CatalogError> {
-    let shards = storage_stats(reader, namespace, "$storageStats.indexSizes").await?;
+    let stats = storage_stats(namespace, "$storageStats.indexSizes");
+    let shards = reader.all(stats).await?;
     let mut sizes = ByName::new();
     for shard in &shards {
         let Ok(indexes) = shard.get_document("stored") else {
@@ -87,7 +91,9 @@ async fn sizes(reader: Reader<'_>, namespace: &Namespace) -> Result<ByName, Cata
         for index in indexes {
             let (name, size) = index.or(Err(CatalogError::Malformed))?;
             if let Some(size) = as_whole_number(size) {
-                *sizes.entry(name.as_str().to_owned()).or_default() += size;
+                reader.keep(name.as_str().len())?;
+                let all = sizes.entry(name.as_str().to_owned()).or_default();
+                *all = all.saturating_add(size);
             }
         }
     }
@@ -96,7 +102,7 @@ async fn sizes(reader: Reader<'_>, namespace: &Namespace) -> Result<ByName, Cata
 
 /// One answer for each index on each server that has it.
 async fn scans(reader: Reader<'_>, namespace: &Namespace) -> Result<ByName, CatalogError> {
-    let command = doc! {
+    let document = doc! {
         "aggregate": &namespace.collection,
         "pipeline": [
             { "$indexStats": {} },
@@ -104,12 +110,14 @@ async fn scans(reader: Reader<'_>, namespace: &Namespace) -> Result<ByName, Cata
         ],
         "cursor": {},
     };
-    let used = reader.all(&namespace.database, command).await?;
+    let database = &namespace.database;
+    let used = reader.all(Command { database, document }).await?;
     let mut scans = ByName::new();
     for index in &used {
         let name = index.get_str("name").or(Err(CatalogError::Malformed))?;
         if let Some(count) = whole_number(index, "scans") {
-            *scans.entry(name.to_owned()).or_default() += count;
+            let all = scans.entry(name.to_owned()).or_default();
+            *all = all.saturating_add(count);
         }
     }
     Ok(scans)

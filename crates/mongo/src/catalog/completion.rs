@@ -1,5 +1,6 @@
 use datawicket_core::catalog::{CompletionData, CompletionObject, ObjectRef};
 use futures_util::{StreamExt, TryStreamExt, stream};
+use indexmap::IndexSet;
 
 use super::{
     Catalog,
@@ -19,8 +20,8 @@ impl Catalog {
         let Some(objects) = objects else {
             return names(reader).await;
         };
-        let samples: Vec<_> = objects
-            .iter()
+        let samples: Vec<_> = IndexSet::<_>::from_iter(objects)
+            .into_iter()
             .map(|object| self.sampled(reader, object))
             .collect();
         let sampled = stream::iter(samples)
@@ -36,7 +37,7 @@ impl Catalog {
             }))
     }
 
-    /// Without fields when this user may not read it.
+    /// Without fields when it is gone or this user may not read it.
     async fn sampled(
         &self,
         reader: Reader<'_>,
@@ -45,10 +46,14 @@ impl Catalog {
         let namespace = Namespace::of(object)?;
         let wanted = Wanted {
             namespace: &namespace,
-            kind: object.kind,
+            kind: None,
             age: Age::Recent,
         };
-        let sample = if_available(self.sample(reader, wanted).await)?;
+        let sample = match self.sample(reader, wanted).await {
+            Err(CatalogError::Missing) => None,
+            sample => if_available(sample)?,
+        };
+        reader.keep(sample.as_ref().map_or(0, |sample| sample.bytes))?;
         let (fields, relations) = sample.map_or_else(Default::default, |sample| {
             (sample.fields.clone(), sample.relations.clone())
         });
@@ -75,4 +80,77 @@ async fn names(reader: Reader<'_>) -> Result<CompletionData, CatalogError> {
         objects: objects.collect(),
         ..CompletionData::default()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use datawicket_core::catalog::ObjectKind;
+    use mongodb::{Client, options::ClientOptions};
+    use tokio::time::Instant;
+
+    use super::*;
+    use crate::catalog::{Call, sample::Sample};
+
+    async fn catalog(sampled: &[&str], bytes: usize) -> Catalog {
+        let catalog = Catalog::of("activity".to_owned());
+        for collection in sampled {
+            let namespace = &Namespace::of(&object(collection)).unwrap();
+            let sample = Sample {
+                documents: Some(1),
+                fields: vec![],
+                relations: vec![],
+                bytes,
+                taken_at: Instant::now(),
+            };
+            let wanted = Wanted {
+                namespace,
+                kind: None,
+                age: Age::New,
+            };
+            catalog
+                .samples
+                .get(wanted, async { Ok(sample) })
+                .await
+                .unwrap();
+        }
+        catalog
+    }
+
+    fn object(collection: &str) -> ObjectRef {
+        ObjectRef {
+            kind: ObjectKind::Collection,
+            path: vec!["activity".to_owned(), collection.to_owned()],
+        }
+    }
+
+    /// Never sends anything, as every sample is already there.
+    fn call() -> Call {
+        Call::on(Client::with_options(ClientOptions::default()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_collection_that_is_asked_for_twice_is_there_once() {
+        let catalog = catalog(&["carts", "users"], 1).await;
+        let asked = ["users", "carts", "users", "users"].map(object);
+        let answer = catalog.completion_data(call().reader(), Some(&asked)).await;
+        let objects: Vec<_> = answer.unwrap().objects;
+        let objects: Vec<_> = objects.into_iter().map(|it| it.object).collect();
+        assert_eq!(objects, ["users", "carts"].map(object));
+    }
+
+    #[tokio::test]
+    async fn samples_that_are_already_there_count_too() {
+        let third = 22 * 1024 * 1024;
+        let catalog = catalog(&["carts", "users"], third).await;
+        let asked = ["carts", "users"].map(object);
+        let answer = catalog.completion_data(call().reader(), Some(&asked)).await;
+        assert!(answer.is_ok());
+
+        // Two calls that share what they may keep
+        let call = call();
+        let first = catalog.completion_data(call.reader(), Some(&asked)).await;
+        let second = catalog.completion_data(call.reader(), Some(&asked)).await;
+        assert!(first.is_ok());
+        assert!(matches!(second, Err(CatalogError::AnswerTooLarge)));
+    }
 }

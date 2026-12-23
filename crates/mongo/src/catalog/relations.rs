@@ -11,7 +11,7 @@ use super::{
     error::{CatalogError, if_available},
     list::{AT_ONCE, collections},
     namespace::{CollectionKind, Namespace},
-    read::Reader,
+    read::{Command, Reader},
     sample::Sampled,
 };
 
@@ -56,7 +56,7 @@ pub(super) async fn guesses(
     });
     let checked = stream::iter(guesses.take(MAX_GUESSES))
         .map(|guess| async move {
-            let holds = if_available(is_right(reader, &guess).await)?;
+            let holds = if_available(has_most_ids(reader, &guess).await)?;
             Ok::<_, CatalogError>((holds == Some(true)).then_some(guess))
         })
         .buffered(AT_ONCE)
@@ -102,13 +102,14 @@ fn names_after(field: &str) -> impl Iterator<Item = String> {
 }
 
 /// Whether at least eight of ten ids are there.
-async fn is_right(reader: Reader<'_>, guess: &Guess) -> Result<bool, CatalogError> {
-    let command = doc! {
+async fn has_most_ids(reader: Reader<'_>, guess: &Guess) -> Result<bool, CatalogError> {
+    let document = doc! {
         "find": &guess.target.collection,
         "filter": { "_id": { "$in": &guess.ids } },
         "projection": { "_id": 1 },
     };
-    let found = reader.all(&guess.target.database, command).await?;
+    let database = &guess.target.database;
+    let found = reader.all(Command { database, document }).await?;
     Ok(found.len() * 10 >= guess.ids.len() * 8)
 }
 

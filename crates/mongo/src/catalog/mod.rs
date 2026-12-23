@@ -14,7 +14,7 @@ mod sample;
 
 pub(crate) use browse::{Browsing, ReadsOnly};
 pub(crate) use error::CatalogError;
-pub(crate) use read::Call;
+pub(crate) use read::{Call, TIME_LIMIT};
 
 use sample::Samples;
 

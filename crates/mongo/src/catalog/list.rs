@@ -1,14 +1,14 @@
-use std::time::Duration;
+use std::{ops::ControlFlow, time::Duration};
 
 use datawicket_core::catalog::{CatalogObject, ObjectKind, ObjectRef};
 use futures_util::{StreamExt, TryStreamExt, future::try_join, stream};
-use mongodb::bson::{RawBsonRef, RawDocument, RawDocumentBuf, doc};
+use mongodb::bson::{RawBsonRef, RawDocument, doc};
 
 use super::{
     Catalog,
     error::{CatalogError, if_available},
-    namespace::{CollectionKind, Namespace},
-    read::Reader,
+    namespace::{CollectionKind, Namespace, can_be_a_database},
+    read::{Command, Reader},
 };
 
 /// Leaves some of the driver's connections to whoever else needs one.
@@ -50,8 +50,9 @@ impl Catalog {
 
 /// The ones this user has any right in, without the server's own.
 pub(super) async fn databases(reader: Reader<'_>) -> Result<Vec<String>, CatalogError> {
-    let command = doc! { "listDatabases": 1, "nameOnly": true, "authorizedDatabases": true };
-    let answer = reader.one("admin", command).await?;
+    let document = doc! { "listDatabases": 1, "nameOnly": true, "authorizedDatabases": true };
+    let database = "admin";
+    let answer = reader.one(Command { database, document }).await?;
     let databases = answer
         .get_array("databases")
         .or(Err(CatalogError::Malformed))?;
@@ -60,8 +61,11 @@ pub(super) async fn databases(reader: Reader<'_>) -> Result<Vec<String>, Catalog
         let database = database.or(Err(CatalogError::Malformed))?;
         let name = database
             .as_document()
-            .and_then(|it| it.get_str("name").ok());
-        names.push(name.ok_or(CatalogError::Malformed)?.to_owned());
+            .and_then(|it| it.get_str("name").ok())
+            .filter(|name| can_be_a_database(name))
+            .ok_or(CatalogError::Malformed)?;
+        reader.keep(name.len())?;
+        names.push(name.to_owned());
     }
     names.retain(|name| !SERVER_DATABASES.contains(&name.as_str()));
     names.sort();
@@ -87,15 +91,12 @@ pub(super) async fn collections(
     reader: Reader<'_>,
     database: &str,
 ) -> Result<Vec<Listed>, CatalogError> {
-    let command = doc! { "listCollections": 1, "nameOnly": true, "authorizedCollections": true };
-    let listed = reader.all(database, command).await?;
+    let document = doc! { "listCollections": 1, "nameOnly": true, "authorizedCollections": true };
+    let listed = reader.all(Command { database, document }).await?;
     let mut collections = Vec::new();
     for listed in &listed {
         let name = listed.get_str("name").or(Err(CatalogError::Malformed))?;
-        let namespace = Namespace {
-            database: database.to_owned(),
-            collection: name.to_owned(),
-        };
+        let namespace = Namespace::named(database, name).ok_or(CatalogError::Malformed)?;
         let kind = CollectionKind::of(listed)?;
         collections.push(Listed { namespace, kind });
     }
@@ -130,27 +131,28 @@ async fn with_storage(reader: Reader<'_>, listed: Listed) -> Result<CatalogObjec
 }
 
 async fn count(reader: Reader<'_>, namespace: &Namespace) -> Result<Option<u64>, CatalogError> {
-    let command = doc! { "count": &namespace.collection };
-    let answer = reader.one(&namespace.database, command).await?;
+    let document = doc! { "count": &namespace.collection };
+    let database = &namespace.database;
+    let answer = reader.one(Command { database, document }).await?;
     Ok(whole_number(&answer, "n"))
 }
 
 /// Documents and indexes on disk, from every shard.
 async fn size(reader: Reader<'_>, namespace: &Namespace) -> Result<Option<u64>, CatalogError> {
-    let shards = storage_stats(reader, namespace, "$storageStats.totalSize").await?;
-    Ok(shards
-        .iter()
-        .map(|shard| whole_number(shard, "stored"))
-        .sum())
+    let mut size = Some(0_u64);
+    let add = |shard: &RawDocument| {
+        let more = whole_number(shard, "stored");
+        size = size.zip(more).map(|(size, more)| size.saturating_add(more));
+        ControlFlow::Continue(())
+    };
+    let stats = storage_stats(namespace, "$storageStats.totalSize");
+    reader.each(stats, add).await?;
+    Ok(size)
 }
 
-/// One answer for each shard, with what was asked for in `stored`.
-pub(super) async fn storage_stats(
-    reader: Reader<'_>,
-    namespace: &Namespace,
-    wanted: &str,
-) -> Result<Vec<RawDocumentBuf>, CatalogError> {
-    let command = doc! {
+/// Has one answer for each shard, with what was asked for in `stored`.
+pub(super) fn storage_stats<'a>(namespace: &'a Namespace, wanted: &str) -> Command<'a> {
+    let document = doc! {
         "aggregate": &namespace.collection,
         "pipeline": [
             { "$collStats": { "storageStats": {} } },
@@ -158,7 +160,8 @@ pub(super) async fn storage_stats(
         ],
         "cursor": {},
     };
-    reader.all(&namespace.database, command).await
+    let database = &namespace.database;
+    Command { database, document }
 }
 
 pub(super) fn whole_number(document: &RawDocument, name: &str) -> Option<u64> {

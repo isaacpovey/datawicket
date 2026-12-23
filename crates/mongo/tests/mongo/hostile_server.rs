@@ -1,0 +1,174 @@
+//! What a real server never answers.
+
+use std::sync::Arc;
+
+use datawicket_core::{
+    catalog::{ObjectKind, ObjectRef},
+    engine::{Engine, EngineError, Session},
+};
+use datawicket_mongo::MongoEngine;
+use mongodb::bson::{Document, RawDocument, RawDocumentBuf, doc};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt, Result},
+    net::{TcpListener, TcpStream},
+};
+
+use crate::support::{direct, host, request, target};
+
+const REPLY: i32 = 1;
+const QUERY: i32 = 2004;
+const MESSAGE: i32 = 2013;
+const MEGABYTE: usize = 1024 * 1024;
+
+type Answers = Arc<dyn Fn(&RawDocument) -> Document + Send + Sync>;
+
+/// Says it lets a message be 300 MB. Any other server lets it be 48 MB.
+fn hello() -> Document {
+    doc! {
+        "ok": 1, "isWritablePrimary": true, "minWireVersion": 0, "maxWireVersion": 21,
+        "maxBsonObjectSize": 100_000_000, "maxMessageSizeBytes": 300_000_000, "maxWriteBatchSize": 1000,
+    }
+}
+
+fn documents(documents: Vec<Document>) -> Document {
+    doc! { "ok": 1, "cursor": { "id": 0_i64, "ns": "activity.any", "firstBatch": documents } }
+}
+
+fn name_of(command: &RawDocument) -> &str {
+    let first = command.iter().next().unwrap().unwrap();
+    first.0.as_str()
+}
+
+fn answer(command: &RawDocument, answers: &Answers) -> Document {
+    match name_of(command) {
+        "hello" | "isMaster" | "ismaster" => hello(),
+        "buildInfo" => doc! { "ok": 1, "version": "7.0.0" },
+        "connectionStatus" => doc! { "ok": 1, "authInfo": { "authenticatedUsers": [] } },
+        _ => answers(command),
+    }
+}
+
+async fn serve(mut client: TcpStream, answers: Answers) -> Result<()> {
+    loop {
+        let length = client.read_i32_le().await?;
+        let id = client.read_i32_le().await?;
+        client.read_i32_le().await?;
+        let kind = client.read_i32_le().await?;
+        let mut message = vec![0; usize::try_from(length).unwrap() - 16];
+        client.read_exact(&mut message).await?;
+        let start = match kind {
+            // The flags, `admin.$cmd` and two numbers, or the flags and the kind of section
+            QUERY => 4 + "admin.$cmd\0".len() + 8,
+            _ => 5,
+        };
+        let size = i32::from_le_bytes(message[start..start + 4].try_into().unwrap());
+        let command = &message[start..start + usize::try_from(size).unwrap()];
+        let answer = answer(RawDocument::from_bytes(command).unwrap(), &answers);
+        let answer = RawDocumentBuf::try_from(&answer).unwrap().into_bytes();
+        let (kind, before) = match kind {
+            QUERY => (REPLY, [&[0; 16][..], &1_i32.to_le_bytes()].concat()),
+            _ => (MESSAGE, vec![0; 5]),
+        };
+        let length = i32::try_from(16 + before.len() + answer.len()).unwrap();
+        let header = [length, 0, id, kind].map(i32::to_le_bytes).concat();
+        client.write_all(&[header, before, answer].concat()).await?;
+    }
+}
+
+async fn connected(
+    answers: impl Fn(&RawDocument) -> Document + Send + Sync + 'static,
+) -> Arc<dyn Session> {
+    let answers: Answers = Arc::new(answers);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((client, _)) = listener.accept().await {
+            tokio::spawn(serve(client, Arc::clone(&answers)));
+        }
+    });
+    let connection = direct(target(vec![host("127.0.0.1", port)]));
+    let engine = MongoEngine::default();
+    engine.connect(request(connection)).await.unwrap()
+}
+
+fn listed(name: &str) -> Document {
+    doc! { "name": name, "type": "collection", "options": {} }
+}
+
+/// A server with one database that has these collections.
+async fn with_names(database: String, collections: Vec<String>) -> Arc<dyn Session> {
+    connected(move |command| match name_of(command) {
+        "listDatabases" => doc! { "ok": 1, "databases": [{ "name": &database }] },
+        "listCollections" => documents(collections.iter().map(|name| listed(name)).collect()),
+        "count" => doc! { "ok": 1, "n": 1 },
+        _ => documents(vec![]),
+    })
+    .await
+}
+
+fn view(name: &str) -> ObjectRef {
+    ObjectRef {
+        kind: ObjectKind::View,
+        path: vec!["activity".to_owned(), name.to_owned()],
+    }
+}
+
+#[tokio::test]
+async fn names_that_are_too_long_are_refused() {
+    let names = |database: usize, collection: usize| {
+        with_names("d".repeat(database), vec!["c".repeat(collection)])
+    };
+    assert_eq!(names(64, 190).await.catalog().await.unwrap().len(), 2);
+    for (database, collection) in [(65, 1), (MEGABYTE, 1), (64, 191), (8, MEGABYTE)] {
+        let refused = names(database, collection).await.catalog().await;
+        assert!(matches!(refused, Err(EngineError::Driver(_))));
+    }
+}
+
+/// Together they are only 10 MB, but each takes more than that to keep.
+#[tokio::test]
+async fn too_many_short_names_are_refused() {
+    let names = (0..300_000).map(|name| name.to_string()).collect();
+    let session = with_names("activity".to_owned(), names).await;
+    let refused = session.catalog().await;
+    assert!(matches!(refused, Err(EngineError::Unsupported(_))));
+}
+
+#[tokio::test]
+async fn a_document_that_is_too_large_is_refused() {
+    let session = async |validator: usize, index: usize| {
+        connected(move |command| match name_of(command) {
+            "listCollections" => {
+                let options = doc! { "validator": { "a": "x".repeat(validator) } };
+                let carts = doc! { "name": "carts", "type": "collection", "options": options };
+                documents(vec![carts])
+            }
+            "listIndexes" => {
+                let key = doc! { "a": 1 };
+                documents(vec![
+                    doc! { "name": "a", "key": key, "more": "x".repeat(index) },
+                ])
+            }
+            _ => documents(vec![]),
+        })
+        .await
+    };
+    let carts = ObjectRef {
+        kind: ObjectKind::Collection,
+        ..view("carts")
+    };
+    let detail = session(15 * MEGABYTE, 1).await.describe(&carts).await;
+    assert_eq!(detail.unwrap().constraints.len(), 1);
+    for (validator, index) in [(17 * MEGABYTE, 1), (1, 17 * MEGABYTE)] {
+        let refused = session(validator, index).await.describe(&carts).await;
+        assert!(matches!(refused, Err(EngineError::Unsupported(_))));
+    }
+}
+
+#[tokio::test]
+async fn an_answer_that_is_too_large_is_refused() {
+    let more = "x".repeat(17 * MEGABYTE);
+    let session = connected(move |_| doc! { "ok": 1, "databases": [], "more": &more }).await;
+    let refused = session.catalog().await;
+    assert!(matches!(refused, Err(EngineError::Unsupported(_))));
+}

@@ -1,3 +1,5 @@
+use std::fmt;
+
 use datawicket_core::engine::{EngineError, Refusal};
 use mongodb::error::ErrorKind;
 
@@ -10,10 +12,12 @@ use crate::{
 /// What the server calls running past `maxTimeMS`.
 const MAX_TIME_EXPIRED: i32 = 50;
 
-#[derive(Debug, thiserror::Error)]
+#[derive(thiserror::Error)]
 pub(crate) enum CatalogError {
     #[error("the server did not answer the command")]
-    Server(#[source] mongodb::error::Error),
+    Server(mongodb::error::Error),
+    #[error("the connection was closed")]
+    Closed,
     #[error("the server took too long")]
     TimedOut,
     #[error(transparent)]
@@ -38,6 +42,14 @@ pub(crate) enum CatalogError {
     NothingToPageBy,
 }
 
+/// The driver's error quotes what the server said, which can hold values. So nothing that logs
+/// this gets to it, also not as the source.
+impl fmt::Debug for CatalogError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(out, "CatalogError({self})")
+    }
+}
+
 impl From<mongodb::error::Error> for CatalogError {
     fn from(error: mongodb::error::Error) -> Self {
         let is_late = matches!(
@@ -55,6 +67,7 @@ impl CatalogError {
     pub(crate) fn explain(self, failures: &Failures) -> EngineError {
         match self {
             Self::Server(error) => failures.explain(&error),
+            Self::Closed => EngineError::Lost,
             Self::TimedOut => EngineError::TimedOut(TIME_LIMIT),
             Self::Refused(refusal) => refusal.into(),
             Self::Malformed => malformed_answer(),
@@ -83,5 +96,21 @@ pub(super) fn if_available<T>(answer: Result<T, CatalogError>) -> Result<Option<
             Ok(None)
         }
         Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{error::Error, io};
+
+    use super::*;
+
+    #[test]
+    fn what_the_server_said_cannot_be_logged() {
+        let quoting = || mongodb::error::Error::from(io::Error::other("first element: 4111 1111"));
+        assert!(format!("{:?}", quoting()).contains("4111"));
+        let error = CatalogError::from(quoting());
+        assert!(!format!("{error:?} {error}").contains("4111"));
+        assert!(error.source().is_none());
     }
 }

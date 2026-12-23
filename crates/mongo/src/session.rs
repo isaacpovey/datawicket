@@ -33,7 +33,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     aws::AwsKeySource,
-    catalog::{Browsing, Call, Catalog, CatalogError, ReadsOnly},
+    catalog::{Browsing, Call, Catalog, CatalogError, ReadsOnly, TIME_LIMIT},
     error::{Failures, malformed_answer},
     settings::settings,
 };
@@ -96,14 +96,16 @@ impl MongoSession {
             .map_err(|error| self.failures.explain(&error))
     }
 
-    /// Closing the session ends every call, also one that still waits for its turn.
+    /// Closing the session ends every call, and so does its time limit, whatever it waits for.
     async fn until_closed<T>(
         &self,
         answer: impl Future<Output = Result<T, CatalogError>>,
     ) -> Result<T, EngineError> {
         select! {
             () = self.closed.cancelled() => Err(EngineError::Lost),
-            answer = answer => answer.map_err(|error| error.explain(&self.failures)),
+            answer = timeout(TIME_LIMIT, answer) => answer
+                .unwrap_or(Err(CatalogError::TimedOut))
+                .map_err(|error| error.explain(&self.failures)),
         }
     }
 
@@ -253,14 +255,16 @@ impl Session for MongoSession {
     }
 
     async fn browse(&self, request: &BrowseRequest) -> Result<Page, EngineError> {
-        let _turn = self.pages.acquire().await.or(Err(EngineError::Lost))?;
         let call = self.call()?;
         let browsing = Browsing {
             request,
             gate: &ReadsOnly,
         };
-        self.until_closed(self.catalog.page(call.reader(), browsing))
-            .await
+        let page = async {
+            let _turn = self.pages.acquire().await.or(Err(CatalogError::Closed))?;
+            self.catalog.page(call.reader(), browsing).await
+        };
+        self.until_closed(page).await
     }
 
     fn browse_source(&self, request: &BrowseRequest) -> Result<String, EngineError> {
@@ -309,6 +313,9 @@ impl Session for MongoSession {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU32;
+
+    use datawicket_core::catalog::ObjectKind;
     use mongodb::bson::{Bson, bson};
 
     use super::*;
@@ -344,5 +351,28 @@ mod tests {
             };
             assert_eq!(server_info(&answers), expected);
         }
+    }
+    #[tokio::test(start_paused = true)]
+    async fn the_time_limit_covers_the_wait_for_a_turn() {
+        let session = MongoSession {
+            client: Mutex::new(Client::with_options(ClientOptions::default()).ok()),
+            failures: Arc::new(Failures::of("localhost".to_owned())),
+            catalog: Catalog::of("activity".to_owned()),
+            pages: Semaphore::new(1),
+            closed: CancellationToken::new(),
+        };
+        let _turn = session.pages.acquire().await.unwrap();
+        let request = BrowseRequest {
+            object: ObjectRef {
+                kind: ObjectKind::Collection,
+                path: vec!["activity".to_owned(), "carts".to_owned()],
+            },
+            filter: None,
+            sort: None,
+            after: None,
+            limit: NonZeroU32::MIN,
+        };
+        let page = timeout(Duration::from_secs(31), session.browse(&request)).await;
+        assert!(matches!(page, Ok(Err(EngineError::TimedOut(_)))));
     }
 }

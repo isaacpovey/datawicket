@@ -40,7 +40,7 @@ impl Catalog {
         };
         let wanted = Wanted {
             namespace: &namespace,
-            kind: kind.object(),
+            kind: Some(kind),
             age: Age::New,
         };
         let (sample, constraints, indexes) = try_join3(
@@ -55,7 +55,7 @@ impl Catalog {
             indexes,
             relations: sample.relations.clone(),
             constraints,
-            sampled_documents: Some(sample.documents.into()),
+            sampled_documents: sample.documents.map(u64::from),
         })
     }
 }

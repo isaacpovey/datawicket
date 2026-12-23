@@ -1,23 +1,32 @@
+#[cfg(test)]
+mod tests;
+
 use std::{
-    cmp::Reverse,
-    collections::HashMap,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
-use datawicket_core::catalog::{Field, ObjectKind, Relation};
+use datawicket_core::catalog::{Field, Relation};
+use indexmap::IndexMap;
 use tokio::{sync::OnceCell, time::Instant};
 
-use crate::catalog::{error::CatalogError, namespace::Namespace};
+use crate::catalog::{
+    error::CatalogError,
+    namespace::{CollectionKind, Namespace},
+};
 
 const KEPT_FOR: Duration = Duration::from_secs(10 * 60);
-/// Of all collections together.
+/// Of all collections together, by what each is estimated to take.
 const MAX_BYTES: usize = 64 * 1024 * 1024;
+/// About what a sample takes besides its fields and relations, with the names it is kept under.
+const SAMPLE_BYTES: usize = 1024;
 
 pub(in crate::catalog) struct Sample {
-    pub documents: u32,
+    /// `None` when the collection may not be sampled.
+    pub documents: Option<u32>,
     pub fields: Vec<Field>,
     pub relations: Vec<Relation>,
+    /// An estimate for the fields and relations.
     pub bytes: usize,
     pub taken_at: Instant,
 }
@@ -30,7 +39,8 @@ pub(in crate::catalog) enum Age {
 
 pub(in crate::catalog) struct Wanted<'a> {
     pub namespace: &'a Namespace,
-    pub kind: ObjectKind,
+    /// `None` when the server has not said it yet.
+    pub kind: Option<CollectionKind>,
     pub age: Age,
 }
 
@@ -38,11 +48,12 @@ pub(in crate::catalog) struct Wanted<'a> {
 /// first one gives up.
 type Slot = Arc<OnceCell<Arc<Sample>>>;
 
+/// Oldest first.
 #[derive(Default)]
-pub(in crate::catalog) struct Samples(Mutex<HashMap<Namespace, Slot>>);
+pub(in crate::catalog) struct Samples(Mutex<IndexMap<Namespace, Slot>>);
 
 impl Samples {
-    pub(super) async fn get(
+    pub(in crate::catalog) async fn get(
         &self,
         wanted: Wanted<'_>,
         take: impl Future<Output = Result<Sample, CatalogError>>,
@@ -69,6 +80,8 @@ impl Samples {
             Some(slot) => Arc::clone(slot),
             None => {
                 let slot = Slot::default();
+                // Without this, the new one would take the place of the old one
+                slots.shift_remove(wanted.namespace);
                 slots.insert(wanted.namespace.clone(), Arc::clone(&slot));
                 slot
             }
@@ -82,18 +95,15 @@ impl Samples {
             // Somebody is still waiting for it
             None => Arc::strong_count(slot) > 1,
         });
-        let mut taken: Vec<_> = slots
-            .iter()
-            .filter_map(|(namespace, slot)| Some((namespace.clone(), Arc::clone(slot.get()?))))
-            .collect();
-        taken.sort_by_key(|(_, sample)| Reverse(sample.taken_at));
-        let mut bytes = 0;
-        for (namespace, sample) in taken {
-            bytes += sample.bytes;
-            if bytes > MAX_BYTES {
-                slots.remove(&namespace);
+        let bytes = |slot: &Slot| slot.get().map_or(0, |sample| SAMPLE_BYTES + sample.bytes);
+        let mut all: usize = slots.values().map(bytes).sum();
+        slots.retain(|_, slot| {
+            let fits = all <= MAX_BYTES || slot.get().is_none();
+            if !fits {
+                all -= bytes(slot);
             }
-        }
+            fits
+        });
     }
 
     pub(in crate::catalog) fn clear(&self) {
@@ -101,7 +111,7 @@ impl Samples {
     }
 
     /// Nothing in here can be left half changed by a panic.
-    fn slots(&self) -> MutexGuard<'_, HashMap<Namespace, Slot>> {
+    fn slots(&self) -> MutexGuard<'_, IndexMap<Namespace, Slot>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }

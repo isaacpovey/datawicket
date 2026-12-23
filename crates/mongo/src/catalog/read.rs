@@ -14,16 +14,19 @@ use tokio::time::{Instant, timeout_at};
 use super::error::CatalogError;
 
 /// For one call, which may send several commands.
-pub(super) const TIME_LIMIT: Duration = Duration::from_secs(30);
+pub(crate) const TIME_LIMIT: Duration = Duration::from_secs(30);
 /// Names, validators and pipelines can be as long as whoever made them liked.
 const MAX_ANSWER_BYTES: usize = 64 * 1024 * 1024;
+/// What the server lets a document be, with the 16 KiB that it adds for its own use.
+const MAX_DOCUMENT_BYTES: usize = (16 * 1024 + 16) * 1024;
+/// About what anything kept takes besides its own bytes.
+const KEPT_BYTES: usize = 256;
 
 /// What everything that one call reads has together.
 pub(crate) struct Call {
     client: Client,
     deadline: Instant,
-    /// How many more bytes of answers it may keep.
-    room: AtomicUsize,
+    bytes_left: AtomicUsize,
 }
 
 /// Sends the commands of one call and stops at its limits.
@@ -43,7 +46,7 @@ impl Call {
         Self {
             client,
             deadline: Instant::now() + TIME_LIMIT,
-            room: AtomicUsize::new(MAX_ANSWER_BYTES),
+            bytes_left: AtomicUsize::new(MAX_ANSWER_BYTES),
         }
     }
 
@@ -55,7 +58,7 @@ impl Call {
     }
 
     fn has_room_for(&self, bytes: usize) -> bool {
-        self.room
+        self.bytes_left
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
                 left.checked_sub(bytes)
             })
@@ -71,28 +74,35 @@ impl Reader<'_> {
         }
     }
 
+    /// Counts something of this size as part of the answer.
+    pub(super) fn keep(self, bytes: usize) -> Result<(), CatalogError> {
+        self.call
+            .has_room_for(KEPT_BYTES.saturating_add(bytes))
+            .then_some(())
+            .ok_or(CatalogError::AnswerTooLarge)
+    }
+
     pub(super) async fn all(
         self,
-        database: &str,
-        document: Document,
+        command: Command<'_>,
     ) -> Result<Vec<RawDocumentBuf>, CatalogError> {
         let mut documents = Vec::new();
-        let mut has_room = true;
-        self.each(Command { database, document }, |document| {
-            has_room = self.call.has_room_for(document.as_bytes().len());
-            if !has_room {
+        let mut kept = Ok(());
+        self.each(command, |document| {
+            kept = self.keep(document.as_bytes().len());
+            if kept.is_err() {
                 return ControlFlow::Break(());
             }
             documents.push(document.to_owned());
             ControlFlow::Continue(())
         })
         .await?;
-        has_room
-            .then_some(documents)
-            .ok_or(CatalogError::AnswerTooLarge)
+        kept.map(|()| documents)
     }
 
-    /// Holds one batch at a time, which the server keeps to about 16 MB.
+    /// Holds one batch at a time. The driver reads a whole one before anything here can refuse
+    /// it, and it takes its limit from what the server says about itself. That is 48 MB for a
+    /// real server and more for a hostile one.
     pub(super) async fn each(
         self,
         command: Command<'_>,
@@ -100,6 +110,8 @@ impl Reader<'_> {
     ) -> Result<(), CatalogError> {
         let database = self.call.client.database(command.database);
         let command = self.timed(command.document)?;
+        let mut goes_on =
+            |document: &RawDocument| check_size(document).map(|()| visit(document).is_continue());
         let reading = async {
             let mut cursor = database
                 .run_cursor_command(command)
@@ -108,7 +120,7 @@ impl Reader<'_> {
                     |run, servers| run.selection_criteria(servers),
                 )
                 .await?;
-            while cursor.advance().await? && visit(cursor.current()).is_continue() {}
+            while cursor.advance().await? && goes_on(cursor.current())? {}
             Ok(())
         };
         timeout_at(self.deadline, reading)
@@ -117,13 +129,9 @@ impl Reader<'_> {
     }
 
     /// For commands that answer with a single document.
-    pub(super) async fn one(
-        self,
-        database: &str,
-        command: Document,
-    ) -> Result<RawDocumentBuf, CatalogError> {
-        let command = self.timed(command)?;
-        let database = self.call.client.database(database);
+    pub(super) async fn one(self, command: Command<'_>) -> Result<RawDocumentBuf, CatalogError> {
+        let database = self.call.client.database(command.database);
+        let command = self.timed(command.document)?;
         let answer = database
             .run_command(command)
             .optional(
@@ -131,9 +139,10 @@ impl Reader<'_> {
                 |run, servers| run.selection_criteria(servers),
             )
             .as_raw();
-        Ok(timeout_at(self.deadline, answer)
+        let answer = timeout_at(self.deadline, answer)
             .await
-            .or(Err(CatalogError::TimedOut))??)
+            .or(Err(CatalogError::TimedOut))??;
+        check_size(&answer).map(|()| answer)
     }
 
     /// The server stops by itself too, in case it does not hear that nobody waits any more.
@@ -146,5 +155,13 @@ impl Reader<'_> {
                 Ok(command)
             }
         }
+    }
+}
+
+/// Only a hostile server sends more, and turning that into text would take seconds.
+fn check_size(document: &RawDocument) -> Result<(), CatalogError> {
+    match document.as_bytes().len() <= MAX_DOCUMENT_BYTES {
+        true => Ok(()),
+        false => Err(CatalogError::AnswerTooLarge),
     }
 }
