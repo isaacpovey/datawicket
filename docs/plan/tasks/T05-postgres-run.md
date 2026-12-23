@@ -17,18 +17,20 @@ Implement `Engine` and the connecting and running half of `Session`.
 
 **Sessions**
 - One server connection per `TabId`, made on first use, plus one shared by catalog, browse and edits.
-- Statement timeout from `Limits::time`.
+- One time limit per statement from `Limits::time`, counting only the time spent waiting for the server. It is kept on our side and ends in a cancel request, because `statement_timeout` runs on while a slow reader blocks the server.
 
 **Run**
 - Split and classify through a `Classifier` trait. Until T11 lands, use a stand-in that labels everything `High`.
 - `gate.admit`, then run statements one at a time through the extended protocol.
-- `read_only` runs inside `begin read only` and always rolls back.
-- Read rows through a portal in batches of 500, up to the row or byte limit. Set `truncated` when there was more.
-- Decode every type in the dbflux list to `Value`. Unknown types ask the server for text and become `Tagged`.
+- `read_only` runs each statement inside its own `begin read only` and always rolls back. In a shared transaction, `commit; delete …` would write.
+- Read rows as text through a portal, with SQL `fetch` in batches of 500, up to the row or byte limit. The driver only reads portals in binary, which some types do not have. Set `truncated` when there was more.
+- Decode every type in the dbflux list to `Value`. Unknown types keep the server's text and become `Tagged`.
 - `numeric` stays text. `infinity` dates and years past 9999 become `Tagged`, not an error.
 - Cancel sends a real cancel request over the same TLS and tunnel settings. The tab's connection works afterwards.
 - Server errors keep the message, SQLSTATE and position. Turn Postgres's character position into a byte offset.
 - `raise notice` becomes `RunEvent::Notice`.
+- Known limit: a query with no columns, such as `select from t`, reports an affected count instead of empty rows.
+- Known limit: Postgres stores a batch before sending it, and sends all of it even after a cancel. If the rest takes over 15 s to arrive, as wide rows may on a slow link, the run ends as `Lost` and the tab gets a new connection.
 
 ## Done when
 

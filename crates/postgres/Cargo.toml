@@ -7,5 +7,26 @@ license.workspace = true
 [features]
 integration = []
 
+[dependencies]
+async-trait.workspace = true
+datawicket-core.workspace = true
+futures-util.workspace = true
+percent-encoding.workspace = true
+rustls.workspace = true
+rustls-native-certs.workspace = true
+secrecy.workspace = true
+thiserror.workspace = true
+time = { workspace = true, features = ["macros", "parsing"] }
+tokio = { workspace = true, features = ["macros", "rt", "time"] }
+tokio-postgres.workspace = true
+tokio-postgres-rustls.workspace = true
+tokio-util.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+rcgen.workspace = true
+testcontainers.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
 [lints]
 workspace = true

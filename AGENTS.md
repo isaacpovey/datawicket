@@ -84,7 +84,7 @@ Name every variant when matching on `Risk`, `Effect`, `Trait` or any other enum 
 - No `unwrap`, `expect`, `panic!`, `anyhow` or `Box<dyn Error>` outside tests.
 - No catch-all `Other(String)`. `EngineError::Driver` is the one exception, for driver messages that are only shown. Never match on error text.
 - Handle an error or return it. Never drop it. `let _ =` on a `Result` needs a comment saying why.
-- Messages say what failed in plain words, with no secrets, values or query text.
+- Messages say what failed in plain words, with no secrets, values or query text. The one exception is the database server's own message, which may hold values: show it to the user, never log it.
 
 ## Modules
 

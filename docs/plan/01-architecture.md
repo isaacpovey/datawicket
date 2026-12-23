@@ -68,7 +68,7 @@ They live in [`crates/core`](../../crates/core) and [`crates/access`](../../crat
 1. `session.prepare(source)` returns the operations it can see.
 2. For agents, the broker decides on those before running anything.
 3. `session.run` calls `gate.admit(&operation)` immediately before each operation reaches the server.
-4. Events go through a bounded channel (64), so a slow reader slows the server cursor instead of filling memory.
+4. Events go through a bounded channel (64 events, and 16 MB of decoded rows for Postgres), so a slow reader slows the server cursor instead of filling memory.
 5. The last event is always `Finished`.
 
 People and agents take the same path with different gates:
@@ -77,6 +77,11 @@ People and agents take the same path with different gates:
 |---|---|
 | `ConsoleGate` | Read-only tab: refuses anything above `Risk::Read`. Otherwise allows |
 | `AgentGate` | Asks `Access`. For an approved request, allows up to the approved risk |
+
+### Postgres
+
+- Rows are read as text, with SQL `fetch` from the portal. The driver asks for binary whenever it reads a portal itself, and some types, such as `aclitem`, have no binary form.
+- Each statement of a read-only run has its own read-only transaction. In a shared one, a `commit` would let the statements after it write.
 
 ## Adding a database type
 
