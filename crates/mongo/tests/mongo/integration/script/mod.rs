@@ -188,8 +188,8 @@ impl Playground {
         prints
     }
 
-    /// How many operations of scripts the server is busy with.
-    pub async fn busy(&self) -> usize {
+    /// What the server is doing for scripts.
+    pub async fn work(&self) -> Vec<Document> {
         let pipeline = [
             doc! { "$currentOp": { "allUsers": true, "idleCursors": true } },
             doc! { "$match": { "$or": [
@@ -199,11 +199,15 @@ impl Playground {
         ];
         let admin = self.driver.database("admin");
         let mut found = admin.aggregate(pipeline).await.unwrap();
-        let mut count = 0;
+        let mut work = vec![];
         while found.advance().await.unwrap() {
-            count += 1;
+            work.push(found.deserialize_current().unwrap());
         }
-        count
+        work
+    }
+
+    pub async fn busy(&self) -> usize {
+        self.work().await.len()
     }
 }
 

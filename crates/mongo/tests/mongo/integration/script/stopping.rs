@@ -104,6 +104,12 @@ async fn every_way_to_stop(version: &str) {
     with_an_open_cursor(&playground).await;
 
     let running = playground.start_slow(request(SLOW[0])).await;
+    // The server would stop by itself too, if nobody could tell it to
+    let work = playground.work().await;
+    let limit = work[0].get_document("command").unwrap().get("maxTimeMS");
+    let limit = limit.and_then(|limit| limit.as_i64().or(limit.as_i32().map(i64::from)));
+    assert!((50_000..=61_000).contains(&limit.unwrap()));
+
     playground.session.close().await;
     assert_eq!(running.await.unwrap().outcome, Err(EngineError::Lost));
     playground.until_idle().await;
