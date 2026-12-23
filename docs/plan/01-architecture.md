@@ -93,6 +93,8 @@ People and agents take the same path with different gates:
 
 - Rows are read as text, with SQL `fetch` from the portal. The driver asks for binary whenever it reads a portal itself, and some types, such as `aclitem`, have no binary form.
 - Each statement of a read-only run has its own read-only transaction. In a shared one, a `commit` would let the statements after it write.
+- Catalog queries take turns on one connection, and pages of tables on another, which opens with the first page. Each reads in a read-only transaction with 30 seconds and 64 MiB. A call that is dropped or runs out of either is cancelled, and its connection is closed, because a late cancel could stop whatever ran on it next.
+- `Session::browse` is given no gate, and a filter can call functions that a read-only transaction does not stop, such as `pg_terminate_backend`. So each page is labelled like any other statement, and only a `Read` is sent.
 
 - Previews and edits borrow a spare connection, because everyone's queries mix on the shared one. It is dropped after a failure.
 - SQL that we write is built as a tree, turned into text by `pg_query`, and must parse back to the same tree.

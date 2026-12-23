@@ -9,10 +9,12 @@ integration = []
 
 [dependencies]
 async-trait.workspace = true
+bytes.workspace = true
 datawicket-core.workspace = true
-futures-util.workspace = true
+futures-util = { workspace = true, features = ["alloc"] }
 percent-encoding.workspace = true
 pg_query.workspace = true
+postgres-protocol.workspace = true
 rustls.workspace = true
 rustls-native-certs.workspace = true
 secrecy.workspace = true

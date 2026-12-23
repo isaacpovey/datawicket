@@ -8,12 +8,12 @@ The reading half of `Session` that is not a user's query: `catalog`, `describe`,
 
 ## Build
 
-- `catalog()`: schemas, tables (partitioned parents once, partitions hidden), views, materialized views, functions, enum types, with estimated rows and size. One round trip for each kind, all at once. System schemas are left out.
+- `catalog()`: schemas, tables (partitioned parents once, partitions hidden), views, materialized views, functions, enum types, with estimated rows and size. Sizes come from `pg_class`, as old as the last vacuum or analyze, because `pg_total_relation_size` waits for every table that someone has locked. One round trip for each kind, all at once. System schemas are left out.
 - `describe()`: columns with type as Postgres prints it (`format_type`), nullable, default, identity or generated, primary key, enum labels, comments; indexes with definition, size and scans; foreign keys in **both** directions; check and exclusion constraints.
-- `reltuples` of -1 means never analysed. Return `None`, not a number.
-- `definition()`: the SQL behind "Copy as SQL", for tables with their indexes and constraints, views, and functions.
-- `completion_data()`: every table, column, foreign key and function signature, for T17.
-- `browse()`: page by key, never by offset. Without a sort, newest first by primary key. The filter is parsed with `pg_query` as one expression and put back from the tree, so `1=1; drop table x` is an error. With no unique key, fall back to `ctid` order.
+- `reltuples` of -1 means never analysed. Return `None`, not a number. A partitioned table shows the sum of the partitions that have an estimate. Empty partitions made in advance are never analysed, so one unknown must not hide the rest.
+- `definition()`: the SQL behind "Copy as SQL", for tables with their indexes and constraints, views, functions and enum types. Notes at the top say what was left out, such as triggers, and what must exist first.
+- `completion_data()`: every table, column, foreign key and function signature, for T17. Without column defaults, because reading them waits for locked tables too.
+- `browse()`: page by key, never by offset. Without a sort, newest first by primary key. The filter is parsed with `pg_query` as one expression and put back from the tree, so `1=1; drop table x` is an error. With no unique key, fall back to `ctid` order. Views and foreign tables have neither, so they show the first page only.
 - Browsing runs in `begin read only`.
 - Start from the dbflux queries. Read from `pg_catalog`, not `information_schema`, which is slow and hides objects.
 

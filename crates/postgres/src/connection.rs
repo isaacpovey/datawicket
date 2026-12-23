@@ -12,7 +12,7 @@ use datawicket_core::{
 use secrecy::ExposeSecret;
 use tokio::{
     io::{AsyncRead, AsyncWrite},
-    sync::{mpsc, oneshot},
+    sync::mpsc,
     task::JoinHandle,
     time::timeout,
 };
@@ -132,6 +132,23 @@ impl Connection {
             driver.await.unwrap_or(());
         }
     }
+
+    /// Stops what the server is doing first. Closing alone does not: the server looks at that
+    /// only after the statement, which may be waiting for a lock while its transaction holds
+    /// others. The cancel may also arrive late, so nothing else can run on this connection.
+    pub(crate) async fn stop(self) {
+        let driver = self.link.driver.as_ref().map(JoinHandle::abort_handle);
+        let stopped = async {
+            // Without the cancel, the statement runs until it ends by itself.
+            self.link.cancel_statement().await.unwrap_or(());
+            self.close().await;
+        };
+        if timeout(CONNECT_TIMEOUT, stopped).await.is_err()
+            && let Some(driver) = driver
+        {
+            driver.abort();
+        }
+    }
 }
 
 impl Canceller {
@@ -159,21 +176,6 @@ impl Link {
 
     pub(crate) async fn cancel_statement(&self) -> Result<(), PostgresError> {
         self.canceller.cancel().await
-    }
-
-    /// Cancels the running statement when the sender is dropped without being used. Ending the
-    /// connection does not: the server looks at that only after the statement, which may be
-    /// waiting for a lock while its transaction holds others.
-    pub(crate) fn cancel_unless_finished(&self) -> oneshot::Sender<()> {
-        let canceller = self.canceller.clone();
-        let (finished, is_finished) = oneshot::channel();
-        tokio::spawn(async move {
-            if is_finished.await.is_err() {
-                // Nobody is left to tell. The statement has its own time limit.
-                canceller.cancel().await.unwrap_or(());
-            }
-        });
-        finished
     }
 
     /// Drops the socket without waiting for the server.
