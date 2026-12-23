@@ -33,7 +33,7 @@ admin.createUser({ user: "looker", pwd, roles: ["looks"] });
 admin.createUser({ user: "nobody", pwd, roles: [] });
 "#;
 
-async fn signed_in(server: &Server, user: &str) -> Arc<dyn Session> {
+pub async fn signed_in(server: &Server, user: &str) -> Arc<dyn Session> {
     let mut connection = direct(Target {
         user: Some(user.to_owned()),
         ..target(vec![server.address().await])

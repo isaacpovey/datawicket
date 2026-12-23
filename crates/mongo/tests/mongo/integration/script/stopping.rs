@@ -8,11 +8,19 @@ use datawicket_core::{
 use tokio::time::{Instant, sleep, timeout};
 use tokio_util::sync::CancellationToken;
 
-use super::{super::on_each_version, Playground, Ran, UpTo, request};
+use super::{
+    super::{
+        on_each_version,
+        rights::signed_in,
+        server::{Access, PASSWORD, Server},
+    },
+    Playground, Ran, UpTo, request,
+};
 
 on_each_version!(
     cancelling_ends_the_work_on_the_server,
     every_way_to_stop,
+    with_few_rights,
     results_stay_within_limits
 );
 
@@ -147,6 +155,40 @@ async fn with_an_open_cursor(playground: &Arc<Playground>) {
     assert_eq!(ran.outcome, Err(EngineError::Cancelled));
     assert_eq!(ran.done.keys().collect::<Vec<_>>(), [&0]);
     assert_eq!(ran.done[&0].returned.values.len(), 2);
+}
+
+/// Most people may not see or stop the work of others.
+async fn with_few_rights(version: &str) {
+    let server = Server::start(version, Access::Password).await;
+    let user = format!(
+        "db.slow.insertMany(Array.from({{ length: 200 }}, (_, _id) => ({{ _id }})));
+        db.getSiblingDB('admin').createUser({{ user: 'reader', pwd: '{PASSWORD}', roles: [{{ role: 'read', db: 'activity' }}] }});"
+    );
+    server.script(&user).await;
+    let session = signed_in(&server, "reader").await;
+    let own_work = "db.getSiblingDB('admin').aggregate([{ $currentOp: { allUsers: false } }, { $match: { 'command.find': 'slow' } }]).toArray().length";
+    let busy = async || {
+        let run = session.run(request(own_work)).await.unwrap();
+        Ran::read(run).await.value().clone()
+    };
+
+    let cancel = CancellationToken::new();
+    let slow = RunRequest {
+        cancel: cancel.clone(),
+        ..request(
+            "db.getSiblingDB('activity').slow.find({ $where: 'sleep(1000) || true' }).toArray()",
+        )
+    };
+    let running = session.run(slow).await.unwrap();
+    while busy().await == Value::Int32(0) {
+        sleep(Duration::from_millis(20)).await;
+    }
+    cancel.cancel();
+    assert_eq!(
+        Ran::read(running).await.outcome,
+        Err(EngineError::Cancelled)
+    );
+    assert_eq!(busy().await, Value::Int32(0));
 }
 
 async fn results_stay_within_limits(version: &str) {
