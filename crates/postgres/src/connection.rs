@@ -48,7 +48,8 @@ pub(crate) struct Link {
     pub notices: mpsc::Receiver<String>,
     cancel_token: CancelToken,
     tls: MakeRustlsConnect,
-    driver: JoinHandle<()>,
+    /// `None` once the socket was dropped.
+    driver: Option<JoinHandle<()>>,
 }
 
 impl Connector {
@@ -95,7 +96,7 @@ impl Connector {
             notices,
             cancel_token: client.cancel_token(),
             tls: self.tls.clone(),
-            driver: tokio::spawn(drive(connection, sender)),
+            driver: Some(tokio::spawn(drive(connection, sender))),
         };
         client.batch_execute(SESSION_SETTINGS).await?;
         Ok(Connection {
@@ -110,8 +111,10 @@ impl Connection {
     /// Says goodbye, so the server rolls back an open transaction before this returns.
     pub(crate) async fn close(self) {
         drop(self.client);
-        // It can only fail by being aborted, and then the socket is closed too.
-        self.link.driver.await.unwrap_or(());
+        if let Some(driver) = self.link.driver {
+            // It can only fail by panicking, and then the socket is closed too.
+            driver.await.unwrap_or(());
+        }
     }
 }
 
@@ -127,8 +130,14 @@ impl Link {
     }
 
     /// Drops the socket without waiting for the server.
-    pub(crate) fn cut(&self) {
-        self.driver.abort();
+    pub(crate) fn cut(&mut self) {
+        if let Some(driver) = self.driver.take() {
+            driver.abort();
+        }
+    }
+
+    pub(crate) fn is_cut(&self) -> bool {
+        self.driver.is_none()
     }
 }
 

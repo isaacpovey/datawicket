@@ -1,16 +1,17 @@
 use std::{
     pin::{Pin, pin},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use datawicket_core::{
     engine::{Column, EngineError, RunEvent, RunRequest, RunSummary},
     operation::Operation,
 };
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 use tokio_postgres::{
     Client, SimpleQueryMessage, Statement, Transaction, error::SqlState, types::Type,
 };
+use uuid::Uuid;
 
 use crate::{
     classify::{Classified, Classifier},
@@ -28,7 +29,7 @@ pub(crate) struct Run {
 
 impl Run {
     pub(crate) async fn on(
-        &self,
+        mut self,
         connection: &mut Connection,
         classifier: &dyn Classifier,
     ) -> Result<RunSummary, EngineError> {
@@ -36,51 +37,21 @@ impl Run {
         let statements = classifier.classify(&self.request.source).await?;
         let mut runner = Runner {
             request: &self.request,
-            reader: &self.reader,
+            reader: &mut self.reader,
             link: &mut connection.link,
             budget: Budget::new(&self.request.limits),
+            time_left: self.request.limits.time,
         };
-        for (index, Classified { operation, start }) in statements.into_iter().enumerate() {
-            self.admit(&operation).await?;
-            let source = operation.source.clone();
-            self.reader
-                .send(RunEvent::Started { index, operation })
-                .await
-                .or(Err(EngineError::Cancelled))?;
-            let started = Instant::now();
-            let affected = runner
-                .execute(&mut connection.client, &source)
-                .await
-                .map_err(|error| {
-                    error.during(&Attempt {
-                        source: &source,
-                        start,
-                        took: started.elapsed(),
-                        time_limit: self.request.limits.time,
-                    })
-                })?;
-            let took = started.elapsed();
-            self.reader
-                .report(RunEvent::OperationDone {
-                    index,
-                    affected,
-                    took,
-                })
-                .await;
+        for (index, statement) in statements.into_iter().enumerate() {
+            runner
+                .run(&mut connection.client, (index, statement))
+                .await?;
         }
         Ok(RunSummary {
             returned: runner.budget.returned,
             truncated: runner.budget.truncated,
             took: started.elapsed(),
         })
-    }
-
-    async fn admit(&self, operation: &Operation) -> Result<(), EngineError> {
-        tokio::select! {
-            biased;
-            () = self.reader.stopped() => Err(EngineError::Cancelled),
-            admitted = self.request.gate.admit(operation) => Ok(admitted?),
-        }
     }
 }
 
@@ -96,42 +67,77 @@ enum Portal {
     Finished,
 }
 
+enum Step<T> {
+    Ended(T),
+    Notice(String),
+    Interrupted(PostgresError),
+}
+
 struct Runner<'a> {
     request: &'a RunRequest,
-    reader: &'a Reader,
+    reader: &'a mut Reader,
     link: &'a mut Link,
     budget: Budget,
+    /// What is left of the statement's time limit. Only waiting for the server counts, which
+    /// is why this is not `statement_timeout`: that runs on while a slow reader blocks the server.
+    time_left: Duration,
 }
 
 impl Runner<'_> {
+    async fn run(
+        &mut self,
+        client: &mut Client,
+        (index, Classified { operation, start }): (usize, Classified),
+    ) -> Result<(), EngineError> {
+        self.admit(&operation).await?;
+        let source = operation.source.clone();
+        self.reader
+            .send(RunEvent::Started { index, operation })
+            .await
+            .or(Err(EngineError::Cancelled))?;
+        let started = Instant::now();
+        self.time_left = self.request.limits.time;
+        let outcome = self.execute(client, &source).await;
+        if let Err(error) = &outcome
+            && !error.leaves_connection_usable()
+        {
+            self.link.cut();
+        }
+        let affected = outcome.map_err(|error| {
+            error.during(&Attempt {
+                source: &source,
+                start,
+                time_limit: self.request.limits.time,
+            })
+        })?;
+        let took = started.elapsed();
+        self.reader
+            .report(RunEvent::OperationDone {
+                index,
+                affected,
+                took,
+            })
+            .await;
+        Ok(())
+    }
+
+    async fn admit(&self, operation: &Operation) -> Result<(), EngineError> {
+        tokio::select! {
+            biased;
+            () = self.reader.stopped() => Err(EngineError::Cancelled),
+            admitted = self.request.gate.admit(operation) => Ok(admitted?),
+        }
+    }
+
     /// Returns how many rows changed, for a statement that returns none.
     async fn execute(
         &mut self,
         client: &mut Client,
         source: &str,
     ) -> Result<Option<u64>, PostgresError> {
-        self.limit_time(client).await?;
         match self.request.read_only {
             true => self.execute_read_only(client, source).await,
             false => self.execute_writable(client, source).await,
-        }
-    }
-
-    async fn limit_time(&mut self, client: &Client) -> Result<(), PostgresError> {
-        // The server takes a 32-bit number, and 0 would turn the limit off.
-        let milliseconds = i32::try_from(self.request.limits.time.as_millis())
-            .unwrap_or(i32::MAX)
-            .max(1);
-        let set = format!("set statement_timeout to {milliseconds}");
-        match self.wait(client.batch_execute(&set)).await {
-            // After an error in the user's transaction the server only accepts its end,
-            // which must still get through.
-            Err(PostgresError::Server(error))
-                if error.code() == Some(&SqlState::IN_FAILED_SQL_TRANSACTION) =>
-            {
-                Ok(())
-            }
-            outcome => outcome,
         }
     }
 
@@ -273,8 +279,8 @@ impl Runner<'_> {
         self.watch(Notices::Forward, work).await
     }
 
-    /// Waits for the server while passing on its notices. When the reader stops, cancels
-    /// the statement on the server and waits for it to end.
+    /// Waits for the server while passing on its notices. When the reader stops or the time
+    /// runs out, cancels the statement on the server and waits for it to end.
     async fn watch<T>(
         &mut self,
         notices: Notices,
@@ -283,16 +289,18 @@ impl Runner<'_> {
         if self.reader.has_stopped() {
             return Err(PostgresError::Cancelled);
         }
+        if self.time_left.is_zero() {
+            return Err(PostgresError::TimedOut);
+        }
         let mut work = pin!(work);
         let outcome = loop {
-            let notice = tokio::select! {
-                biased;
-                () = self.reader.stopped() => return self.interrupt(work).await,
-                outcome = &mut work => break outcome,
-                Some(notice) = self.link.notices.recv() => notice,
+            let notice = match self.next_step(work.as_mut()).await {
+                Step::Ended(outcome) => break outcome,
+                Step::Notice(notice) => notice,
+                Step::Interrupted(reason) => return self.interrupt(work, reason).await,
             };
-            if self.pass_on(notice, notices).await.is_err() {
-                return self.interrupt(work).await;
+            if let Err(reason) = self.pass_on(notice, notices).await {
+                return self.interrupt(work, reason).await;
             }
         };
         while let Ok(notice) = self.link.notices.try_recv() {
@@ -303,7 +311,20 @@ impl Runner<'_> {
         Ok(outcome?)
     }
 
-    async fn pass_on(&self, notice: String, notices: Notices) -> Result<(), PostgresError> {
+    async fn next_step<T>(&mut self, work: Pin<&mut impl Future<Output = T>>) -> Step<T> {
+        let asked = Instant::now();
+        let step = tokio::select! {
+            biased;
+            () = self.reader.stopped() => Step::Interrupted(PostgresError::Cancelled),
+            outcome = work => Step::Ended(outcome),
+            () = sleep(self.time_left) => Step::Interrupted(PostgresError::TimedOut),
+            Some(notice) = self.link.notices.recv() => Step::Notice(notice),
+        };
+        self.time_left = self.time_left.saturating_sub(asked.elapsed());
+        step
+    }
+
+    async fn pass_on(&mut self, notice: String, notices: Notices) -> Result<(), PostgresError> {
         match notices {
             Notices::Forward => self.reader.send(RunEvent::Notice(notice)).await,
             Notices::Drop => Ok(()),
@@ -313,6 +334,7 @@ impl Runner<'_> {
     async fn interrupt<T>(
         &mut self,
         work: Pin<&mut impl Future<Output = Result<T, tokio_postgres::Error>>>,
+        reason: PostgresError,
     ) -> Result<T, PostgresError> {
         if let Err(error) = self.link.cancel_statement().await {
             self.link.cut();
@@ -322,7 +344,7 @@ impl Runner<'_> {
             Err(PostgresError::Server(error))
                 if error.code() == Some(&SqlState::QUERY_CANCELED) =>
             {
-                Err(PostgresError::Cancelled)
+                Err(reason)
             }
             // The statement ended before the cancel arrived.
             outcome => outcome,
@@ -371,12 +393,16 @@ fn columns(statement: &Statement) -> Vec<Column> {
 
 /// The protocol reports this, but the driver does not pass it on. A setting made for the
 /// current transaction is still there in the next statement only if a transaction is open.
+/// The value is new each time, because the user can change the setting too.
 async fn is_in_transaction(client: &Client) -> Result<bool, tokio_postgres::Error> {
+    let mark = Uuid::now_v7().to_string();
     client
-        .batch_execute("select pg_catalog.set_config('datawicket.transaction', 'open', true)")
+        .batch_execute(&format!(
+            "select pg_catalog.set_config('datawicket.transaction', '{mark}', true)"
+        ))
         .await?;
     let setting = "select pg_catalog.current_setting('datawicket.transaction', true)";
-    Ok(single_text(client, setting).await?.as_deref() == Some("open"))
+    Ok(single_text(client, setting).await? == Some(mark))
 }
 
 /// The driver keeps the names of its portals to itself.
@@ -388,10 +414,12 @@ async fn newest_portal(client: &Client) -> Result<Option<String>, tokio_postgres
 
 async fn single_text(client: &Client, sql: &str) -> Result<Option<String>, tokio_postgres::Error> {
     let messages = client.simple_query(sql).await?;
-    Ok(messages.iter().find_map(|message| {
+    let row = messages.iter().find_map(|message| {
         let SimpleQueryMessage::Row(row) = message else {
             return None;
         };
-        row.get(0).map(str::to_owned)
-    }))
+        Some(row)
+    });
+    let text = row.map(|row| row.try_get(0)).transpose()?.flatten();
+    Ok(text.map(str::to_owned))
 }

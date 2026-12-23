@@ -16,6 +16,8 @@ use tokio::{
 use tokio_postgres::NoTls;
 use uuid::Uuid;
 
+use crate::url::DEFAULT_PORT;
+
 pub const USER: &str = "shop";
 pub const PASSWORD: &str = "correct horse/battery";
 /// The names on the server's certificate. The second does not resolve.
@@ -24,7 +26,6 @@ pub const TUNNELLED_NAME: &str = "db.shop.example";
 
 const MEMORY_BYTES: i64 = 256 * 1024 * 1024;
 const CPU_NANOS: i64 = 1_000_000_000;
-const AT_ONCE: u32 = 4;
 static ROOM: Semaphore = Semaphore::const_new(4);
 
 const START_WITH_TLS: &str = r#"
@@ -37,6 +38,11 @@ exec docker-entrypoint.sh postgres \
     -c ssl=on -c ssl_cert_file=/tmp/server.crt -c ssl_key_file=/tmp/server.key
 "#;
 
+/// Keeps the number of servers running at once within what a small machine can hold.
+pub async fn room() -> SemaphorePermit<'static> {
+    ROOM.acquire().await.unwrap()
+}
+
 pub struct Server {
     _container: ContainerAsync<GenericImage>,
     _room: SemaphorePermit<'static>,
@@ -46,19 +52,10 @@ pub struct Server {
 
 impl Server {
     pub async fn start(version: &str) -> Self {
-        Self::start_holding(version, 1).await
-    }
-
-    /// With no other server, and so no other test, running.
-    pub async fn start_alone(version: &str) -> Self {
-        Self::start_holding(version, AT_ONCE).await
-    }
-
-    async fn start_holding(version: &str, permits: u32) -> Self {
-        let room = ROOM.acquire_many(permits).await.unwrap();
+        let room = room().await;
         let certificates = Certificates::generate();
         let container = GenericImage::new("postgres", version)
-            .with_exposed_port(5432.tcp())
+            .with_exposed_port(DEFAULT_PORT.tcp())
             .with_env_var("POSTGRES_USER", USER)
             .with_env_var("POSTGRES_PASSWORD", PASSWORD)
             .with_env_var("CERTIFICATE", certificates.server)
@@ -71,7 +68,7 @@ impl Server {
             .start()
             .await
             .unwrap();
-        let port = container.get_host_port_ipv4(5432).await.unwrap();
+        let port = container.get_host_port_ipv4(DEFAULT_PORT).await.unwrap();
         wait_until_ready(port).await;
         let authority = std::env::temp_dir().join(format!("{}.crt", Uuid::now_v7()));
         std::fs::write(&authority, certificates.authority).unwrap();

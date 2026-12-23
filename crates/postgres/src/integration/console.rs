@@ -121,7 +121,6 @@ pub fn plain(server: &Server) -> ConnectRequest {
     }
 }
 
-/// One tab of a session.
 #[derive(Clone)]
 pub struct Console {
     pub session: Arc<dyn Session>,
@@ -171,12 +170,10 @@ impl Console {
         Outcome::of(self.session.run(request).await.unwrap()).await
     }
 
-    /// Runs statements that must succeed.
     pub async fn setup(&self, source: &str) {
         self.run(source).await.result.unwrap();
     }
 
-    /// The one value a query returns.
     pub async fn value(&self, source: &str) -> Value {
         let outcome = self.run(source).await;
         outcome.result.unwrap();

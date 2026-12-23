@@ -4,13 +4,12 @@ use datawicket_core::{engine::Limits, value::Value};
 use futures_util::TryStreamExt;
 use tokio_postgres::{SimpleQueryMessage, SimpleQueryRow, SimpleQueryStream, types::Type};
 
-use crate::decode::decode;
+use crate::{decode::decode, outbox::row_bytes};
 
 const FETCH_ROWS: u64 = 500;
 /// Wide rows are passed on before a batch is full, to bound what waits in the event channel.
-const CHUNK_BYTES: u64 = 256 * 1024;
+const CHUNK_BYTES: usize = 256 * 1024;
 
-/// What a run may still return.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Budget {
     rows_left: u64,
@@ -34,9 +33,9 @@ impl Budget {
         self.rows_left.saturating_add(1).min(FETCH_ROWS)
     }
 
-    fn spend(self, row_bytes: u64) -> Option<Self> {
+    fn spend(self, sent_bytes: u64) -> Option<Self> {
         let bytes_left = match self.bytes_left {
-            Some(left) => Some(left.checked_sub(row_bytes)?),
+            Some(left) => Some(left.checked_sub(sent_bytes)?),
             None => None,
         };
         Some(Self {
@@ -61,20 +60,21 @@ pub(crate) struct Chunk {
     pub budget: Budget,
     /// How many rows the whole fetch gave, once it has ended.
     pub fetched: Option<u64>,
-    bytes: u64,
+    decoded_bytes: usize,
 }
 
 impl Chunk {
-    fn add(&mut self, row: &SimpleQueryRow, types: &[Type]) {
-        let row_bytes = size(row);
-        match self.budget.spend(row_bytes) {
+    fn add(&mut self, row: &SimpleQueryRow, types: &[Type]) -> Result<(), tokio_postgres::Error> {
+        match self.budget.spend(sent_bytes(row)?) {
             Some(budget) => {
+                let values = decode_row(row, types)?;
                 self.budget = budget;
-                self.bytes += row_bytes;
-                self.rows.push(decode_row(row, types));
+                self.decoded_bytes += row_bytes(&values);
+                self.rows.push(values);
             }
             None => self.budget = self.budget.exhausted(),
         }
+        Ok(())
     }
 }
 
@@ -92,11 +92,11 @@ impl Fetch<'_> {
             rows: Vec::new(),
             budget,
             fetched: None,
-            bytes: 0,
+            decoded_bytes: 0,
         };
-        while chunk.bytes < CHUNK_BYTES {
+        while chunk.decoded_bytes < CHUNK_BYTES {
             match self.messages.try_next().await? {
-                Some(SimpleQueryMessage::Row(row)) => chunk.add(&row, self.types),
+                Some(SimpleQueryMessage::Row(row)) => chunk.add(&row, self.types)?,
                 Some(SimpleQueryMessage::CommandComplete(count)) => chunk.fetched = Some(count),
                 Some(_) => {}
                 None => break,
@@ -106,20 +106,23 @@ impl Fetch<'_> {
     }
 }
 
-fn decode_row(row: &SimpleQueryRow, types: &[Type]) -> Vec<Value> {
+/// Fails when the server sends another encoding than UTF-8.
+fn decode_row(row: &SimpleQueryRow, types: &[Type]) -> Result<Vec<Value>, tokio_postgres::Error> {
     types
         .iter()
         .enumerate()
-        .map(|(index, ty)| row.get(index).map_or(Value::Null, |text| decode(ty, text)))
+        .map(|(index, ty)| {
+            let text = row.try_get(index)?;
+            Ok(text.map_or(Value::Null, |text| decode(ty, text)))
+        })
         .collect()
 }
 
-fn size(row: &SimpleQueryRow) -> u64 {
-    let bytes = (0..row.len())
-        .filter_map(|index| row.get(index))
-        .map(str::len)
-        .sum::<usize>();
-    u64::try_from(bytes).unwrap_or(u64::MAX)
+fn sent_bytes(row: &SimpleQueryRow) -> Result<u64, tokio_postgres::Error> {
+    let bytes = (0..row.len()).try_fold(0, |bytes, index| {
+        Ok(bytes + row.try_get(index)?.map_or(0, str::len))
+    })?;
+    Ok(u64::try_from(bytes).unwrap_or(u64::MAX))
 }
 
 #[cfg(test)]

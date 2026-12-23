@@ -9,6 +9,8 @@ pub(crate) enum PostgresError {
     Server(#[from] tokio_postgres::Error),
     #[error("cancelled")]
     Cancelled,
+    #[error("the time limit ran out")]
+    TimedOut,
     #[error("the connection stopped answering")]
     Unresponsive,
     #[error("a read-only run while this tab has an open transaction")]
@@ -24,11 +26,19 @@ pub(crate) struct Attempt<'a> {
     pub source: &'a str,
     /// Byte offset of `source` in the text the user ran.
     pub start: usize,
-    pub took: Duration,
     pub time_limit: Duration,
 }
 
 impl PostgresError {
+    /// After a failure that did not come from the server, nobody knows what it will say next.
+    pub(crate) fn leaves_connection_usable(&self) -> bool {
+        match self {
+            Self::Server(error) => error.as_db_error().is_some_and(|error| !is_fatal(error)),
+            Self::Cancelled | Self::TimedOut | Self::OpenTransaction | Self::Parameters => true,
+            Self::Unresponsive | Self::MissingPortal => false,
+        }
+    }
+
     pub(crate) fn during(&self, attempt: &Attempt<'_>) -> EngineError {
         match self {
             Self::Server(error) => match error.as_db_error() {
@@ -36,6 +46,7 @@ impl PostgresError {
                 None => broken_connection(error),
             },
             Self::Cancelled => EngineError::Cancelled,
+            Self::TimedOut => EngineError::TimedOut(attempt.time_limit),
             Self::Unresponsive => EngineError::Lost,
             Self::OpenTransaction | Self::Parameters => EngineError::Unsupported(self.to_string()),
             Self::MissingPortal => EngineError::Driver(self.to_string()),
@@ -44,18 +55,21 @@ impl PostgresError {
 }
 
 fn during_statement(error: &DbError, attempt: &Attempt<'_>) -> EngineError {
-    match error.parsed_severity() {
-        Some(Severity::Fatal | Severity::Panic) => EngineError::Lost,
-        // An administrator's cancel has the same code, but usually comes sooner than the limit.
-        _ if *error.code() == SqlState::QUERY_CANCELED && attempt.took >= attempt.time_limit => {
-            EngineError::TimedOut(attempt.time_limit)
-        }
-        _ => EngineError::Query {
-            message: error.message().to_owned(),
-            code: Some(error.code().code().to_owned()),
-            position: byte_position(error, attempt),
-        },
+    if is_fatal(error) {
+        return EngineError::Lost;
     }
+    EngineError::Query {
+        message: error.message().to_owned(),
+        code: Some(error.code().code().to_owned()),
+        position: byte_position(error, attempt),
+    }
+}
+
+fn is_fatal(error: &DbError) -> bool {
+    matches!(
+        error.parsed_severity(),
+        Some(Severity::Fatal | Severity::Panic)
+    )
 }
 
 fn byte_position(error: &DbError, attempt: &Attempt<'_>) -> Option<usize> {

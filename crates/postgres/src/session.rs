@@ -20,19 +20,22 @@ use tokio_postgres::Client;
 use crate::{
     classify::Classifier,
     connection::{CONNECT_TIMEOUT, Connection, Connector},
+    outbox::Channel,
     tab::{Tab, TabRun},
 };
-
-/// Events a slow reader may leave waiting before the server is made to wait.
-const EVENT_BUFFER: usize = 64;
 
 pub(crate) struct PostgresSession {
     connector: Arc<Connector>,
     classifier: Arc<dyn Classifier>,
     server: ServerInfo,
-    /// For everything that does not belong to a tab. `None` once the session is closed.
-    shared: Mutex<Option<Arc<Client>>>,
-    tabs: Mutex<HashMap<TabId, Tab>>,
+    /// `None` once the session is closed.
+    connections: Mutex<Option<Connections>>,
+}
+
+struct Connections {
+    /// For everything that does not belong to a tab.
+    shared: Arc<Client>,
+    tabs: HashMap<TabId, Tab>,
 }
 
 impl PostgresSession {
@@ -45,27 +48,35 @@ impl PostgresSession {
             connector: Arc::new(connector),
             classifier,
             server,
-            shared: Mutex::new(Some(Arc::new(client))),
-            tabs: Mutex::default(),
+            connections: Mutex::new(Some(Connections {
+                shared: Arc::new(client),
+                tabs: HashMap::new(),
+            })),
         })
     }
 
     fn shared(&self) -> Result<Arc<Client>, EngineError> {
-        lock(&self.shared).clone().ok_or(EngineError::Lost)
+        match &*self.connections() {
+            Some(connections) => Ok(Arc::clone(&connections.shared)),
+            None => Err(EngineError::Lost),
+        }
     }
 
-    fn runs_of(&self, tab: TabId) -> mpsc::Sender<TabRun> {
-        lock(&self.tabs)
+    fn runs_of(&self, tab: TabId) -> Result<mpsc::Sender<TabRun>, EngineError> {
+        let mut connections = self.connections();
+        let tabs = &mut connections.as_mut().ok_or(EngineError::Lost)?.tabs;
+        let tab = tabs
             .entry(tab)
-            .or_insert_with(|| Tab::new(Arc::clone(&self.connector), Arc::clone(&self.classifier)))
-            .runs
-            .clone()
+            .or_insert_with(|| Tab::new(Arc::clone(&self.connector), Arc::clone(&self.classifier)));
+        Ok(tab.runs.clone())
     }
-}
 
-/// Nothing here can be left half changed by a panic.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+    /// Nothing in here can be left half changed by a panic.
+    fn connections(&self) -> MutexGuard<'_, Option<Connections>> {
+        self.connections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 fn unsupported<T>(what: &str) -> Result<T, EngineError> {
@@ -121,16 +132,19 @@ impl Session for PostgresSession {
     }
 
     async fn run(&self, request: RunRequest) -> Result<RunHandle, EngineError> {
-        let (sender, events) = mpsc::channel(EVENT_BUFFER);
+        let channel = Channel::open().await.or(Err(EngineError::Lost))?;
         let run = TabRun {
-            events: sender,
             request,
+            outbox: channel.outbox,
+            finished: channel.finished,
         };
-        self.runs_of(run.request.tab)
+        self.runs_of(run.request.tab)?
             .send(run)
             .await
             .or(Err(EngineError::Lost))?;
-        Ok(RunHandle { events })
+        Ok(RunHandle {
+            events: channel.events,
+        })
     }
 
     async fn preview(&self, _operation: &Operation) -> Result<Preview, EngineError> {
@@ -146,16 +160,21 @@ impl Session for PostgresSession {
     }
 
     async fn close_tab(&self, tab: TabId) {
-        let tab = lock(&self.tabs).remove(&tab);
+        let tab = self
+            .connections()
+            .as_mut()
+            .and_then(|connections| connections.tabs.remove(&tab));
         if let Some(tab) = tab {
             tab.close().await;
         }
     }
 
     async fn close(&self) {
-        lock(&self.shared).take();
-        let tabs = std::mem::take(&mut *lock(&self.tabs));
-        for tab in tabs.into_values() {
+        let connections = self.connections().take();
+        for tab in connections
+            .into_iter()
+            .flat_map(|open| open.tabs.into_values())
+        {
             tab.close().await;
         }
     }

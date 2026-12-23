@@ -3,6 +3,7 @@ mod connection;
 mod decode;
 mod engine;
 mod error;
+mod outbox;
 mod reader;
 mod rows;
 mod run;

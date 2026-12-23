@@ -49,7 +49,7 @@ fn numbers_and_text() -> Vec<Case> {
         same("int2", "-32768", Value::Int32(-32_768)),
         same("int4", "2147483647", Value::Int32(i32::MAX)),
         same("int8", "-9223372036854775808", Value::Int64(i64::MIN)),
-        same("float4", "1.5", Value::Double(1.5)),
+        same("float4", "0.1", Value::Double(f64::from(0.1_f32))),
         same("float8", "0.1", Value::Double(0.1)),
         same("float8", "-Infinity", Value::Double(f64::NEG_INFINITY)),
         same(
@@ -217,6 +217,7 @@ async fn every_type_in_a_table(server: Server) {
     outcome.result.unwrap();
     let [values, nulls] = outcome.rows.try_into().unwrap();
     assert_eq!(values.len(), cases.len());
+    assert_eq!(outcome.columns.len(), cases.len());
     for ((case, column), value) in cases.iter().zip(&outcome.columns).zip(values) {
         assert_eq!(column.type_name, case.reported);
         assert_eq!(value, case.expected, "{}", case.declared);

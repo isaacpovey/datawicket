@@ -6,7 +6,6 @@ use datawicket_core::{
     operation::{Operation, Risk, Trait},
 };
 
-/// One statement of a source.
 pub(crate) struct Classified {
     pub operation: Operation,
     /// Byte offset of the statement in the whole source.

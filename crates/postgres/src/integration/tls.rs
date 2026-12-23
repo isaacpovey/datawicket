@@ -33,7 +33,6 @@ async fn connect(server: &Server, attempt: Attempt) -> Result<Console, EngineErr
     .await
 }
 
-/// Tries the right name, a wrong name, and a server whose authority is not trusted.
 async fn check(server: &Server, names: [&'static str; 2], dial: Option<SocketAddr>) {
     let [right, wrong] = names;
     let unknown_authority = Tls::Verified {

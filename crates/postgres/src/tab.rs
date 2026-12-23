@@ -7,6 +7,7 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 use crate::{
     classify::Classifier,
     connection::{Connection, Connector},
+    outbox::{FinishedPlace, Outbox},
     reader::Reader,
     run::Run,
 };
@@ -20,7 +21,8 @@ pub(crate) struct Tab {
 
 pub(crate) struct TabRun {
     pub request: RunRequest,
-    pub events: mpsc::Sender<RunEvent>,
+    pub outbox: Outbox,
+    pub finished: FinishedPlace,
 }
 
 impl Tab {
@@ -57,14 +59,8 @@ struct Worker {
 impl Worker {
     async fn serve(self, mut queue: mpsc::Receiver<TabRun>) {
         let mut connection = None;
-        while let Some(TabRun { request, events }) = queue.recv().await {
-            let reader = Reader {
-                events,
-                cancel: request.cancel.clone(),
-                tab_closed: self.closed.clone(),
-            };
-            let run = Run { request, reader };
-            connection = self.perform(&run, connection).await;
+        while let Some(run) = queue.recv().await {
+            connection = self.perform(run, connection).await;
         }
         if let Some(connection) = connection {
             connection.close().await;
@@ -72,34 +68,31 @@ impl Worker {
     }
 
     /// Gives the connection back if it can be used again.
-    async fn perform(&self, run: &Run, connection: Option<Connection>) -> Option<Connection> {
+    async fn perform(&self, run: TabRun, connection: Option<Connection>) -> Option<Connection> {
+        let reader = Reader {
+            outbox: run.outbox,
+            cancel: run.request.cancel.clone(),
+            tab_closed: self.closed.clone(),
+        };
         let connected = match connection {
             Some(connection) => Ok(connection),
             None => tokio::select! {
                 biased;
-                () = run.reader.stopped() => Err(EngineError::Cancelled),
+                () = reader.stopped() => Err(EngineError::Cancelled),
                 opened = self.connector.open() => opened,
             },
         };
         let (connection, outcome) = match connected {
             Ok(mut connection) => {
-                let outcome = run.on(&mut connection, self.classifier.as_ref()).await;
-                (reusable(connection, outcome.as_ref().err()), outcome)
+                let request = run.request;
+                let outcome = Run { request, reader }
+                    .on(&mut connection, self.classifier.as_ref())
+                    .await;
+                (Some(connection), outcome)
             }
             Err(error) => (None, Err(error)),
         };
-        run.reader.report(RunEvent::Finished(outcome)).await;
-        connection
-    }
-}
-
-/// After a failure that did not come from the server, nobody knows what it will answer next.
-fn reusable(connection: Connection, error: Option<&EngineError>) -> Option<Connection> {
-    match error {
-        Some(EngineError::Lost | EngineError::Driver(_)) => {
-            connection.link.cut();
-            None
-        }
-        _ => Some(connection),
+        run.finished.send(RunEvent::Finished(outcome));
+        connection.filter(|connection| !connection.link.is_cut())
     }
 }

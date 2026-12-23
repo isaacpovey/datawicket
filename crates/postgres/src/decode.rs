@@ -47,7 +47,8 @@ fn exact(ty: &Type, text: &str) -> Option<Value> {
         Type::INT8 | Type::OID | Type::XID | Type::CID | Type::XID8 => {
             text.parse().ok().map(Value::Int64)
         }
-        Type::FLOAT4 | Type::FLOAT8 => text.parse().ok().map(Value::Double),
+        Type::FLOAT4 => text.parse::<f32>().ok().map(f64::from).map(Value::Double),
+        Type::FLOAT8 => text.parse().ok().map(Value::Double),
         Type::NUMERIC => Some(Value::Decimal(text.to_owned())),
         Type::TEXT | Type::VARCHAR | Type::BPCHAR | Type::NAME | Type::CHAR => {
             Some(Value::Text(text.to_owned()))
@@ -63,11 +64,11 @@ fn exact(ty: &Type, text: &str) -> Option<Value> {
         Type::TIMESTAMPTZ => OffsetDateTime::parse(text, TIMESTAMP_TZ)
             .ok()
             .map(Value::TimestampTz),
-        _ => user_defined(ty, text),
+        _ => by_kind(ty, text),
     }
 }
 
-fn user_defined(ty: &Type, text: &str) -> Option<Value> {
+fn by_kind(ty: &Type, text: &str) -> Option<Value> {
     if let Kind::Array(element) = ty.kind() {
         return array(element, text);
     }

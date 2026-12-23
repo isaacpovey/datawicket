@@ -14,7 +14,8 @@ on_each_version!(
     byte_limit,
     limits_do_not_hide_errors,
     gate,
-    transactions
+    transactions,
+    a_setting_is_not_a_transaction,
 );
 
 impl Console {
@@ -156,4 +157,21 @@ async fn transactions(server: Server) {
     console.setup("begin; delete from orders").await;
     console.session.close_tab(console.tab).await;
     assert_eq!(console.value(count).await, Value::Int64(1));
+}
+
+async fn a_setting_is_not_a_transaction(server: Server) {
+    let console = Console::open(&server).await;
+    console
+        .setup(
+            "create table orders (id int); set datawicket.transaction = 'open';
+             insert into orders values (1) returning id",
+        )
+        .await;
+    assert_eq!(
+        console
+            .other_tab()
+            .value("select count(*) from orders")
+            .await,
+        Value::Int64(1)
+    );
 }

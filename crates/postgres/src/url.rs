@@ -104,12 +104,16 @@ struct TlsParameters<'a> {
 }
 
 /// `prefer`, libpq's default, falls back to plain text without saying so. Only a
-/// server on this machine gets that; any other must be verified.
+/// server on this machine gets that, unless the URL names a root certificate.
 fn tls(parameters: TlsParameters<'_>) -> Result<Tls, SpecError> {
     let root_certificate = parameters.root_certificate.map(Into::into);
     match parameters.ssl_mode {
         Some("disable") => Ok(Tls::Off),
-        None | Some("allow" | "prefer") if is_loopback(parameters.host) => Ok(Tls::Off),
+        None | Some("allow" | "prefer")
+            if root_certificate.is_none() && is_loopback(parameters.host) =>
+        {
+            Ok(Tls::Off)
+        }
         Some("require") if root_certificate.is_none() => Ok(Tls::Unverified),
         None | Some("allow" | "prefer" | "require" | "verify-ca" | "verify-full") => {
             Ok(Tls::Verified { root_certificate })
@@ -186,6 +190,16 @@ mod tests {
             ("localhost", "", Tls::Off),
             ("127.0.0.1", "?sslmode=prefer", Tls::Off),
             ("[::1]", "", Tls::Off),
+            (
+                "localhost",
+                "?sslrootcert=/ca.pem",
+                verified(Some("/ca.pem")),
+            ),
+            (
+                "localhost",
+                "?sslmode=prefer&sslrootcert=/ca.pem",
+                verified(Some("/ca.pem")),
+            ),
             ("localhost", "?sslmode=verify-full", verified(None)),
             ("db.shop.example", "", verified(None)),
             ("db.shop.example", "?sslmode=allow", verified(None)),
