@@ -5,7 +5,14 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+datawicket-aws.workspace = true
 datawicket-core.workspace = true
+datawicket-mongo.workspace = true
+datawicket-postgres.workspace = true
+datawicket-runtime.workspace = true
+datawicket-secrets.workspace = true
+datawicket-store.workspace = true
+datawicket-tunnel.workspace = true
 datawicket-ui.workspace = true
 gpui.workspace = true
 gpui-component.workspace = true
