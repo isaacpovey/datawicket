@@ -1,4 +1,4 @@
-use datawicket_core::value::Value::{Int32, Int64, Null};
+use datawicket_core::value::Value::{Array, Int32, Int64, Null};
 
 use crate::support::{document, prints, run_with};
 
@@ -203,4 +203,52 @@ async fn an_array_that_shrinks_while_it_is_read_has_holes() {
         Object.defineProperty(a, 0, { get() { a.length = 1; return 0 }, configurable: true });
         try { shop.send(a) } catch (e) { print(e.message.startsWith('filter[1] ')) }";
     assert_eq!(prints(source).await, ["true"]);
+}
+
+#[tokio::test]
+async fn a_getter_cannot_swap_in_an_inherited_value() {
+    let cases = [
+        (
+            "Array.prototype[1] = 'inherited';
+            const sent = [0, 1, 2];
+            Object.defineProperty(sent, 0, { get() { delete sent[1]; return 0 } });
+            Object.defineProperty(sent, 2, { get() { sent[1] = 1; return 2 } })",
+            "filter[1]",
+        ),
+        (
+            "Object.prototype.b = 'inherited';
+            const sent = { get a() { delete sent.b; return 0 }, b: 1 }",
+            "filter.b",
+        ),
+    ];
+    for (setup, path) in cases {
+        let source = format!(
+            "{setup};
+            try {{ shop.send(sent) }} catch (e) {{ print(e.message.startsWith({path:?} + ' ')) }}"
+        );
+        let shop = Default::default();
+        let ended = run_with(&source, &shop).await;
+        assert_eq!(ended.prints, ["true"], "{setup}");
+        assert_eq!(shop.methods(), [""; 0], "{setup}");
+    }
+}
+
+#[tokio::test]
+async fn what_a_getter_adds_is_not_sent() {
+    let source = "const list = [0, 1];
+        Object.defineProperty(list, 0, { get() { list.push(2); list.extra = 1; return 0 } });
+        const filter = { get a() { filter.extra = 1; return 0 } };
+        shop.send(list);
+        shop.send(filter)";
+    let shop = Default::default();
+    let ended = run_with(source, &shop).await;
+
+    assert_eq!(ended.outcome, Ok(()));
+    assert_eq!(
+        shop.arguments(),
+        [
+            Array(vec![Int32(0), Int32(1)]),
+            document(&[("a", Int32(0))])
+        ]
+    );
 }

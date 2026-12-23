@@ -17,6 +17,7 @@ mongosh-style JavaScript that runs real operations, each one labelled and checke
 
 **Run**
 - For each call that reaches the server: build an `Operation` from the actual arguments, `gate.admit`, send, then `OperationDone` with count and time.
+- Keep what each operation returned, so that the Operations panel can show it. All of a run's operations share one memory limit. Past it, keep the count and say that the values were not kept.
 - A cursor left as the last expression returns up to the row limit.
 - `prepare` uses the static scan. `ProvenSafe` gives one Read operation and `complete: false`. `MayExceed` gives the highest risk of the methods it names, or High if a method name is computed.
 - Read-only refuses anything above Read before sending it.
@@ -32,4 +33,5 @@ mongosh-style JavaScript that runs real operations, each one labelled and checke
 - [ ] Risk table tests: at least 60 calls, including `$merge` inside a `$facet`, `$out` in `$unionWith`, `db.runCommand({ dropDatabase: 1 })`, an empty filter, a filter of `{ $and: [{}] }`, and `bulkWrite` with a mix.
 - [ ] `db.users.deleteMany({ _id: missing.id })` throws and deletes nothing.
 - [ ] A script that changes data and then drops an index, with High set to Ask, stops at the drop and reports the changes it made.
+- [ ] What an operation returned can be read after the run, also when the script was stopped later. A script that reads more than the memory limit still runs.
 - [ ] Cancel ends a slow `$where` on the server. Check with `currentOp`.

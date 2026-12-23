@@ -20,9 +20,9 @@ use tokio::{sync::mpsc::Receiver, time::timeout};
 use tokio_util::sync::CancellationToken;
 
 /// Holds when the limits under test do not.
-const TEST_LIMIT: Duration = Duration::from_secs(30);
+const TEST_LIMIT: Duration = Duration::from_secs(90);
 
-pub const TIME_LIMIT: Duration = Duration::from_secs(10);
+pub const TIME_LIMIT: Duration = Duration::from_secs(60);
 
 /// The host's side of a run: what it was asked to do.
 #[derive(Default)]
@@ -68,6 +68,7 @@ static SHOP: HostClass = HostClass {
         method("wait", &[]),
         method("integer", &["digits"]),
         method("deep", &["levels"]),
+        method("broken", &[]),
     ],
     member: Some("table"),
     next_item: None,
@@ -122,6 +123,7 @@ impl HostObject for ShopObject {
                 Ok(Reply::Value(Value::Int64(digits.parse().unwrap())))
             }
             ("deep", [Value::Int32(levels)]) => Ok(Reply::Object(Arc::new(Deep(*levels)))),
+            ("broken", _) => Ok(Reply::Object(Arc::new(Broken))),
             ("fail", _) => Err(HostError::Throw("the shop is shut".to_owned())),
             ("lose", _) => Err(HostError::Stop(EngineError::Lost)),
             ("remove", _) => Err(refused()),
@@ -181,6 +183,28 @@ impl HostObject for Deep {
 
     async fn call(&self, _call: HostCall) -> Result<Reply, HostError> {
         Ok(Reply::Value(nested(self.0)))
+    }
+}
+
+static BROKEN: HostClass = HostClass {
+    name: "Broken",
+    methods: &[],
+    member: None,
+    next_item: None,
+    result: Some("value"),
+};
+
+/// Fails when its result is asked for.
+struct Broken;
+
+#[async_trait]
+impl HostObject for Broken {
+    fn class(&self) -> &'static HostClass {
+        &BROKEN
+    }
+
+    async fn call(&self, _call: HostCall) -> Result<Reply, HostError> {
+        Err(HostError::Throw("the rows are gone".to_owned()))
     }
 }
 

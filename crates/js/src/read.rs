@@ -272,7 +272,8 @@ impl<'a, 'js> Reader<'a, 'js> {
         let count = object
             .own_keys::<Atom>(Filter::new().string().symbol().private())
             .try_fold(0, |count, key| key.map(|_key| count + 1))?;
-        match count == expected {
+        // A hole in an array makes it fewer, and is refused when it is read
+        match count <= expected {
             true => Ok(()),
             false => Err(Unfit::LostField.into()),
         }
@@ -295,34 +296,18 @@ impl<'a, 'js> Reader<'a, 'js> {
         value
     }
 
+    /// Sends the array as it is now, whatever its getters change while it is read.
     fn array(&mut self, array: &Array<'js>) -> Result<Value, ReadError> {
-        let items = (0..array.len())
+        let length = array.len();
+        // The one other field is `length`
+        self.refuse_fields_past(array, length + 1)?;
+        (0..length)
             .map(|index| {
                 self.property(array, self.index(index)?)
                     .map_err(|error| error.inside(|| Step::Index(index)))
             })
-            .collect::<Result<_, _>>()?;
-        // Only now, so that a hole is reported as one. The one other field is `length`
-        self.refuse_fields_past(array, array.len() + 1)?;
-        self.refuse_inherited_items(array)?;
-        Ok(Value::Array(items))
-    }
-
-    /// A hole takes its value from the prototype, and leaves room for a field nobody counted.
-    fn refuse_inherited_items(&self, array: &Array<'js>) -> Result<(), ReadError> {
-        let last = match (self.purpose, array.len().checked_sub(1)) {
-            (Purpose::Display, _) | (Purpose::Argument, None) => return Ok(()),
-            (Purpose::Argument, Some(last)) => last,
-        };
-        // Indexes come first and in order, so none is missing if the last one is in its place
-        let key = array
-            .own_keys::<Atom>(Filter::new().string())
-            .nth(last)
-            .transpose()?;
-        match key == Some(self.index(last)?) {
-            true => Ok(()),
-            false => Err(Unfit::LostField.into()),
-        }
+            .collect::<Result<_, _>>()
+            .map(Value::Array)
     }
 
     fn index(&self, index: usize) -> Result<Atom<'js>, ReadError> {
@@ -356,6 +341,10 @@ impl<'a, 'js> Reader<'a, 'js> {
 
     fn property(&mut self, owner: &Object<'js>, key: Atom<'js>) -> Result<Value, ReadError> {
         let value = match self.purpose {
+            // A getter can delete the next field, which could then be inherited
+            Purpose::Argument if !self.has_own(owner, &key)? => {
+                return Err(Unfit::Undefined.into());
+            }
             Purpose::Argument => owner.get(key)?,
             Purpose::Display => match self.own_value(owner, &key) {
                 Err(ReadError::Unfit { reason, .. }) => return self.shown(reason),
@@ -363,6 +352,11 @@ impl<'a, 'js> Reader<'a, 'js> {
             },
         };
         self.read(&value)
+    }
+
+    fn has_own(&self, object: &Object<'js>, key: &Atom<'js>) -> Result<bool, ReadError> {
+        let has_own = &self.intrinsics.has_own;
+        Ok(has_own.call((object.clone(), key.to_value()?))?)
     }
 
     /// Reads a property without running a getter. A missing one is `undefined`.

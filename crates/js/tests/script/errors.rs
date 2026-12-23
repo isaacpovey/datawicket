@@ -76,23 +76,6 @@ async fn nothing_runs_when_a_script_is_not_valid() {
 }
 
 #[tokio::test]
-async fn statements_that_cannot_be_told_apart_do_not_run() {
-    for source in [
-        "shop.echo(1); let\nx = 1",
-        "shop.echo(1); () => {}\n(shop.echo(2))",
-    ] {
-        let shop = Default::default();
-        let ended = crate::support::run_with(source, &shop).await;
-        assert_eq!(
-            ended.outcome,
-            Err(ScriptError::UnclearStatements),
-            "{source}"
-        );
-        assert_eq!(shop.methods(), [""; 0], "{source}");
-    }
-}
-
-#[tokio::test]
 async fn anything_can_be_thrown() {
     for source in [
         "throw new TypeError('no')",

@@ -2,16 +2,7 @@ use std::time::Duration;
 
 use datawicket_core::engine::EngineError;
 
-/// A place in the script as the user wrote it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Position {
-    /// Counted from 1.
-    pub line: usize,
-    /// Counted from 1, in characters.
-    pub column: usize,
-    /// In bytes from the start of the source.
-    pub offset: usize,
-}
+use crate::position::Position;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ScriptError {
@@ -25,9 +16,6 @@ pub enum ScriptError {
     },
     #[error("the script waits for a promise that never settles")]
     NeverSettles,
-    /// Valid JavaScript, but its statements cannot be told apart to report their results.
-    #[error("cannot tell where each statement ends. Add semicolons")]
-    UnclearStatements,
     #[error("the script ran out of memory")]
     OutOfMemory,
     #[error("the script is too long")]
@@ -46,4 +34,16 @@ pub enum ScriptError {
     StoppedByHost(EngineError),
     #[error("the script engine failed")]
     EngineFailed,
+}
+
+impl ScriptError {
+    /// Points at `offset` if it is an error of the script's with no place of its own.
+    pub(crate) fn or_at(mut self, source: &str, offset: usize) -> Self {
+        if let Self::Thrown { position, .. } = &mut self
+            && position.is_none()
+        {
+            *position = Position::at(source, offset);
+        }
+        self
+    }
 }

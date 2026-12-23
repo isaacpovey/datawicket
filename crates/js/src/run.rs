@@ -36,8 +36,10 @@ pub struct ScriptRequest {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ScriptEvent {
     Print(String),
-    /// The value of one top-level statement. Anything that is not data, such as `undefined`
-    /// or a function, is a [`Value::Tagged`] whose two fields both say what it is.
+    /// What a top-level variable or the last expression holds once the script has run. The
+    /// last expression comes last, and one that is `undefined` is left out. Anything that is
+    /// not data, such as a function, is a [`Value::Tagged`] whose two fields both say what
+    /// it is.
     Result {
         label: String,
         value: Value,

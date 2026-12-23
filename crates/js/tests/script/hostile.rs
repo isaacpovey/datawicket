@@ -1,4 +1,5 @@
 use datawicket_core::value::Value::Int32;
+use datawicket_js::ScriptError;
 
 use crate::support::{document, named, prints, run_script, run_with};
 
@@ -7,7 +8,8 @@ const USE_VALUES: &str = "
     shop.send(sent);
     const back = shop.echo(sent);
     print(back);
-    [...shop.orders.find({}).map(row => row._id)];";
+    const ids = [...shop.orders.find({}).map(row => row._id)];
+    sent";
 
 #[tokio::test]
 async fn patching_built_ins_changes_neither_the_call_nor_what_is_shown() {
@@ -38,7 +40,7 @@ async fn patching_built_ins_changes_neither_the_call_nor_what_is_shown() {
     let honest_shop = Default::default();
     let honest = run_with(USE_VALUES, &honest_shop).await;
     assert_eq!(honest.outcome, Ok(()));
-    assert_eq!(honest.results.len(), 5);
+    assert_eq!(honest.results.len(), 4);
     for patch in patches {
         let shop = Default::default();
         let ended = run_with(&format!("{patch}{USE_VALUES}"), &shop).await;
@@ -46,8 +48,7 @@ async fn patching_built_ins_changes_neither_the_call_nor_what_is_shown() {
         assert_eq!(ended.outcome, Ok(()), "{patch}");
         assert_eq!(shop.arguments(), honest_shop.arguments(), "{patch}");
         assert_eq!(ended.prints, honest.prints, "{patch}");
-        let of_the_patch = ended.results.len() - honest.results.len();
-        assert_eq!(ended.results[of_the_patch..], honest.results, "{patch}");
+        assert_eq!(ended.results, honest.results, "{patch}");
     }
 }
 
@@ -85,23 +86,45 @@ async fn showing_a_value_runs_none_of_the_scripts_code() {
     );
     let shown = document(&[("a", named("a getter")), ("toString", named("a function"))]);
     assert_eq!(ended.values()[1], &shown);
+    assert_eq!(ended.values().last(), Some(&&shown));
 }
 
 #[tokio::test]
-async fn a_script_cannot_find_what_reports_its_results() {
-    let source = "const names = Object.getOwnPropertyNames(globalThis);
-        const stack = (() => new Error('x').stack)();
-        let seen = '';
-        Error.prepareStackTrace = (error, calls) => calls.map(c => `${c.getFunction()}`).join();
-        seen = new Error('y').stack;
-        print([...names, stack, seen].some(text => String(text).includes('capture')));
-        names.forEach(name => { try { delete globalThis[name] } catch {} });
+async fn results_do_not_need_the_scripts_globals() {
+    let source = "const a = 1;
+        Object.getOwnPropertyNames(globalThis).forEach(name => {
+            try { delete globalThis[name] } catch {}
+        });
         1 + 1";
     let ended = run_script(source).await;
 
     assert_eq!(ended.outcome, Ok(()));
-    assert_eq!(ended.prints, ["false"]);
-    assert_eq!(ended.values().last(), Some(&&Int32(2)));
+    assert_eq!(ended.values(), [&Int32(1), &Int32(2)]);
+}
+
+#[tokio::test]
+async fn a_script_cannot_pass_off_a_value_as_its_last_one() {
+    let source = "const a = 1;
+        Object.defineProperty(Object.prototype, 'value', { set() {}, get: () => shop.echo(3) });
+        1 + 1";
+    let shop = Default::default();
+    let ended = run_with(source, &shop).await;
+
+    assert_eq!(ended.outcome, Ok(()));
+    assert_eq!(ended.values(), [&Int32(1)]);
+    assert_eq!(shop.methods(), [""; 0]);
+}
+
+#[tokio::test]
+async fn none_of_the_scripts_code_runs_after_an_error() {
+    let source = "Error.prepareStackTrace = () => { shop.echo(1); return '' };
+        const a = Object.create(Date.prototype);
+        Promise.reject(Object.create(RegExp.prototype))";
+    let shop = Default::default();
+    let ended = run_with(source, &shop).await;
+
+    assert!(matches!(ended.outcome, Err(ScriptError::Thrown { .. })));
+    assert_eq!(shop.methods(), [""; 0]);
 }
 
 #[tokio::test]

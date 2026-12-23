@@ -47,7 +47,7 @@ async fn nothing_runs_after_a_refusal() {
         let ended = run_with(source, &shop).await;
         assert_eq!(ended.outcome, Err(DENIED), "{source}");
         assert_eq!(shop.methods(), ["echo", "remove"], "{source}");
-        assert_eq!(ended.values(), [&Int32(1)], "{source}");
+        assert_eq!(ended.results, [], "{source}");
     }
 }
 
@@ -77,13 +77,13 @@ async fn a_refusal_cannot_be_put_off_until_the_time_limit() {
 async fn a_failure_ends_the_script_and_keeps_what_came_before() {
     let shop = Default::default();
     let ended = run_with(
-        "shop.echo(1); print('a'); shop.fail(); shop.echo(2);",
+        "const a = shop.echo(1); print('a'); shop.fail(); shop.echo(2);",
         &shop,
     )
     .await;
 
     assert!(matches!(ended.outcome, Err(ScriptError::Thrown { .. })));
-    assert_eq!(ended.labels(), ["shop.echo(1)", "print('a')"]);
+    assert_eq!(ended.labels(), ["a"]);
     assert_eq!(ended.prints, ["a"]);
     assert_eq!(shop.methods(), ["echo", "fail"]);
 
@@ -163,13 +163,12 @@ async fn await_on_a_host_object_calls_nothing() {
 #[tokio::test]
 async fn names_that_are_not_methods_are_members() {
     let shop = Default::default();
-    let source = "shop.orders.name(); shop['order lines'].name(); shop.table('x').name();
-        const { users } = shop; users.name()";
+    let source = "const { users } = shop;
+        print(shop.orders.name(), shop['order lines'].name(), shop.table('x').name(), users.name())";
     let ended = run_with(source, &shop).await;
 
-    let names = ["orders", "order lines", "x", "users"].map(text);
     assert_eq!(ended.outcome, Ok(()));
-    assert_eq!(ended.values(), names.iter().collect::<Vec<_>>());
+    assert_eq!(ended.prints, ["orders order lines x users"]);
 }
 
 #[tokio::test]

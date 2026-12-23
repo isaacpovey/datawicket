@@ -234,7 +234,7 @@ async fn deep_recursion_ends_the_script_and_not_the_app() {
 /// One small value in QuickJS can be copied out many times over.
 #[tokio::test(flavor = "multi_thread")]
 async fn repeated_references_cannot_grow_without_limit() {
-    // Taken from an array, so that it is not shown as a result of its own
+    // Taken from an array, so that `many` is not shown as a variable
     let setup = "const [many] = [Array(100).fill('x'.repeat(2 ** 22))];";
     for shown in [
         "print(many)",
@@ -248,31 +248,31 @@ async fn repeated_references_cannot_grow_without_limit() {
     }
 }
 
-/// Each `ten` is 40 MiB once it is copied out.
+/// `many` is 60 MiB once it is copied out, but only 2 MiB inside QuickJS.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_arguments_of_calls_in_progress_share_one_limit() {
     let source = "{
-        const text = 'x'.repeat(2 ** 22), ten = Array(10).fill(text);
+        const many = Array(30).fill('x'.repeat(2 ** 21)), text = 'x'.repeat(2 ** 23);
         const attempt = (name, call) => {
             try { call(); print(name) } catch (e) { print(name, e.name) }
         };
-        attempt('twenty', () => shop.send([ten, ten]));
+        attempt('twice', () => shop.send([many, many]));
         attempt('outer', () => shop.send({
-            ten,
-            get inner() { attempt('inner', () => shop.send(ten)); return 1 },
+            many,
+            get inner() { attempt('inner', () => shop.send(many)); return 1 },
         }));
-        attempt('id', () => shop.send({ ten, get id() { return ObjectId(ten) } }));
-        attempt('name', () => shop.send({ ten, get id() { return shop['x'.repeat(2 ** 25)] } }));
-        attempt('next', () => shop.send(ten));
+        attempt('id', () => shop.send({ many, get id() { return ObjectId(text) } }));
+        attempt('name', () => shop.send({ many, get id() { return shop[text] } }));
+        attempt('next', () => shop.send(many));
     }";
     let shop = Default::default();
     let ended = run_with(source, &shop).await;
 
-    assert_eq!(ended.outcome, Ok(()));
+    assert_eq!(ended.outcome, Ok(()), "after {:?}", ended.prints);
     assert_eq!(
         ended.prints,
         [
-            "twenty RangeError",
+            "twice RangeError",
             "inner RangeError",
             "outer",
             "id RangeError",

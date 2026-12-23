@@ -19,7 +19,9 @@ Run a script in QuickJS, safely, where the host supplies the objects. This crate
   - A `Value::Int64` too large for a JS number becomes a `NumberLong` object, not a rounded number.
   - Circular objects throw. Depth limit 100.
 - Host objects can be iterators, so `for (const x of cursor)` and `forEach` fetch as they go.
-- Each top-level expression statement gives a `Result`. Its label is the variable name for `const stale = …`, else the source text cut to 40 characters.
+- The script runs exactly as written. Nothing is added to it to find out its values.
+- After the run, each top-level variable declared with a value gives a `Result` labelled with its name, and then the last expression gives one labelled with its text, cut to 40 characters. tree-sitter only finds names and labels, so when it reads a script differently from QuickJS, a result is mislabelled or missing and nothing else changes.
+- Variables are also shown when a script fails. They are not after a stop: cancel, a limit or a refusal. The Operations panel (T18) shows what came back until then.
 - Errors carry line and column in the user's source.
 - Limits, ported from `dbflux_js/src/limits.rs`: memory, stack, wall clock. Source, arguments and total output have fixed limits too. Cancel uses the QuickJS interrupt handler and also ends a host call in progress.
   - A few built-ins cannot be interrupted, such as `indexOf` on very long text. The stream still ends within 100 ms, the host objects are dropped and no host call can follow, but the thread runs until the built-in returns. At most 32 script threads may be alive; a run beyond that is refused.
@@ -33,11 +35,13 @@ Left as they are, because they are rare or only change what is shown:
 - A document from the host with number-like keys shows them first, in number order. Of two equal keys the last one stays. mongosh does the same.
 - Running out of memory shows as `null` inside a script, so `throw null` is reported as out of memory. A script that catches it can go on within the limit.
 - An error position is missing when a script throws something other than an `Error`. A script can fake it with `Error.prepareStackTrace` or an odd function name.
-- Reporting `var x = 1` reads `x` once more, which runs a getter if the script defined one on `globalThis`.
-- A string that spans lines at the very start of a script gets no result, because reporting it would move the positions of later errors.
+- The value of an expression in the middle of a script is not shown. `print` shows it, and the Operations panel shows what each database call returned.
+- A variable shows what it holds at the end of the script. `undefined` is left out, and so is anything taken apart with `const { a } = …`.
+- Showing `var x = 1` reads `x` once more, which runs a getter if the script defined one on `globalThis`.
+- A script that defines a setter for `value` on `Object.prototype` gets no result for its last expression.
 - A label joins its lines and collapses spaces, also inside strings.
 - A generator, a built-in iterator or a call site from a stack is sent as `{}` if the script replaced its prototype with a plain one. A script can send `{}` anyway.
-- A few scripts without semicolons are refused with a request to add them, when it is not certain where a statement ends.
+- Until T29 runs scripts in their own process, about 50,000 chained iterator helpers (`it = it.map(…)`) overflow the stack and end the app, and a built-in that never returns keeps one thread busy until the app restarts.
 - After a stop, a script gets 100 ms to end before its stream is closed.
 - Parsing a script of 1 MB can use about 490 MB for a moment.
 - Tracking promises that failed slows down with their number, but the time limit still applies.

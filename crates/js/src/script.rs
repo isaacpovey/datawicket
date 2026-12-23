@@ -1,39 +1,22 @@
 use std::rc::Rc;
 
-use rquickjs::{
-    Context, Ctx, Promise, Runtime, Value as JsValue, context::EvalOptions, promise::PromiseState,
-};
-use uuid::Uuid;
+use rquickjs::{Context, Ctx, Object, Promise, Runtime, Value as JsValue, context::EvalOptions};
 
 use crate::{
-    capture::{define_capture, define_print},
     error::ScriptError,
     host::Global,
     host_class::define_global,
     intrinsics::Intrinsics,
-    lexing::{gap_after, opens_strict},
     limits::{MEMORY_LIMIT_BYTES, SOURCE_LIMIT_BYTES, STACK_LIMIT_BYTES},
+    report::{define_print, report_last_expression, report_variables},
     session::Session,
-    source_map::{Insertion, Rewritten},
-    statements::{Capture, Captured, capture_statements},
-    thrown::{SCRIPT_FILE, engine_error, thrown_error},
+    statements::find_results,
+    thrown::{SCRIPT_FILE, engine_error, script_error, thrown_error},
 };
 
 pub(crate) struct Script {
     pub source: String,
     pub globals: Vec<Global>,
-}
-
-enum Failure {
-    /// The rewritten script is not valid. Nothing ran.
-    Unreadable,
-    Script(ScriptError),
-}
-
-impl From<ScriptError> for Failure {
-    fn from(error: ScriptError) -> Self {
-        Self::Script(error)
-    }
 }
 
 impl Script {
@@ -42,26 +25,10 @@ impl Script {
             return Err(ScriptError::SourceTooLong);
         }
         let runtime = new_runtime(session)?;
-        let capture = format!("capture_{}", Uuid::now_v7().simple());
-        let Some(captured) = capture_statements(&self.source, &capture, session) else {
-            return Err(explain_unreadable(&runtime, &self.source, session));
-        };
-        let Captured { script, captures } = captured;
-        let environment = Environment {
-            session,
-            globals: self.globals,
-            capture,
-            captures,
-        };
-        let result = new_context(&runtime)?.with(|ctx| {
-            environment
-                .install(&ctx)
-                .map_err(|error| engine_error(&ctx, &error))?;
-            evaluate(&ctx, &script)
-        });
-        result.map_err(|failure| match failure {
-            Failure::Unreadable => explain_unreadable(&runtime, &self.source, session),
-            Failure::Script(error) => error,
+        let context = Context::full(&runtime).map_err(|_allocation| ScriptError::EngineFailed)?;
+        context.with(|ctx| {
+            install(&ctx, session, self.globals).map_err(|error| engine_error(&ctx, &error))?;
+            evaluate(&ctx, &self.source, session)
         })
     }
 }
@@ -85,88 +52,76 @@ fn new_runtime(session: &Rc<Session>) -> Result<Runtime, ScriptError> {
     Ok(runtime)
 }
 
-fn new_context(runtime: &Runtime) -> Result<Context, ScriptError> {
-    Context::full(runtime).map_err(|_allocation| ScriptError::EngineFailed)
+fn install(ctx: &Ctx<'_>, session: &Rc<Session>, globals: Vec<Global>) -> rquickjs::Result<()> {
+    Intrinsics::install(ctx, session)?;
+    define_print(ctx)?;
+    globals
+        .into_iter()
+        .try_for_each(|global| define_global(ctx, global))
 }
 
-struct Environment<'a> {
-    session: &'a Rc<Session>,
-    globals: Vec<Global>,
-    capture: String,
-    captures: Vec<Capture>,
-}
-
-impl Environment<'_> {
-    fn install(self, ctx: &Ctx<'_>) -> rquickjs::Result<()> {
-        Intrinsics::install(ctx, self.session)?;
-        define_print(ctx)?;
-        for global in self.globals {
-            define_global(ctx, global)?;
-        }
-        define_capture(ctx, &self.capture, self.captures)
+fn evaluate(ctx: &Ctx<'_>, source: &str, session: &Session) -> Result<(), ScriptError> {
+    let main = start(ctx, source).map_err(|error| script_error(ctx, &error, source))?;
+    let ended = finish(ctx, &main, source);
+    if ended == Err(ScriptError::OutOfMemory) {
+        // Its variables hold whatever filled the memory
+        return Err(ScriptError::OutOfMemory);
+    }
+    let results = find_results(source, session);
+    let reported = report_variables(ctx, &results.variables)
+        .map_err(|error| script_error(ctx, &error, source));
+    let last_value = ended?;
+    reported?;
+    match (results.last_expression, last_value) {
+        (Some(last), Some(value)) => report_last_expression(ctx, last.text, &value)
+            .map_err(|error| script_error(ctx, &error, source).or_at(source, last.start)),
+        (None, _) | (_, None) => Ok(()),
     }
 }
 
-fn evaluate<'js>(ctx: &Ctx<'js>, script: &Rewritten<'_>) -> Result<(), Failure> {
-    let failed = |thrown: &JsValue<'js>| Err(thrown_error(ctx, thrown, script).into());
-    let main = match start(ctx, script) {
-        Ok(main) => main,
-        Err(thrown) if thrown.is_uncatchable_error() => return failed(&thrown),
-        Err(_syntax_error) => return Err(Failure::Unreadable),
-    };
-    if let Err(error) = ctx.drain_jobs() {
-        let thrown = error
-            .into_value(ctx)
-            .map_err(|error| engine_error(ctx, &error))?;
-        return failed(&thrown);
-    }
-    match main.state() {
-        PromiseState::Pending => Err(ScriptError::NeverSettles.into()),
-        PromiseState::Rejected => match main.result::<JsValue>() {
-            Some(Err(_)) => failed(&ctx.catch()),
-            Some(Ok(_)) | None => Err(ScriptError::EngineFailed.into()),
-        },
-        PromiseState::Resolved => {
-            let intrinsics = Intrinsics::of(ctx).map_err(|error| engine_error(ctx, &error))?;
-            let unhandled = intrinsics.rejections.first();
-            unhandled.map_or(Ok(()), |reason| failed(&reason))
-        }
-    }
-}
-
-/// Fails with what was thrown, which is a syntax error unless it is uncatchable.
-fn start<'js>(ctx: &Ctx<'js>, script: &Rewritten<'_>) -> Result<Promise<'js>, JsValue<'js>> {
+/// Runs the source exactly as it is, up to its first `await`.
+fn start<'js>(ctx: &Ctx<'js>, source: &str) -> rquickjs::Result<Promise<'js>> {
     let mut options = EvalOptions::default();
     options.strict = false;
     options.promise = true;
     options.filename = Some(SCRIPT_FILE.to_owned());
-    ctx.eval_with_options(script.code.as_str(), options)
-        .map_err(|_error| ctx.catch())
+    ctx.eval_with_options(source, options)
 }
 
-/// Finds the syntax error in the source as the user wrote it, without running any of it.
-fn explain_unreadable(runtime: &Runtime, source: &str, session: &Rc<Session>) -> ScriptError {
-    let prologue = if opens_strict(source) {
-        "'use strict';"
-    } else {
-        ""
+/// Runs the rest, and gives the value of the script's last statement.
+fn finish<'js>(
+    ctx: &Ctx<'js>,
+    main: &Promise<'js>,
+    source: &str,
+) -> Result<Option<JsValue<'js>>, ScriptError> {
+    let drained = ctx.drain_jobs();
+    let intrinsics = Intrinsics::of(ctx).map_err(|error| engine_error(ctx, &error))?;
+    // From here on, making an error must not run the script's code
+    intrinsics
+        .drop_stack_hook
+        .call::<_, ()>(())
+        .map_err(|error| engine_error(ctx, &error))?;
+    if let Err(error) = drained {
+        let thrown = error
+            .into_value(ctx)
+            .map_err(|error| engine_error(ctx, &error))?;
+        return Err(thrown_error(ctx, &thrown, source));
+    }
+    let Some(result) = main.result::<JsValue>() else {
+        return Err(ScriptError::NeverSettles);
     };
-    let stop_at_once = Insertion {
-        at: gap_after(source, 0).end,
-        text: format!("{prologue}throw 0;"),
-    };
-    let script = Rewritten::new(source, vec![stop_at_once]);
-    let context = match new_context(runtime) {
-        Ok(context) => context,
-        Err(error) => return error,
-    };
-    context.with(|ctx| {
-        if let Err(error) = Intrinsics::install(&ctx, session) {
-            return engine_error(&ctx, &error);
-        }
-        match start(&ctx, &script) {
-            Ok(_valid) => ScriptError::UnclearStatements,
-            Err(thrown) => thrown_error(&ctx, &thrown, &script),
-        }
-    })
+    let ended = result.map_err(|error| script_error(ctx, &error, source))?;
+    if let Some(reason) = intrinsics.rejections.first() {
+        return Err(thrown_error(ctx, &reason, source));
+    }
+    // QuickJS wraps the value, so that a promise at the end of a script is not waited for. A
+    // script that changes `Object.prototype` can get in between, and then has no last value
+    let wrapped: Option<Object> = intrinsics
+        .own_property
+        .call((ended, "value"))
+        .map_err(|error| engine_error(ctx, &error))?;
+    wrapped
+        .map(|property| property.get("value"))
+        .transpose()
+        .map_err(|error| engine_error(ctx, &error))
 }

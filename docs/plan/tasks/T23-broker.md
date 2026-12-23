@@ -1,6 +1,6 @@
 # T23 Broker and approvals
 
-**Needs:** T09, T11, T13, T14. **Owns:** `crates/runtime/src/broker/`.
+**Needs:** T09, T11, T13, T14, T29. **Owns:** `crates/runtime/src/broker/`.
 
 ## Goal
 

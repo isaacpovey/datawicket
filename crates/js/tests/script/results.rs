@@ -1,17 +1,17 @@
 use datawicket_core::value::Value::{self, Int32};
+use datawicket_js::ScriptError;
 
 use crate::support::{Shop, named, nested, row, run_script, run_with, text};
 
 #[tokio::test]
-async fn statements_give_results_in_order() {
-    let ended = run_script("shop.echo(1);\nshop.echo(2);\nshop.echo(3);").await;
+async fn variables_and_the_last_expression_give_results() {
+    let ended = run_script("const a = shop.echo(1);\nshop.echo(2);\nshop.echo(3);").await;
 
     assert_eq!(ended.outcome, Ok(()));
     assert_eq!(
         ended.results,
         [
-            ("shop.echo(1)".to_owned(), Int32(1)),
-            ("shop.echo(2)".to_owned(), Int32(2)),
+            ("a".to_owned(), Int32(1)),
             ("shop.echo(3)".to_owned(), Int32(3)),
         ]
     );
@@ -26,8 +26,11 @@ async fn each_kind_of_statement() {
         ("const a = 1", &[("a", Int32(1))]),
         ("let a = 1, b = 2;", &[("a", Int32(1)), ("b", Int32(2))]),
         ("var a = 1, b", &[("a", Int32(1))]),
+        ("var a = 1; a = 2; var a = 3", &[("a", Int32(3))]),
+        ("const a = undefined", &[]),
         ("const { a } = { a: 1 }", &[]),
         ("const [a] = [1]", &[]),
+        ("if (true) { const a = 1 }", &[]),
         ("if (true) { 1 }", &[]),
         ("for (const x of [1, 2]) x;", &[]),
         ("function f() { return 1 }", &[]),
@@ -36,17 +39,14 @@ async fn each_kind_of_statement() {
         ("({ a: 1 }).a", &[("({ a: 1 }).a", Int32(1))]),
         ("1, 2", &[("1, 2", Int32(2))]),
         ("1 // one", &[("1", Int32(1))]),
-        ("1 /* one */ ; 2", &[("1", Int32(1)), ("2", Int32(2))]),
-        ("1\n2", &[("1", Int32(1)), ("2", Int32(2))]),
-        (
-            "var a = 1\na\n++a",
-            &[("a", Int32(1)), ("a", Int32(1)), ("++a", Int32(2))],
-        ),
+        ("1; 2;;", &[("2", Int32(2))]),
+        ("1; if (true) 2", &[]),
+        ("var a = 1\n++a", &[("a", Int32(2)), ("++a", Int32(2))]),
         ("var a = [1]\n[0]", &[("a", Int32(1))]),
+        ("var yield = 1", &[("yield", Int32(1))]),
         ("'use strict'", &[("'use strict'", text("use strict"))]),
-        // Repeating this one to report it would move every later line
-        ("'one \\\n line'", &[]),
-        ("undefined", &[("undefined", named("undefined"))]),
+        ("undefined", &[]),
+        ("print()", &[]),
         ("print", &[("print", named("a function"))]),
         ("shop", &[("shop", named("a Shop"))]),
         ("Symbol('x')", &[("Symbol('x')", named("a symbol"))]),
@@ -71,42 +71,52 @@ async fn each_kind_of_statement() {
     }
 }
 
+/// The parser that finds the labels reads some of these differently from QuickJS.
 #[tokio::test]
-async fn capturing_does_not_change_what_a_script_means() {
-    let cases = [
-        // A directive only counts in first place and without parentheses
+async fn a_script_runs_exactly_as_it_is_written() {
+    let cases: &[(&str, &[i32])] = &[
         (
-            "'use strict'; print((function () { return this })())",
-            "undefined",
+            "var a = 8, x = 2;
+            function half() { var yield = a; yield /x}/.p}throw\"/; dryRun = //\"
+            true
+            if (!dryRun) shop.echo(1)",
+            &[],
         ),
-        (
-            "1; 'use strict'; print((function () { return this === globalThis })())",
-            "true",
-        ),
-        (
-            "'one'\n'use strict'\nprint((function () { return this })())",
-            "undefined",
-        ),
-        ("print(typeof later); function later() {}", "function"),
-        ("print(typeof later); var later = 1", "undefined"),
-        ("x = 1; print(globalThis.x)", "1"),
-        ("var x = 1; print(globalThis.x)", "1"),
-        ("let x = 1; print(globalThis.x)", "undefined"),
-        ("const f = () => {}; print(f.name)", "f"),
-        ("var i = 0\ni\n++\ni\nprint(i)", "1"),
-        ("var x = 4, g = 2\nx /1/ g\nprint(x)", "4"),
-        ("eval('var made = 1'); print(made)", "1"),
-        ("with ({ y: 1 }) print(y)", "1"),
-        (
-            "outer: for (;;) { for (;;) break outer }\nprint('out')",
-            "out",
-        ),
+        ("shop.echo(1); let\nx = 1", &[1]),
+        ("shop.echo(1); () => {}\n(shop.echo(2))", &[1, 2]),
+        ("let n = shop <!-- note; .echo(1)\nn.echo(2)", &[2]),
+        ("shop.echo(1)\n--> shop.echo(2)\nshop.echo(3)", &[1, 3]),
+        ("const f = shop\n\u{a0}['ec' + 'ho']; f", &[]),
+        ("x = 1 // note\u{2028}shop.echo(1)", &[]),
     ];
-    for (source, expected) in cases {
-        let ended = run_script(source).await;
-        assert_eq!(ended.outcome, Ok(()), "{source}");
-        assert_eq!(ended.prints, [expected], "{source}");
+    for (source, sent) in cases {
+        let (shop, plain) = (Default::default(), Default::default());
+        let ended = run_with(source, &shop).await;
+        let expected = run_with(&format!("(0, eval)({source:?})"), &plain).await;
+
+        assert_eq!(ended.outcome.is_ok(), expected.outcome.is_ok(), "{source}");
+        assert_eq!(shop.arguments(), plain.arguments(), "{source}");
+        let sent: Vec<_> = sent.iter().copied().map(Int32).collect();
+        assert_eq!(shop.arguments(), sent, "{source}");
     }
+}
+
+#[tokio::test]
+async fn a_script_that_fails_still_shows_its_variables() {
+    let cases = [
+        "const a = 1; throw 'no'; const b = 2",
+        "const a = 1; await Promise.reject(5); let b = 2",
+        "const a = 1; await new Promise(() => {}); let b = 2",
+        "const a = 1; missing; var b = 2",
+        "const a = 1; Promise.reject(5); a",
+    ];
+    for source in cases {
+        let ended = run_script(source).await;
+        assert!(ended.outcome.is_err(), "{source}");
+        assert_eq!(ended.results, [("a".to_owned(), Int32(1))], "{source}");
+    }
+    let never_ran = run_script("const shop = 1; }").await;
+    assert_eq!(never_ran.results, []);
 }
 
 #[tokio::test]
@@ -130,7 +140,7 @@ async fn labels_are_one_short_visible_line() {
 #[tokio::test]
 async fn a_host_object_at_the_end_gives_its_rows() {
     let shop = Default::default();
-    let ended = run_with("shop.orders.find({});\nshop.orders.find({})", &shop).await;
+    let ended = run_with("const rows = shop.orders.find({});\nrows", &shop).await;
 
     let rows = Value::Array((1..=3).map(row).collect());
     assert_eq!(ended.values(), [&named("a Rows"), &rows]);
@@ -139,12 +149,22 @@ async fn a_host_object_at_the_end_gives_its_rows() {
 }
 
 #[tokio::test]
+async fn a_failure_to_fetch_the_last_rows_points_at_the_expression() {
+    let ended = run_script("const a = 1;\n  shop.broken()").await;
+
+    let Err(ScriptError::Thrown { position, .. }) = ended.outcome else {
+        panic!("expected the fetch to fail, got {:?}", ended.outcome);
+    };
+    let position = position.map(|position| (position.line, position.column));
+    assert_eq!(position, Some((2, 3)));
+    assert_eq!(ended.results, [("a".to_owned(), Int32(1))]);
+}
+
+#[tokio::test]
 async fn a_result_from_the_host_has_the_same_depth_limit() {
     for (levels, is_whole) in [(100, true), (101, false), (5_000, false)] {
         let ended = run_script(&format!("shop.deep({levels})")).await;
-        let made = format!(
-            "let deep = []; for (let i = 1; i < {levels}; i++) deep = [deep]; print(); deep"
-        );
+        let made = format!("let deep = []; for (let i = 1; i < {levels}; i++) deep = [deep]; deep");
         let shown = run_script(&made).await;
 
         assert_eq!(ended.outcome, Ok(()), "{levels}");
@@ -156,10 +176,10 @@ async fn a_result_from_the_host_has_the_same_depth_limit() {
 #[tokio::test]
 async fn only_the_last_expression_fetches_rows() {
     for source in [
-        "shop.orders.find({}); { a: 1 }",
-        "shop.orders.find({}); const a = 1",
+        "const rows = shop.orders.find({}); { a: 1 }",
+        "const rows = shop.orders.find({}), a = 1",
         "const rows = shop.orders.find({})",
-        "shop.orders.find({}); if (true) {}",
+        "const rows = shop.orders.find({}); if (true) rows",
     ] {
         let shop = Default::default();
         let ended = run_with(source, &shop).await;
