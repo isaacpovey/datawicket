@@ -99,8 +99,9 @@ async fn everything_shown_together_has_a_number_of_bytes() {
 async fn the_first_documents_of_an_operation_are_kept() {
     let session = on_server(|command: &RawDocument| match name_of(command) {
         "find" => {
-            let large = |id: i32| doc! { "_id": id, "text": "x".repeat(30_000_000) };
-            documents(vec![large(0), large(1), large(2), doc! { "_id": 3 }])
+            // Small enough for a script to hold two at a time
+            let large = |id: i32| doc! { "_id": id, "text": "x".repeat(15_000_000) };
+            documents((0..5).map(large).chain([doc! { "_id": 5 }]).collect())
         }
         _ => documents(vec![]),
     });
@@ -108,13 +109,17 @@ async fn the_first_documents_of_an_operation_are_kept() {
     let request = request(source, Arc::new(Allowing::default()));
     let mut run = session.await.run(request).await.unwrap();
     let mut done = None;
+    let mut outcome = None;
     while let Some(event) = run.events.recv().await {
         if let RunEvent::OperationDone { returned, .. } = event {
             done = returned;
+        } else if let RunEvent::Finished(result) = event {
+            outcome = Some(result.map(|_| ()));
         }
     }
+    assert_eq!(outcome, Some(Ok(())));
     let done = done.unwrap();
-    assert_eq!((done.count, done.values.len()), (4, 2));
+    assert_eq!((done.count, done.values.len()), (6, 4));
 }
 
 /// Deeper than a script can read.
