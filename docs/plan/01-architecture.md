@@ -1,6 +1,6 @@
 # Architecture
 
-## One process
+## Processes
 
 ```
  Claude Code ─ stdio ─ datawicket-mcp ─┐
@@ -13,12 +13,15 @@
  │      ├ broker: grants, access, approvals                  │
  │      └ connection manager ─ engines ─ tunnels ─ databases │
  │  store (SQLite)      secrets (Keychain)                   │
- └───────────────────────────────────────────────────────────┘
+ └──────────────────────────┬────────────────────────────────┘
+                            │ socket, one program per script
+                    datawicket-script
 ```
 
 - The app is the only process that holds credentials, connections and approvals.
 - Closing the last window leaves it running in the menu bar. `QuitMode::Explicit` and `ActivationPolicy::Accessory` in GPUI 0.3.0 do this; see `spikes/background-app`.
 - `datawicket-mcp` is a small stdio program that agents start. It has no state and makes no decisions. If the app is not running it starts it with `open -g -b <bundle id> --args --background`, then connects.
+- `datawicket-script` runs one MongoDB script and ends. It has no credentials and no connection: it asks the app for every database call. See [T29](tasks/T29-script-process.md).
 - `runtime` must not depend on GPUI. That keeps the option of moving it to its own process later.
 
 ## Crates
@@ -31,7 +34,7 @@
 | `datawicket-secrets` | Keychain | core |
 | `datawicket-aws` | Profiles, session state, `aws sso login`, RDS tokens, raw keys | core |
 | `datawicket-tunnel` | SSH and SSM port forwarding | core, aws |
-| `datawicket-js` | QuickJS runtime and value bridge. Knows nothing about MongoDB | core |
+| `datawicket-js` | Runs a script in QuickJS, and the program `datawicket-script` that holds it. Knows nothing about MongoDB | core |
 | `datawicket-postgres` | Postgres engine | core |
 | `datawicket-mongo` | MongoDB engine | core, js |
 | `datawicket-link` | Socket protocol, peer identity | core |
@@ -40,7 +43,7 @@
 | `datawicket` (bin) | Windows, views, menu bar, engine registry | everything |
 | `datawicket-mcp` (bin) | stdio to socket | link |
 
-Folders are `crates/<name without datawicket->`. The two programs are `crates/app` and `crates/mcp-bridge`.
+Folders are `crates/<name without datawicket->`. The programs are `crates/app`, `crates/mcp-bridge` and `crates/js/src/main.rs`.
 
 Rules:
 - Only the `datawicket` binary names specific engines, in one registry function.
@@ -134,7 +137,7 @@ Add a new `AccessRule` only for behaviour that cuts across databases. Never add 
 | UI | Main thread |
 | Networking, broker, store calls | One Tokio multi-thread runtime started by the app |
 | SQLite | `spawn_blocking`, one connection behind a mutex |
-| QuickJS | A new OS thread per script. It blocks on async calls through a channel |
+| QuickJS | A new process per script. It waits for each call that it sends to the app |
 | SQL parsing for completion | Background executor. Results for an old text version are dropped |
 
 The UI holds entities that receive runtime events through a channel and a `cx.spawn` loop, as in `spikes/background-app`.
@@ -179,6 +182,7 @@ Compiled together on macOS 27 with cargo 1.100:
 | tokio-postgres | 0.7.19 | with tokio-postgres-rustls 0.14.0 |
 | mongodb | 3.11.0 | no default features, which bring in bson 2; `aws-auth`, `bson-3`, `compat-3-3-0`, `dns-resolver`, `rustls-tls` |
 | rquickjs | 0.15.0 | feature `macro` |
+| nix | 0.31.4 | no features. Closes the files that a script's program inherited |
 | tree-sitter, tree-sitter-javascript | 0.27.3, 0.23.1 | The grammar must be the version gpui-component uses. Two copies would clash at link time |
 | pg_query | 18.1.0 | Postgres's own parser |
 | rmcp | 3.17.0 | features `server`, `transport-async-rw` |

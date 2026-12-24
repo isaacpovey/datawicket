@@ -544,8 +544,8 @@ async fn a_program_that_does_not_greet_as_it_should_gets_no_script() {
     for (commands, reason) in [
         ("exit 0", StartError::Failed),
         ("/bin/cat print", StartError::Failed),
-        ("/bin/cat old; exec /bin/sleep 20", StartError::OtherVersion),
-        ("exec /bin/sleep 20", StartError::Failed),
+        ("/bin/cat old; exec /bin/sleep 60", StartError::OtherVersion),
+        ("exec /bin/sleep 60", StartError::Failed),
     ] {
         let (events, _) = Impostor::new(commands).run(TEST_LIMIT).await;
         assert_eq!(events, [finished(reason)], "{commands}");

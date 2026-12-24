@@ -142,6 +142,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test -p <crates you changed>
 ```
 
+MongoDB scripts run in a program of their own, which `cargo run` and the tests of a single other crate do not build: run `cargo build -p datawicket-js` first, and again after changing `crates/js`.
+
 1. Fix lint failures. `#[expect(…, reason = "…")]` is a last resort and will be questioned in review. Never use `#[allow]`.
 2. Commit, then run the `datawicket-review` skill and fix what it finds. A model from a different vendor reviews the work: Astra 6.3 for Claude's, Opus 5.6 for Astra's.
 3. End commits with `Co-Authored-By` naming the model that wrote them, so the reviewer can be chosen.
