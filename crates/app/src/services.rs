@@ -1,4 +1,4 @@
-use std::{path::PathBuf, pin::Pin, sync::Arc};
+use std::{cell::RefCell, path::PathBuf, pin::Pin, rc::Rc, sync::Arc};
 
 use datawicket_aws::{AwsError, AwsProfiles};
 use datawicket_core::{
@@ -10,6 +10,7 @@ use datawicket_store::{Area, Checked, Connections as ConnectionStore, Store, Sto
 use datawicket_tunnel::Tunnels;
 use datawicket_ui::{ConnectionFace, Logo};
 use gpui::{App, Context, Entity, SharedString, Task};
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     alert::{self, Afterwards},
@@ -47,16 +48,32 @@ pub struct Services {
     pub sign_in_to_aws: SignInToAws,
     /// What `~` stands for.
     pub home: PathBuf,
+    pub last_change: LastChange,
 }
 
+/// Cancelled once the last change that was asked for is made.
+#[derive(Clone, Default)]
+pub struct LastChange(Rc<RefCell<Option<CancellationToken>>>);
+
 impl Services {
-    /// Changes what is saved, and shows an error when that fails. Quitting waits for it.
+    /// Changes what is saved, after every change that was asked for before. Shows an error when
+    /// that fails. Quitting waits for it.
     pub fn change(
         &self,
         work: impl Future<Output = Result<(), AppError>> + Send + 'static,
         cx: &App,
     ) {
-        let changing = self.bridge.run(self.saved.track(work));
+        let made = CancellationToken::new();
+        let before = self.last_change.0.replace(Some(made.clone()));
+        // Also when the work fails, panics or never starts.
+        let made = made.drop_guard();
+        let changing = self.bridge.run(self.saved.track(async move {
+            let _made = made;
+            if let Some(before) = before {
+                before.cancelled().await;
+            }
+            work.await
+        }));
         cx.spawn(async move |cx| {
             let changed = changing.await.map_err(AppError::BackgroundWork).flatten();
             if let Err(error) = changed {
@@ -147,5 +164,35 @@ impl KnownConnections {
             .connections
             .iter()
             .filter(move |connection| connection.engine.descriptor().language == language)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{sync::Mutex, time::Duration};
+
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::test_world::World;
+
+    #[gpui::test]
+    fn changes_are_made_in_the_order_they_were_asked_for(cx: &mut TestAppContext) {
+        let world = World::new(&[]);
+        let services = world.services(cx);
+        let made = Arc::new(Mutex::new(vec![]));
+        let slow_and_fails = (Duration::from_millis(20), Err(AppError::NoHomeFolder));
+        let quick = (Duration::ZERO, Ok(()));
+        for (number, (takes, outcome)) in [slow_and_fails, quick].into_iter().enumerate() {
+            let made = Arc::clone(&made);
+            let work = async move {
+                tokio::time::sleep(takes).await;
+                made.lock().unwrap().push(number);
+                outcome
+            };
+            cx.update(|cx| services.change(work, cx));
+        }
+        world.block_on(services.saved.finish());
+        assert_eq!(*made.lock().unwrap(), [0, 1]);
     }
 }

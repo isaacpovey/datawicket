@@ -33,7 +33,7 @@ use crate::{
     console::Workers,
     palette::{KnownNames, NameSource},
     saved::KnownQueries,
-    services::{ConnectionList, KnownConnections, Services},
+    services::{ConnectionList, KnownConnections, LastChange, Services},
     sidebar::{EditedConnection, SavedConnections},
 };
 
@@ -155,6 +155,7 @@ impl World {
                 Box::pin(async { Ok(()) })
             }),
             home: self.folder.path().to_owned(),
+            last_change: LastChange::default(),
         }
     }
 

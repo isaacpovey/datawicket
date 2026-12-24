@@ -48,7 +48,7 @@ use crate::{
     saved::KnownQueries,
     saved_tabs::{Restored, TabSaver},
     saved_tree::SavedTree,
-    services::{KnownConnections, Services},
+    services::{KnownConnections, LastChange, Services},
     shell::{SavedLayout, SavedTab},
     sidebar::SavedConnections,
     single_copy::{Claim, FirstCopy, WindowRequests},
@@ -197,6 +197,7 @@ fn services(
             Box::pin(async move { aws.sign_in(&profile).await })
         }),
         home: backend.home,
+        last_change: LastChange::default(),
         connections: backend.connections,
         workers: Workers::default(),
         names: cx.new(|cx| KnownNames::new((names, &known), cx)),
