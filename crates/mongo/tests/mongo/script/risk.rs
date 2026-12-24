@@ -230,6 +230,7 @@ const OPERATIONS: &[(Risk, &[Trait], &[&str])] = &[
             "db.adminCommand({ renameCollection: 'shop.a' })",
             "db.adminCommand({ renameCollection: 'shop.a', to: 'b' })",
             "db.adminCommand({ renameCollection: 'shop.a', to: 'shop.$cmd' })",
+            "db.adminCommand({ renameCollection: 'shop.a', to: '$external.b' })",
             "db.adminCommand({ renameCollection: 'shop.$cmd', to: 'shop.a' })",
         ],
     ),

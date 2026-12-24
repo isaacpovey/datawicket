@@ -7,7 +7,10 @@ use datawicket_core::{
     value::Value,
 };
 
+use mongodb::bson::{RawDocument, doc};
+
 use super::{Allowing, on_server, only_plain_collections, request};
+use crate::hostile_server::{documents, name_of};
 
 /// Everything a script showed, and whether that was all.
 struct Shown {
@@ -89,4 +92,27 @@ async fn everything_shown_together_has_a_number_of_bytes() {
     assert_eq!(shown.printed, Vec::<String>::new());
     assert_eq!(shown.results, [[]]);
     assert_eq!((shown.returned, shown.truncated), (0, true));
+}
+
+/// The last document would fit where the one before it did not.
+#[tokio::test]
+async fn the_first_documents_of_an_operation_are_kept() {
+    let session = on_server(|command: &RawDocument| match name_of(command) {
+        "find" => {
+            let large = |id: i32| doc! { "_id": id, "text": "x".repeat(30_000_000) };
+            documents(vec![large(0), large(1), large(2), doc! { "_id": 3 }])
+        }
+        _ => documents(vec![]),
+    });
+    let source = "for (const _ of db.carts.find()) {}";
+    let request = request(source, Arc::new(Allowing::default()));
+    let mut run = session.await.run(request).await.unwrap();
+    let mut done = None;
+    while let Some(event) = run.events.recv().await {
+        if let RunEvent::OperationDone { returned, .. } = event {
+            done = returned;
+        }
+    }
+    let done = done.unwrap();
+    assert_eq!((done.count, done.values.len()), (4, 2));
 }
