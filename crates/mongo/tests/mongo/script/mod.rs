@@ -276,6 +276,7 @@ const BAD_CALLS: &[&str] = &[
     "db.getCollection('$cmd').findOne({ dropDatabase: 1 })",
     "db.getSiblingDB('admin.$cmd').x.findOne()",
     "db.getSiblingDB('')",
+    "db.getSiblingDB('x'.repeat(65))",
     "db.users.dropIndex('*')",
     "db.users.createIndex({ a: 1 }, { uniq: true })",
     "db.createCollection('x', { cappd: true })",

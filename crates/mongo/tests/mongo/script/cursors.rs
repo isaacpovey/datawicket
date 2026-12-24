@@ -158,10 +158,14 @@ async fn cursors_that_nobody_reads_have_a_limit() {
         "db.carts.find({ s }).close()",
         "{ const cursor = db.carts.find({ s }); cursor.close(); return cursor }",
         "{ const cursor = db.carts.find({ s }); cursor.toArray(); return cursor }",
-        "{ const cursor = db.carts.find(); try { cursor.limit(s) } catch {}; return cursor }",
     ] {
         assert_eq!(finish(&keeping(cursor)).await.1, Ok(()), "{cursor}");
     }
+    let refused = "const s = 'x'.repeat(1024 * 1024);
+        const cursor = db.carts.find();
+        for (let i = 0; i < 100; i++) try { cursor.limit(s) } catch {}
+        db.carts.find({ s }); 1";
+    assert_eq!(finish(refused).await.1, Ok(()));
 }
 
 #[tokio::test]
