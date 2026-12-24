@@ -1,11 +1,11 @@
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 use datawicket_store::{QueryName, SavedQueries, SavedQuery, SavedQueryId};
 use datawicket_ui::{ActiveTokens, ConnectionLabel, EmptyState, code_text, title};
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
     prelude::FluentBuilder, px, uniform_list,
 };
 use gpui_component::{
@@ -34,8 +34,9 @@ pub struct SavedQueriesPage {
     services: Services,
     search: Entity<InputState>,
     /// The ones with what was typed, sorted by name.
-    listed: Vec<SavedQuery>,
+    listed: Vec<Arc<SavedQuery>>,
     cursor: Cursor<SavedQueryId>,
+    finding: Task<()>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -47,39 +48,44 @@ impl SavedQueriesPage {
         let typing = cx.subscribe(&search, |page, _, event: &InputEvent, cx| match event {
             InputEvent::Change => {
                 page.cursor.start_over();
-                page.list_again(cx);
+                page.find(cx);
             }
             InputEvent::PressEnter { .. } | InputEvent::Focus | InputEvent::Blur => {}
         });
-        let changes = cx.observe(&services.queries, |page, _, cx| page.list_again(cx));
+        let changes = cx.observe(&services.queries, |page, _, cx| page.find(cx));
         let mut page = Self {
             services,
             search,
             listed: Vec::new(),
+            finding: Task::ready(()),
             cursor: Cursor::default(),
             _subscriptions: [typing, changes],
         };
-        page.list_again(cx);
+        page.show(page.services.queries.read(cx).all.clone(), cx);
         page
     }
 
-    fn list_again(&mut self, cx: &mut Context<Self>) {
-        let typed = self.search.read(cx).value().to_lowercase();
-        let words: Vec<_> = typed.split_whitespace().collect();
-        let queries = self.services.queries.read(cx);
-        self.listed = queries
-            .all
-            .iter()
-            .filter(|query| has_words(query, &words))
-            .cloned()
-            .collect();
+    /// Not on the UI thread, because a thousand long texts take as long as a frame.
+    fn find(&mut self, cx: &mut Context<Self>) {
+        let typed = self.search.read(cx).value();
+        let all = self.services.queries.read(cx).all.clone();
+        let found = cx.background_spawn(async move { with_words(all, &typed) });
+        self.finding = cx.spawn(async move |page, cx| {
+            let found = found.await;
+            page.update(cx, |page, cx| page.show(found, cx))
+                .unwrap_or(());
+        });
+    }
+
+    fn show(&mut self, found: Vec<Arc<SavedQuery>>, cx: &mut Context<Self>) {
+        self.listed = found;
         self.cursor
             .list(self.listed.iter().map(|query| query.id).collect());
         cx.notify();
     }
 
     fn selected(&self) -> Option<&SavedQuery> {
-        self.listed.get(self.cursor.selected()?)
+        self.listed.get(self.cursor.selected()?).map(Arc::as_ref)
     }
 
     fn step(&mut self, step: Step, cx: &mut Context<Self>) {
@@ -148,7 +154,11 @@ impl SavedQueriesPage {
             .into_any_element()
     }
 
-    fn row(&self, (position, query): (usize, &SavedQuery), cx: &Context<Self>) -> Stateful<Div> {
+    fn row(
+        &self,
+        (position, query): (usize, &Arc<SavedQuery>),
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let tokens = cx.tokens();
         let known = self.services.known.read(cx);
         let connection = match query.connection.and_then(|id| known.find(id)) {
@@ -197,12 +207,17 @@ fn start_of(source: &str) -> String {
     source.chars().take(200).collect()
 }
 
-fn has_words(query: &SavedQuery, words: &[&str]) -> bool {
-    let name = query.name.to_lowercase();
-    let source = query.source.to_lowercase();
-    words
-        .iter()
-        .all(|word| name.contains(word) || source.contains(word))
+fn with_words(mut queries: Vec<Arc<SavedQuery>>, typed: &str) -> Vec<Arc<SavedQuery>> {
+    let typed = typed.to_lowercase();
+    let words: Vec<_> = typed.split_whitespace().collect();
+    queries.retain(|query| {
+        let name = query.name.to_lowercase();
+        let source = query.source.to_lowercase();
+        words
+            .iter()
+            .all(|word| name.contains(word) || source.contains(word))
+    });
+    queries
 }
 
 fn ask_before_deleting(

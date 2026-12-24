@@ -6,6 +6,7 @@ use super::{
     search::query_on,
     *,
 };
+use crate::test_world::press_at_once;
 
 impl Opened<'_> {
     fn title(&mut self) -> String {
@@ -251,6 +252,24 @@ fn another_query_does_not_move_the_selection_on_the_page(cx: &mut TestAppContext
         source: "select 1".to_owned(),
         ..query_on(None)
     });
+    it.cx.simulate_keystrokes("enter");
+    assert_eq!(it.consoles()[0].0, query.source);
+}
+
+#[gpui::test]
+fn return_waits_for_the_queries_with_what_was_typed(cx: &mut TestAppContext) {
+    let mut it = open("activity", cx);
+    let query = query_on(None);
+    it.save_query(query.clone());
+    it.save_query(SavedQuery {
+        name: "Carts".to_owned(),
+        source: "select 1".to_owned(),
+        ..query_on(None)
+    });
+    it.open_page();
+    press_at_once(it.cx, "m o n t h enter");
+    it.cx.run_until_parked();
+    assert_eq!(it.consoles(), []);
     it.cx.simulate_keystrokes("enter");
     assert_eq!(it.consoles()[0].0, query.source);
 }

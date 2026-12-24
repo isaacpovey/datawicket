@@ -75,7 +75,8 @@ impl Collected<'_> {
         match self.look_for {
             LookFor::Everything { tabs, current } => {
                 let connections = known.tree.connections.iter();
-                let queries = self.services.queries.read(cx).all.iter().map(query_item);
+                let queries = &self.services.queries.read(cx).all;
+                let queries = queries.iter().map(|query| query_item(query));
                 Sources {
                     connections: connections
                         .map(|it| SearchedConnection {
