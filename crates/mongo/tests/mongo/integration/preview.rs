@@ -66,7 +66,7 @@ async fn previews_change_nothing(version: &str) {
 }
 
 /// The document, the update, and whether the server refuses it.
-const UPDATES: [(&str, &str, bool); 14] = [
+const UPDATES: [(&str, &str, bool); 25] = [
     ("n: NumberLong('5')", "$inc: { n: 0.5 }", false),
     ("n: 0.5", "$inc: { n: NumberLong('5') }", false),
     (
@@ -85,6 +85,17 @@ const UPDATES: [(&str, &str, bool); 14] = [
     ("n: [1]", "$set: { 'n.b': 1 }", true),
     ("n: [1]", "$set: { 'n.01': 1 }", false),
     ("n: [1]", "$set: { 'n.+1': 1 }", true),
+    ("n: 1", "$set: { _id: 2 }", true),
+    ("n: 1", "$set: { _id: 1 }", false),
+    ("n: 1", "$inc: { _id: 1 }", true),
+    ("n: 1", "$inc: { _id: 0 }", false),
+    ("n: 1", "$unset: { _id: '' }", true),
+    ("_id: { b: 1 }", "$set: { '_id.b': 2 }", true),
+    ("_id: { b: 1 }", "$set: { '_id.b': 1 }", false),
+    ("_id: { b: 1 }", "$set: { '_id.c': 1 }", true),
+    ("_id: { b: 1 }", "$unset: { '_id.b': '' }", true),
+    ("_id: { b: 1 }", "$unset: { '_id.c': '' }", false),
+    ("_id: { b: null }", "$unset: { '_id.b': '' }", true),
 ];
 
 /// What a preview says about a field is what the server then does with it. It shows the update
@@ -92,8 +103,7 @@ const UPDATES: [(&str, &str, bool); 14] = [
 async fn as_the_server_does(playground: &Playground) {
     for (document, update, is_refused) in UPDATES {
         let source = format!("db.one.updateOne({{}}, {{ {update} }})");
-        let fill =
-            format!("db.one.deleteMany({{ _id: 1 }}); db.one.insertOne({{ _id: 1, {document} }})");
+        let fill = format!("db.one.deleteMany({{}}); db.one.insertOne({{ _id: 1, {document} }})");
         playground.run(&fill).await.outcome.unwrap();
         let mut preview = playground.preview(&source).await.unwrap();
         let after = preview.sample.remove(0).after.unwrap().remove(1);

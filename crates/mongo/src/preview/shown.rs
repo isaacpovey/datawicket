@@ -76,9 +76,7 @@ fn updated(updates: &[FieldUpdate], documents: &[Value]) -> Preview {
     let rows = documents.iter().map(|document| {
         let id = value_or_null(field(document, ID));
         let old = updates.iter().map(|update| at(document, &update.path));
-        let new = updates
-            .iter()
-            .map(|update| update.effect.on(at(document, &update.path)));
+        let new = updates.iter().map(|update| update.on(document));
         PreviewRow {
             before: [id.clone()]
                 .into_iter()
@@ -120,6 +118,22 @@ pub(super) fn field_updates(update: &Bson) -> Vec<FieldUpdate> {
     updates.collect()
 }
 
+impl FieldUpdate {
+    fn on(&self, document: &Value) -> Value {
+        let before = at(document, &self.path);
+        let after = self.effect.on(before);
+        let stays = match before {
+            Place::Holds(before) => self.effect != Effect::Unset && *before == after,
+            Place::Missing | Place::Blocked => self.effect == Effect::Unset,
+        };
+        // The server refuses to change an id
+        match self.path.split('.').next() == Some(ID) && !stays {
+            true => self.effect.shown(),
+            false => after,
+        }
+    }
+}
+
 impl Effect {
     fn of(operator: &str, (path, operand): (&String, &Bson)) -> Self {
         let whole = || {
@@ -140,21 +154,29 @@ impl Effect {
     }
 
     fn on(&self, before: Place<'_>) -> Value {
-        let unknown = |operator: &str, operand: &Value| {
-            let operand = to_shell_text(operand).unwrap_or_default();
-            expression(format!("{operator}: {operand}"))
-        };
         match (self, before) {
-            (Self::Set(new), Place::Blocked) => unknown("$set", new),
+            (Self::Set(_) | Self::Add(_), Place::Blocked) | (Self::Other(_), _) => self.shown(),
             (Self::Set(new), Place::Holds(_) | Place::Missing) => new.clone(),
             (Self::Unset, _) => Value::Null,
-            (Self::Add(by), Place::Blocked) => unknown("$inc", by),
             (Self::Add(by), Place::Missing) => by.clone(),
             (Self::Add(by), Place::Holds(before)) => {
-                sum(before, by).unwrap_or_else(|| unknown("$inc", by))
+                sum(before, by).unwrap_or_else(|| self.shown())
             }
-            (Self::Other(text), _) => expression(text.clone()),
         }
+    }
+
+    /// The update itself, for what the server refuses or only the server can say.
+    fn shown(&self) -> Value {
+        let with = |operator: &str, operand: &Value| {
+            let operand = to_shell_text(operand).unwrap_or_default();
+            format!("{operator}: {operand}")
+        };
+        expression(match self {
+            Self::Set(new) => with("$set", new),
+            Self::Unset => "$unset: \"\"".to_owned(),
+            Self::Add(by) => with("$inc", by),
+            Self::Other(text) => text.clone(),
+        })
     }
 }
 

@@ -227,6 +227,37 @@ fn a_field_that_cannot_be_made_shows_the_update() {
     assert_eq!(unset, [Value::Null]);
 }
 
+/// The server refuses to change the id of a document.
+#[test]
+fn an_id_is_shown_only_as_it_was() {
+    let id = |value: i32| Value::Document(vec![("b".to_owned(), Value::Int32(value))]);
+    let document = Value::Document(vec![("_id".to_owned(), id(1))]);
+    let the_same = [
+        (doc! { "$set": { "_id": { "b": 1 } } }, id(1)),
+        (doc! { "$set": { "_id.b": 1 } }, Value::Int32(1)),
+        (doc! { "$inc": { "_id.b": 0 } }, Value::Int32(1)),
+        (doc! { "$unset": { "_id.c": "" } }, Value::Null),
+    ];
+    for (update, after) in the_same {
+        assert_eq!(row(update.clone(), document.clone()), [after], "{update}");
+    }
+    let refused = [
+        (doc! { "$set": { "_id": 2 } }, "$set: 2"),
+        (doc! { "$set": { "_id.b": 2 } }, "$set: 2"),
+        (doc! { "$set": { "_id.c": 1 } }, "$set: 1"),
+        (doc! { "$set": { "_id.c": null } }, "$set: null"),
+        (doc! { "$inc": { "_id.b": 1 } }, "$inc: 1"),
+        (doc! { "$unset": { "_id": "" } }, "$unset: \"\""),
+        (doc! { "$unset": { "_id.b": "" } }, "$unset: \"\""),
+    ];
+    for (update, text) in refused {
+        let shown = row(update.clone(), document.clone());
+        assert_eq!(shown, [expression(text)], "{update}");
+    }
+    let other = row(doc! { "$set": { "_identity": 2 } }, document);
+    assert_eq!(other, [Value::Int32(2)]);
+}
+
 #[test]
 fn an_update_shows_what_is_known_of_it() {
     let update = doc! {
