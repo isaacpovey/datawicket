@@ -58,7 +58,7 @@ impl View for Entity<Console> {
         Content {
             connection: console.connection(cx).map(|connection| connection.id),
             text: console.text(cx).clone(),
-            saved_query: console.saved_query,
+            saved_query: console.being_added.or(console.saved_query),
         }
     }
 

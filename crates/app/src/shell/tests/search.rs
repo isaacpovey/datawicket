@@ -7,7 +7,7 @@ use datawicket_core::{
 use datawicket_postgres::PostgresEngine;
 use datawicket_runtime::Connections;
 use datawicket_store::{
-    Catalog, Catalogs, History, HistoryEntry, Item, RunOutcome, SavedField, SavedObject,
+    Catalog, Catalogs, History, HistoryEntry, Item, QueryName, RunOutcome, SavedField, SavedObject,
     SavedQueries, SavedQuery, SavedQueryId,
 };
 use time::OffsetDateTime;
@@ -129,6 +129,21 @@ fn a_table_that_is_gone_does_not_take_the_selection_later(cx: &mut TestAppContex
     it.database.catalog.lock().unwrap().push(table("orders"));
     it.cx.simulate_keystrokes("enter");
     it.wait_for_rows(&["activity", "shop*"]);
+    it.cx.simulate_keystrokes("enter");
+    it.wait_for_rows(&["activity", "shop*", "- customers", "- orders"]);
+}
+
+#[gpui::test]
+fn closing_a_connection_ends_the_wait_for_its_table(cx: &mut TestAppContext) {
+    let mut it = open_with_orders(cx);
+    it.database.is_slow.send_replace(true);
+    it.search("ord");
+    it.wait_for_found(&["orders*", "orders.status"]);
+    it.cx.simulate_keystrokes("enter");
+    it.wait_for(Opened::found, &None);
+    it.cx.simulate_keystrokes("enter");
+    it.wait_for_rows(&["activity", "shop*"]);
+    it.database.is_slow.send_replace(false);
     it.cx.simulate_keystrokes("enter");
     it.wait_for_rows(&["activity", "shop*", "- customers", "- orders"]);
 }
@@ -378,6 +393,28 @@ fn the_selection_stays_on_its_result_when_the_list_changes(cx: &mut TestAppConte
         .block_on(it.saved.clone().delete(activity))
         .unwrap();
     it.wait_for_found(&["orders*", "shop"]);
+}
+
+#[gpui::test]
+fn the_selection_stays_on_a_query_that_gets_another_name(cx: &mut TestAppContext) {
+    let mut it = open("", cx);
+    let queries = ["Orders a", "Orders b"].map(|name| SavedQuery {
+        name: name.to_owned(),
+        ..query_on(None)
+    });
+    for query in &queries {
+        it.save_query(query.clone());
+    }
+    it.search("orders");
+    it.wait_for_found(&["Orders a*", "Orders b"]);
+    let name = QueryName {
+        name: "Orders of last month".to_owned(),
+        connection: None,
+    };
+    let saved = SavedQueries::new(it.store.clone());
+    let renamed = saved.rename(queries[0].id, name);
+    it.runtime.block_on(renamed).unwrap();
+    it.wait_for_found(&["Orders b", "Orders of last month*"]);
 }
 
 impl Opened<'_> {

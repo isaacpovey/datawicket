@@ -52,7 +52,7 @@ impl Opened<'_> {
     }
 
     /// Nothing that is saved from now on gets to the store until the sender is used or dropped.
-    fn hold_changes(&mut self) -> oneshot::Sender<()> {
+    pub fn hold_changes(&mut self) -> oneshot::Sender<()> {
         let (release, released) = oneshot::channel();
         let work = async move {
             released.await.ok();
@@ -98,6 +98,21 @@ fn saving_again_before_the_first_time_is_done_makes_one_query(cx: &mut TestAppCo
     assert!(!it.is_asked());
     drop(release);
     it.wait_for_saved(&[("One", "select 10", true)]);
+}
+
+#[gpui::test]
+fn quitting_during_the_first_save_keeps_the_tab_on_its_query(cx: &mut TestAppContext) {
+    let mut it = open("activity", cx);
+    it.cx.simulate_keystrokes("cmd-t");
+    it.cx.simulate_input("select 1");
+    let release = it.hold_changes();
+    it.save_as("One");
+    let of_the_tab = it.layout.borrow().tabs[0].saved_query;
+    drop(release);
+    it.wait_for_saved(&[("One", "select 1", true)]);
+    let queries = SavedQueries::new(it.store.clone());
+    let saved = it.runtime.block_on(queries.load()).unwrap();
+    assert_eq!(of_the_tab, Some(saved[0].id));
 }
 
 #[gpui::test]

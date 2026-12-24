@@ -55,8 +55,13 @@ pub struct Palette {
     _subscriptions: [Subscription; 4],
 }
 
-/// What a row opens, and its name, because a column opens its table. A command has only a name.
-type RowId = (Option<Target>, SharedString);
+/// Stays the same when the row gets another name.
+#[derive(Debug, PartialEq)]
+enum RowId {
+    /// A column opens its table, so its own name tells them apart.
+    Found(Target, Option<SharedString>),
+    Command(SharedString),
+}
 
 pub enum LookFor {
     Everything {
@@ -77,13 +82,13 @@ enum Shown {
 
 impl Found {
     fn id(&self) -> RowId {
-        (Some(self.target.clone()), self.label.name.clone())
+        RowId::Found(self.target.clone(), self.column.clone())
     }
 }
 
 impl FoundCommand {
     fn id(&self) -> RowId {
-        (None, self.command.name.clone())
+        RowId::Command(self.command.name.clone())
     }
 }
 

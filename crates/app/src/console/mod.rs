@@ -217,6 +217,7 @@ impl Console {
             updated_at: OffsetDateTime::now_utc(),
         };
         self.being_added = Some(query.id);
+        cx.emit(ContentChanged);
         let queries = SavedQueries::new(self.services.store.clone());
         let work = async move {
             let added = queries.add(query).await;
@@ -226,7 +227,10 @@ impl Console {
         let when_failed = move |cx: &mut App| {
             // The tab may be closed by now.
             console
-                .update(cx, |console, _| console.being_added = None)
+                .update(cx, |console, cx| {
+                    console.being_added = None;
+                    cx.emit(ContentChanged);
+                })
                 .unwrap_or(());
         };
         self.services.change_or((work, when_failed), cx);

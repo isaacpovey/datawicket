@@ -70,3 +70,18 @@ fn a_theme_changes_every_window_at_once_and_is_kept(cx: &mut TestAppContext) {
         it.wait_for(kept, &chosen);
     }
 }
+
+#[gpui::test]
+fn the_theme_that_was_chosen_last_is_kept(cx: &mut TestAppContext) {
+    let mut it = open("activity", cx);
+    let settings = Settings::new(it.store.clone());
+    let kept = |it: &mut Opened| it.runtime.block_on(load_appearance(&settings)).unwrap();
+    let release = it.hold_changes();
+    for keys in ["cmd-, tab tab tab", "shift-tab"] {
+        it.cx.simulate_keystrokes(keys);
+        press_and_release(it.cx, "enter");
+    }
+    assert_eq!(kept(&mut it), Appearance::System);
+    drop(release);
+    it.wait_for(kept, &Appearance::Light);
+}

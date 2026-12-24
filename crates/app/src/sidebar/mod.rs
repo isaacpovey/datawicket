@@ -232,8 +232,7 @@ impl Sidebar {
         let Some(Contents::Listed(objects)) = contents else {
             return;
         };
-        let is_here = |key: &mut RowKey| matches!(key, RowKey::Object(on, _) if *on == id);
-        if let Some(RowKey::Object(_, path)) = self.asked_for.take_if(is_here)
+        if let Some(RowKey::Object(_, path)) = self.asked_for.take_if(is_object_on(id))
             && !objects.iter().any(|it| it.path == path)
         {
             let name = path.last().cloned().unwrap_or_default();
@@ -399,6 +398,7 @@ impl Sidebar {
             link.contents = None;
             link.work = None;
         }
+        self.asked_for.take_if(is_object_on(id));
         self.state_changed(cx);
     }
 
@@ -479,6 +479,10 @@ fn opposite(fold: Fold) -> Fold {
         Fold::Open => Fold::Collapsed,
         Fold::Collapsed => Fold::Open,
     }
+}
+
+fn is_object_on(id: ConnectionId) -> impl FnOnce(&mut RowKey) -> bool {
+    move |key| matches!(key, RowKey::Object(on, _) if *on == id)
 }
 
 impl Focusable for Sidebar {

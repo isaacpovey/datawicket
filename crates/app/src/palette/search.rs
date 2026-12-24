@@ -80,6 +80,8 @@ pub enum Target {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Found {
     pub target: Target,
+    /// When it is a column of the target.
+    pub column: Option<SharedString>,
     pub label: Label,
     /// The parts of the name that were typed.
     pub matched: Vec<Range<usize>>,
@@ -326,8 +328,13 @@ impl Place<'_> {
             ),
             Self::Item(item, on) => (item.target.clone(), item.label_on(on)),
         };
+        let column = match self {
+            Self::Name(_, names, line) => names.column(line),
+            Self::Connection(_) | Self::Item(..) => None,
+        };
         Found {
             target,
+            column: column.map(|name| name.to_owned().into()),
             matched: matched(wanted, &label.name),
             label,
         }

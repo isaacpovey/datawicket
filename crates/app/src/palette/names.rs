@@ -194,6 +194,15 @@ impl Names {
         &self.text[self.lines[line].shown..self.end(line)]
     }
 
+    /// Without the table it is in. `None` for a table or collection.
+    pub fn column(&self, line: usize) -> Option<&str> {
+        let Line { name, of, .. } = self.lines[line];
+        match of {
+            NameOf::Column => Some(&self.text[name..self.end(line)]),
+            NameOf::Object => None,
+        }
+    }
+
     /// The table or collection, for a column the one it is in.
     pub fn object(&self, line: usize) -> &ObjectRef {
         &self.objects[self.lines[line].object]
