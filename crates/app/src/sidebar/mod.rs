@@ -46,8 +46,10 @@ use self::{
     rows::{Fold, FolderRow, Note, Row, RowKey},
 };
 use crate::{
+    alert::{self, Afterwards},
     connection_form::Subject,
     console::{SHOWN_AFTER, sentence},
+    error::AppError,
     saved_tree::SavedTree,
     services::Services,
     shell::Page,
@@ -221,6 +223,22 @@ impl Sidebar {
         }
         self.state_changed(cx);
         self.select_asked_for(cx);
+        self.give_up_asked_for(id, cx);
+    }
+
+    /// What this connection did not list would otherwise take the selection some time later.
+    fn give_up_asked_for(&mut self, id: ConnectionId, cx: &App) {
+        let contents = self.links.get(&id).and_then(|link| link.contents.as_ref());
+        let Some(Contents::Listed(objects)) = contents else {
+            return;
+        };
+        let is_here = |key: &mut RowKey| matches!(key, RowKey::Object(on, _) if *on == id);
+        if let Some(RowKey::Object(_, path)) = self.asked_for.take_if(is_here)
+            && !objects.iter().any(|it| it.path == path)
+        {
+            let name = path.last().cloned().unwrap_or_default();
+            alert::show(AppError::NotInDatabase(name), Afterwards::KeepRunning, cx);
+        }
     }
 
     /// In the browser. Opens the connection afterwards.

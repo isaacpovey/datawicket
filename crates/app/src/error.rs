@@ -49,6 +49,8 @@ pub enum AppError {
     NamesNotRead(#[source] StoreError),
     #[error("The names in a database could not be saved, so search may miss some: {0}")]
     NamesNotSaved(#[source] StoreError),
+    #[error("\"{0}\" is not in the database any more.")]
+    NotInDatabase(String),
     #[error("Your settings could not be read, so the theme follows macOS: {0}")]
     SettingsNotRead(#[source] StoreError),
     #[error("The change to your settings could not be saved: {0}")]

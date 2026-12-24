@@ -118,6 +118,22 @@ fn a_closed_connection_is_searched_without_opening_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_table_that_is_gone_does_not_take_the_selection_later(cx: &mut TestAppContext) {
+    let mut it = open_with_orders(cx);
+    *it.database.catalog.lock().unwrap() = vec![table("customers")];
+    it.search("ord");
+    it.wait_for_found(&["orders*", "orders.status"]);
+    it.cx.simulate_keystrokes("enter");
+    it.wait_for_rows(&["activity", "shop*", "- customers"]);
+
+    it.database.catalog.lock().unwrap().push(table("orders"));
+    it.cx.simulate_keystrokes("enter");
+    it.wait_for_rows(&["activity", "shop*"]);
+    it.cx.simulate_keystrokes("enter");
+    it.wait_for_rows(&["activity", "shop*", "- customers", "- orders"]);
+}
+
+#[gpui::test]
 fn a_table_opens_in_a_console_that_runs_nothing(cx: &mut TestAppContext) {
     let mut it = open_with_orders(cx);
     let shop = it.connection("shop");
