@@ -227,6 +227,7 @@ fn of_engine(error: &EngineError) -> Trouble {
         | EngineError::Refused(_)
         | EngineError::Cancelled
         | EngineError::EditConflict
+        | EngineError::PartlySaved { .. }
         | EngineError::Unsupported(_)
         | EngineError::Lost
         | EngineError::Driver(_) => return Trouble::failed("Could not connect", reason),

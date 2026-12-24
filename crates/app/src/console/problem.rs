@@ -142,6 +142,13 @@ fn of_engine(error: &EngineError) -> Problem {
         | EngineError::Certificate { .. } => {
             Problem::failed("Could not connect", sentence(&error.to_string()))
         }
+        EngineError::PartlySaved { saved, error } => {
+            let reason = of_engine(error).message;
+            Problem::failed(
+                "Only some changes were saved",
+                format!("Saved before the failure: {saved}. {reason}"),
+            )
+        }
         EngineError::Cancelled
         | EngineError::EditConflict
         | EngineError::Unsupported(_)
@@ -184,6 +191,18 @@ mod tests {
         ] {
             assert_eq!(sentence(text), expected);
         }
+    }
+
+    #[test]
+    fn a_save_that_stopped_halfway_says_how_far_it_came_and_why() {
+        let reason = of_engine(&EngineError::EditConflict);
+        let partly = of_engine(&EngineError::PartlySaved {
+            saved: 7,
+            error: Box::new(EngineError::EditConflict),
+        });
+        assert_ne!(partly.title, reason.title);
+        assert!(partly.message.contains('7'));
+        assert!(partly.message.ends_with(reason.message.as_str()));
     }
 
     #[test]
