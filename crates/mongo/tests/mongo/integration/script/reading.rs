@@ -85,7 +85,8 @@ const READS: &[(&str, &str)] = &[
         "db.adminCommand({ listDatabases: 1, nameOnly: true }).ok",
         "1",
     ),
-    ("db.runCommand({ dbStats: 1 }).collections", "1"),
+    // An int on MongoDB 6 and a long on 8
+    ("Number(db.runCommand({ dbStats: 1 }).collections)", "1"),
     (
         "typeof db.carts.find({ a: 1 }).explain('executionStats').executionStats",
         r#""object""#,
