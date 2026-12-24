@@ -2,18 +2,19 @@ use std::rc::Rc;
 
 use datawicket_access::Effect;
 use gpui::{
-    App, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window,
+    App, Div, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
     accesskit::{Role, Toggled},
     div,
     prelude::FluentBuilder,
     px,
 };
+use gpui_component::tooltip::Tooltip;
 
 use super::Tone;
 use crate::{
     focus::FocusRing,
-    tokens::{ActiveTokens, Tokens},
+    tokens::{ActiveTokens, CONTROL_HEIGHT, CONTROL_RADIUS, Tokens},
 };
 
 type SelectHandler<T> = Rc<dyn Fn(&T, &mut Window, &mut App)>;
@@ -23,9 +24,43 @@ struct Segment<T> {
     label: SharedString,
     /// Colour when selected. Plain when there is none.
     tone: Option<Tone>,
+    /// Why it cannot be picked now.
+    obstacle: Option<SharedString>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    /// In one frame.
+    Joined,
+    /// Each in a frame of its own.
+    Separate,
 }
 
 impl<T> Segment<T> {
+    fn face(&self, (index, is_selected): (usize, bool), tokens: &Tokens) -> Stateful<Div> {
+        let (color, fill) = self.selected_colors(tokens);
+        let name = match &self.obstacle {
+            Some(obstacle) => format!("{}. {obstacle}", self.label).into(),
+            None => self.label.clone(),
+        };
+        div()
+            .id(index)
+            .role(Role::RadioButton)
+            .aria_label(name)
+            .aria_toggled(Toggled::from(is_selected))
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(is_selected, |button| button.bg(fill).text_color(color))
+            .child(match self.obstacle {
+                Some(_) => div().opacity(0.5).child(self.label.clone()),
+                None => div().child(self.label.clone()),
+            })
+            .when_some(self.obstacle.clone(), |button, obstacle| {
+                button.tooltip(move |window, cx| Tooltip::new(obstacle.clone()).build(window, cx))
+            })
+    }
+
     fn selected_colors(&self, tokens: &Tokens) -> (Hsla, Hsla) {
         self.tone
             .map_or((tokens.text, tokens.selected), |tone| tone.colors(tokens))
@@ -40,6 +75,7 @@ pub struct SegmentedControl<T: PartialEq + 'static> {
     segments: Vec<Segment<T>>,
     /// Every segment this wide, or as wide as its own label.
     segment_width: Option<Pixels>,
+    layout: Layout,
     on_select: Option<SelectHandler<T>>,
 }
 
@@ -50,6 +86,7 @@ impl<T: PartialEq + 'static> SegmentedControl<T> {
             selected,
             segments: Vec::new(),
             segment_width: None,
+            layout: Layout::Joined,
             on_select: None,
         }
     }
@@ -59,14 +96,57 @@ impl<T: PartialEq + 'static> SegmentedControl<T> {
             value,
             label: label.into(),
             tone: None,
+            obstacle: None,
         });
         self
+    }
+
+    /// Greys out the last segment and shows the reason on hover. The handler still hears of a
+    /// click on it, so that a view can say the reason to people who use the keyboard.
+    pub fn unless(mut self, obstacle: Option<impl Into<SharedString>>) -> Self {
+        if let Some(last) = self.segments.last_mut() {
+            last.obstacle = obstacle.map(Into::into);
+        }
+        self
+    }
+
+    pub fn separate(self) -> Self {
+        Self {
+            layout: Layout::Separate,
+            ..self
+        }
     }
 
     pub fn on_select(self, handler: impl Fn(&T, &mut Window, &mut App) + 'static) -> Self {
         Self {
             on_select: Some(Rc::new(handler)),
             ..self
+        }
+    }
+}
+
+impl Layout {
+    fn frame(self, group: Stateful<Div>, tokens: &Tokens) -> Stateful<Div> {
+        match self {
+            Self::Joined => group
+                .gap(px(1.))
+                .p(px(2.))
+                .border_1()
+                .border_color(tokens.strong_line)
+                .rounded(px(7.))
+                .text_size(px(12.)),
+            Self::Separate => group.gap(px(8.)),
+        }
+    }
+
+    fn button(self, button: Stateful<Div>, tokens: &Tokens) -> Stateful<Div> {
+        match self {
+            Self::Joined => button.h(px(22.)).rounded(px(5.)),
+            Self::Separate => button
+                .h(CONTROL_HEIGHT)
+                .rounded(CONTROL_RADIUS)
+                .border_1()
+                .border_color(tokens.strong_line),
         }
     }
 }
@@ -79,45 +159,29 @@ impl<T: PartialEq + 'static> RenderOnce for SegmentedControl<T> {
             selected,
             segments,
             segment_width,
+            layout,
             on_select,
         } = self;
         let buttons = segments.into_iter().enumerate().map(|(index, segment)| {
-            let is_selected = segment.value == selected;
-            let (color, fill) = segment.selected_colors(tokens);
-            div()
-                .id(index)
-                .role(Role::RadioButton)
-                .aria_label(segment.label.clone())
-                .aria_toggled(Toggled::from(is_selected))
-                .h(px(22.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(5.))
+            let button = segment.face((index, segment.value == selected), tokens);
+            layout
+                .button(button, tokens)
                 .map(|button| match segment_width {
                     Some(width) => button.w(width),
                     None => button.px(px(10.)),
                 })
-                .when(is_selected, |button| button.bg(fill).text_color(color))
                 .focus_ring(tokens)
-                .child(segment.label)
                 .when_some(on_select.clone(), |button, on_select| {
                     button.on_click(move |_, window, cx| on_select(&segment.value, window, cx))
                 })
         });
-        div()
+        let group = div()
             .id(id)
             .role(Role::RadioGroup)
             .flex()
             .flex_none()
-            .gap(px(1.))
-            .p(px(2.))
-            .border_1()
-            .border_color(tokens.strong_line)
-            .rounded(px(7.))
-            .text_size(px(12.))
-            .text_color(segment_width.map_or(tokens.muted, |_| tokens.dim))
-            .children(buttons)
+            .text_color(segment_width.map_or(tokens.muted, |_| tokens.dim));
+        layout.frame(group, tokens).children(buttons)
     }
 }
 
@@ -134,6 +198,7 @@ impl EffectControl {
                     value: effect,
                     label: label.into(),
                     tone: Some(tone),
+                    obstacle: None,
                 }
             })
             .into();

@@ -1,0 +1,39 @@
+use gpui::{App, Pixels, Point, point, px};
+
+pub use super::link::Status;
+use super::{Row, Sidebar, row_view::ROW_HEIGHT, rows::tests::line};
+
+impl Sidebar {
+    /// Every row as text, with a star at the selected one.
+    pub fn listed(&self, cx: &App) -> Vec<String> {
+        let selected = self.position();
+        self.rows
+            .iter()
+            .enumerate()
+            .map(|(position, row)| {
+                let mark = if selected == Some(position) { "*" } else { "" };
+                format!("{}{mark}", line(self.saved(cx), row))
+            })
+            .collect()
+    }
+
+    /// What each connection row adds to its name, in the order of the list.
+    pub fn statuses(&self) -> Vec<Status> {
+        self.rows
+            .iter()
+            .filter_map(|row| match row {
+                Row::Connection { id, .. } => Some(self.links.get(id)?.status()),
+                Row::Folder(_) | Row::Object { .. } | Row::Note { .. } | Row::ChangedOutside(_) => {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// A place in the window: this far down the row, from 0 to 1.
+    pub fn place_in_row(&self, position: usize, fraction: f32) -> Point<Pixels> {
+        let list = self.scroll.0.borrow().base_handle.bounds();
+        let rows = f32::from(u16::try_from(position).unwrap()) + fraction;
+        list.origin + point(px(60.), ROW_HEIGHT * rows)
+    }
+}

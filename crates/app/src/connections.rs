@@ -8,7 +8,7 @@ use datawicket_aws::{AwsProfiles, find_tool};
 use datawicket_mongo::MongoEngine;
 use datawicket_postgres::PostgresEngine;
 use datawicket_runtime::{ConnectionSetup, Connections, EngineRegistry, SystemClock};
-use datawicket_secrets::KeychainSealer;
+use datawicket_secrets::{KeychainSealer, Secrets};
 use datawicket_store::{OpenStore, Store};
 use datawicket_tunnel::{AwsTools, TunnelSettings, Tunnels};
 
@@ -23,6 +23,10 @@ pub struct Backend {
     pub connections: Connections,
     pub engines: EngineRegistry,
     pub store: Store,
+    pub secrets: Arc<dyn Secrets>,
+    pub tunnels: Arc<Tunnels>,
+    pub aws: AwsProfiles,
+    pub home: PathBuf,
 }
 
 impl Backend {
@@ -36,6 +40,7 @@ impl Backend {
 
 /// `folder` has to exist.
 pub async fn open(folder: &Path) -> Result<Backend, AppError> {
+    let home = env::home_dir().ok_or(AppError::NoHomeFolder)?;
     let secrets = datawicket_secrets::open();
     let sealer = KeychainSealer::load(secrets.as_ref()).await?;
     let store = Store::open(OpenStore {
@@ -44,18 +49,24 @@ pub async fn open(folder: &Path) -> Result<Backend, AppError> {
     })
     .await?;
     let engines = engines();
+    let aws = AwsProfiles::default();
+    let tunnels = Arc::new(Tunnels::new(tunnel_settings(home.clone())?));
     let connections = Connections::new(ConnectionSetup {
         engines: engines.clone(),
         store: store.clone(),
-        secrets,
-        aws: AwsProfiles::default(),
-        tunnels: Arc::new(Tunnels::new(tunnel_settings()?)),
+        secrets: Arc::clone(&secrets),
+        aws: aws.clone(),
+        tunnels: Arc::clone(&tunnels),
         clock: Arc::new(SystemClock),
     });
     Ok(Backend {
         connections,
         engines,
         store,
+        secrets,
+        tunnels,
+        aws,
+        home,
     })
 }
 
@@ -75,9 +86,9 @@ fn data_file() -> &'static str {
     }
 }
 
-fn tunnel_settings() -> Result<TunnelSettings, AppError> {
+fn tunnel_settings(home: PathBuf) -> Result<TunnelSettings, AppError> {
     Ok(TunnelSettings {
-        home: env::home_dir().ok_or(AppError::NoHomeFolder)?,
+        home,
         local_user: env::var("USER").map_err(AppError::NoUserName)?,
         ssh_agent: env::var_os("SSH_AUTH_SOCK").map(PathBuf::from),
         aws_tools: AwsTools {

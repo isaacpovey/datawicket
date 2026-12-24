@@ -3,26 +3,73 @@ use std::time::Duration;
 use datawicket_runtime::Connections;
 use datawicket_store::StoreError;
 use gpui::App;
-use tokio::time::timeout;
+use tokio::{sync::mpsc, time::timeout};
 use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 
-use crate::{alert, bridge::Bridge, console::Workers, error::AppError};
+use crate::{
+    alert::{self, Afterwards},
+    bridge::Bridge,
+    console::Workers,
+    error::AppError,
+    sidebar::SavedConnections,
+};
 
 /// Cancelling on a server and removing a file that is half written take a moment.
 const FOR_WORKERS: Duration = Duration::from_secs(3);
 const FOR_CONNECTIONS: Duration = Duration::from_secs(2);
+const FOR_CHANGES: Duration = Duration::from_secs(5);
 
 /// What still has to happen after somebody quit.
 pub struct Unfinished {
     pub workers: Workers,
     pub connections: Connections,
-    pub saving: Saving,
+    pub changes: SavedConnections,
+    pub tabs: Saving,
+    pub window: Saving,
 }
 
+/// Saves what changes in a window until the app quits.
 pub struct Saving {
-    pub finish: CancellationToken,
+    finish: CancellationToken,
     /// The error of the last save.
-    pub saved: AbortOnDropHandle<Result<(), StoreError>>,
+    saved: AbortOnDropHandle<Result<(), StoreError>>,
+    failed: fn(StoreError) -> AppError,
+}
+
+impl Saving {
+    /// `save` gets when to save what is left and end, and where to send errors before that.
+    pub fn start<W>(
+        save: impl FnOnce(CancellationToken, mpsc::Sender<StoreError>) -> W,
+        failed: fn(StoreError) -> AppError,
+        (bridge, cx): (&Bridge, &App),
+    ) -> Self
+    where
+        W: Future<Output = Result<(), StoreError>> + Send + 'static,
+    {
+        let finish = CancellationToken::new();
+        let (failures, mut errors) = mpsc::channel(1);
+        cx.spawn(async move |cx| {
+            while let Some(error) = errors.recv().await {
+                cx.update(|cx| alert::show(failed(error), Afterwards::KeepRunning, cx));
+            }
+        })
+        .detach();
+        Self {
+            saved: bridge.run(save(finish.clone(), failures)),
+            finish,
+            failed,
+        }
+    }
+
+    async fn finish(self) -> Result<(), AppError> {
+        self.finish.cancel();
+        // A save that hangs or panicked has no error to show.
+        timeout(FOR_CHANGES, self.saved)
+            .await
+            .unwrap_or(Ok(Ok(())))
+            .unwrap_or(Ok(()))
+            .map_err(self.failed)
+    }
 }
 
 impl Unfinished {
@@ -34,20 +81,21 @@ impl Unfinished {
             if let Some(unfinished) = unfinished.take()
                 && let Err(error) = bridge.wait_for(unfinished.finish())
             {
-                alert::show_while_quitting(&AppError::TabsNotSaved(error), cx);
+                alert::show_while_quitting(&error, cx);
             }
             async {}
         })
         .detach();
     }
 
-    async fn finish(self) -> Result<(), StoreError> {
+    async fn finish(self) -> Result<(), AppError> {
         let Self {
             workers,
             connections,
-            saving,
+            changes,
+            tabs,
+            window,
         } = self;
-        saving.finish.cancel();
         let disconnect = async {
             // Whatever takes longer ends with the process, and tunnels must not stay behind.
             timeout(FOR_WORKERS, workers.shut_down())
@@ -57,10 +105,10 @@ impl Unfinished {
                 .await
                 .unwrap_or(());
         };
-        let save = timeout(FOR_WORKERS + FOR_CONNECTIONS, saving.saved);
-        let (saved, ()) = tokio::join!(save, disconnect);
-        // A save that hangs or panicked has no error to show.
-        saved.unwrap_or(Ok(Ok(()))).unwrap_or(Ok(()))
+        let change = timeout(FOR_CHANGES, changes.finish());
+        let (tabs, window, _, ()) =
+            tokio::join!(tabs.finish(), window.finish(), change, disconnect);
+        tabs.and(window)
     }
 }
 
@@ -68,18 +116,38 @@ impl Unfinished {
 mod tests {
     use std::{sync::Arc, thread, time::Instant};
 
-    use datawicket_core::connection::Environment;
-    use gpui::{Entity, TestAppContext, VisualTestContext};
+    use datawicket_core::connection::{Connection, Environment, SignIn};
+    use datawicket_store::Settings;
+    use gpui::{Entity, TestAppContext, VisualTestContext, px};
+    use tokio::sync::watch;
 
     use super::*;
     use crate::{
         console::{Console, Scope},
-        shell::{SavedTab, TabKind},
-        test_world::{World, wait_until},
+        load_saved, saved_window,
+        services::Services,
+        shell::{SavedLayout, SavedTab, TabKind},
+        sidebar::EditedConnection,
+        test_world::{World, slow_secrets::SlowSecrets, wait_until},
     };
 
     /// Longer than GPUI waits by itself.
     const SLOW: Duration = Duration::from_millis(600);
+
+    /// Has nothing to save.
+    fn unfinished(services: &Services, cx: &App) -> Unfinished {
+        let nothing = || {
+            let context = (&services.bridge, cx);
+            Saving::start(|_, _| async { Ok(()) }, AppError::TabsNotSaved, context)
+        };
+        Unfinished {
+            workers: services.workers.clone(),
+            connections: services.connections.clone(),
+            changes: services.saved.clone(),
+            tabs: nothing(),
+            window: nothing(),
+        }
+    }
 
     /// Runs the text in a tab. Quitting waits for `saved` too.
     fn run<'a>(
@@ -89,15 +157,13 @@ mod tests {
     ) -> (Entity<Console>, &'a mut VisualTestContext) {
         cx.update(|cx| datawicket_ui::init(cx).unwrap());
         let services = world.services(cx);
-        let unfinished = Unfinished {
-            workers: services.workers.clone(),
-            connections: services.connections.clone(),
-            saving: Saving {
-                finish: CancellationToken::new(),
-                saved: services.bridge.run(saved),
-            },
-        };
-        cx.update(|cx| unfinished.finish_on_quit(&services.bridge, cx));
+        cx.update(|cx| {
+            let unfinished = Unfinished {
+                tabs: Saving::start(|_, _| saved, AppError::TabsNotSaved, (&services.bridge, cx)),
+                ..unfinished(&services, cx)
+            };
+            unfinished.finish_on_quit(&services.bridge, cx);
+        });
         let tab = SavedTab {
             connection: Some(world.connections[0].id),
             text: text.into(),
@@ -150,5 +216,60 @@ mod tests {
         TestAppContext::update(cx, App::shutdown);
         assert!(started.elapsed() < FOR_WORKERS);
         assert_eq!(world.database.closed_tabs.lock().unwrap().len(), 1);
+    }
+
+    #[gpui::test]
+    fn the_next_start_gets_the_layout_of_the_last_quit(cx: &mut TestAppContext) {
+        let world = World::new(&[]);
+        let services = world.services(cx);
+        let settings = Settings::new(world.store.clone());
+        let (sender, changes) = watch::channel(SavedLayout::default());
+        cx.update(|cx| {
+            let unfinished = Unfinished {
+                window: saved_window::save_changes((settings, changes), &services.bridge, cx),
+                ..unfinished(&services, cx)
+            };
+            unfinished.finish_on_quit(&services.bridge, cx);
+        });
+        let changed = SavedLayout {
+            sidebar: SavedLayout::default().sidebar.resized(px(301.)),
+            ..SavedLayout::default()
+        };
+        sender.send_replace(changed.clone());
+        cx.quit();
+        let saved = world.block_on(load_saved(&world.backend())).unwrap();
+        assert_eq!(saved.window.unwrap(), changed);
+    }
+
+    #[gpui::test]
+    fn quitting_does_not_leave_a_new_password_with_the_old_settings(cx: &mut TestAppContext) {
+        let world = World::new(&[Environment::Development]);
+        let services = world.services(cx);
+        let saved = SavedConnections::new(world.saved().store, Arc::new(SlowSecrets::default()));
+        let changed = Connection {
+            name: "orders".to_owned(),
+            sign_in: SignIn::Password,
+            ..world.connections[0].clone()
+        };
+        let before = world.connections[0].clone();
+        let id = changed.id;
+        cx.update(|cx| {
+            let unfinished = Unfinished {
+                changes: saved.clone(),
+                ..unfinished(&services, cx)
+            };
+            unfinished.finish_on_quit(&services.bridge, cx);
+        });
+        let change = saved.clone().update(EditedConnection {
+            before,
+            now: changed.clone(),
+            password: Some("hunter2".into()),
+        });
+        let _change = services.bridge.run(saved.track(change));
+        cx.quit();
+        world.block_on(async {
+            assert!(saved.secrets.get(id).await.unwrap().is_some());
+            assert_eq!(saved.store.load(id).await.unwrap(), changed);
+        });
     }
 }

@@ -16,4 +16,6 @@ pub use focus::FocusRing;
 pub use gallery::Gallery;
 pub use icon::{Assets, Icon, IconName, Logo, UnknownLogo};
 pub use theme::{UiError, code_text, init, title, window_root, window_surface};
-pub use tokens::{ActiveTokens, CONTROL_HEIGHT, CONTROL_RADIUS, Tokens};
+pub use tokens::{
+    ActiveTokens, CONTROL_HEIGHT, CONTROL_RADIUS, FIELD_HEIGHT, FIELD_RADIUS, Tokens,
+};

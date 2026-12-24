@@ -1,0 +1,366 @@
+use std::{collections::BTreeSet, sync::Arc};
+
+use datawicket_core::connection::{ConnectionId, FolderId};
+use datawicket_store::Item;
+use gpui::SharedString;
+
+use super::objects::{Contents, Object};
+use crate::saved_tree::{Entry, SavedTree};
+
+/// One line of the list.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Row {
+    Folder(FolderRow),
+    Connection {
+        id: ConnectionId,
+        depth: usize,
+    },
+    Object {
+        connection: ConnectionId,
+        depth: usize,
+        object: Object,
+    },
+    /// Says why there are no objects to list.
+    Note {
+        connection: ConnectionId,
+        depth: usize,
+        note: Note,
+    },
+    ChangedOutside(ConnectionId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderRow {
+    pub id: FolderId,
+    pub depth: usize,
+    pub name: SharedString,
+    /// How many are in it and the folders in it.
+    pub connections: usize,
+    pub fold: Fold,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fold {
+    Open,
+    Collapsed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Note {
+    Loading,
+    Empty,
+    NeedsAwsSignIn,
+    Failed(SharedString),
+}
+
+/// Stays the same when the rows around it change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RowKey {
+    Item(Item),
+    /// With the path of the object.
+    Object(ConnectionId, Arc<[String]>),
+    Note(ConnectionId),
+    ChangedOutside(ConnectionId),
+}
+
+impl Row {
+    pub fn key(&self) -> RowKey {
+        match self {
+            Self::Folder(FolderRow { id, .. }) => RowKey::Item(Item::Folder(*id)),
+            Self::Connection { id, .. } => RowKey::Item(Item::Connection(*id)),
+            Self::Object {
+                connection, object, ..
+            } => RowKey::Object(*connection, Arc::clone(&object.path)),
+            Self::Note { connection, .. } => RowKey::Note(*connection),
+            Self::ChangedOutside(id) => RowKey::ChangedOutside(*id),
+        }
+    }
+}
+
+/// Everything that decides which rows there are.
+pub struct Listing<'a, F> {
+    pub saved: &'a SavedTree,
+    pub collapsed: &'a BTreeSet<FolderId>,
+    /// What a connection that is folded open lists.
+    pub contents: F,
+    /// In small letters. Empty shows everything.
+    pub filter: &'a str,
+}
+
+/// Where in the tree the rows being made are.
+#[derive(Clone, Copy)]
+struct Place {
+    folder: Option<FolderId>,
+    depth: usize,
+    /// A folder above matches, so everything in it is shown.
+    is_in_a_match: bool,
+}
+
+impl<'a, F: Fn(ConnectionId) -> Option<&'a Contents>> Listing<'a, F> {
+    pub fn rows(&self) -> Vec<Row> {
+        let changed_outside = self.saved.changed_outside.iter().copied();
+        self.rows_in(Place {
+            folder: None,
+            depth: 0,
+            is_in_a_match: false,
+        })
+        .into_iter()
+        .chain(
+            changed_outside
+                .filter(|_| self.filter.is_empty())
+                .map(Row::ChangedOutside),
+        )
+        .collect()
+    }
+
+    fn rows_in(&self, place: Place) -> Vec<Row> {
+        self.saved
+            .inside(place.folder)
+            .into_iter()
+            .flat_map(|entry| {
+                let is_match = place.is_in_a_match || self.matches(entry.name());
+                match entry {
+                    Entry::Folder(folder) => self.folder_rows(
+                        folder.id,
+                        Place {
+                            is_in_a_match: is_match,
+                            ..place
+                        },
+                    ),
+                    Entry::Connection(connection) => self.connection_rows(
+                        connection.id,
+                        Place {
+                            is_in_a_match: is_match,
+                            ..place
+                        },
+                    ),
+                }
+            })
+            .collect()
+    }
+
+    fn matches(&self, name: &str) -> bool {
+        self.filter.is_empty() || name.to_lowercase().contains(self.filter)
+    }
+
+    fn folder_rows(&self, id: FolderId, at: Place) -> Vec<Row> {
+        // A match has to be seen, whatever is folded.
+        let fold = match self.filter.is_empty() && self.collapsed.contains(&id) {
+            true => Fold::Collapsed,
+            false => Fold::Open,
+        };
+        let below = match fold {
+            Fold::Open => self.rows_in(Place {
+                folder: Some(id),
+                depth: at.depth + 1,
+                ..at
+            }),
+            Fold::Collapsed => vec![],
+        };
+        if !at.is_in_a_match && below.is_empty() {
+            return vec![];
+        }
+        let folder = self.saved.folder(id).map(|folder| {
+            Row::Folder(FolderRow {
+                id,
+                depth: at.depth,
+                name: folder.name.clone().into(),
+                connections: self.saved.connections_in(id),
+                fold,
+            })
+        });
+        folder.into_iter().chain(below).collect()
+    }
+
+    fn connection_rows(&self, id: ConnectionId, at: Place) -> Vec<Row> {
+        let below = (self.contents)(id)
+            .map(|contents| self.object_rows((id, at.depth), contents))
+            .unwrap_or_default();
+        if !at.is_in_a_match && below.is_empty() {
+            return vec![];
+        }
+        let connection = Row::Connection {
+            id,
+            depth: at.depth,
+        };
+        [connection].into_iter().chain(below).collect()
+    }
+
+    fn object_rows(
+        &self,
+        (connection, depth): (ConnectionId, usize),
+        contents: &Contents,
+    ) -> Vec<Row> {
+        let note = match contents {
+            Contents::Listed(objects) if !objects.is_empty() => {
+                return objects
+                    .iter()
+                    .filter(|object| self.matches(&object.name))
+                    .map(|object| Row::Object {
+                        connection,
+                        depth,
+                        object: object.clone(),
+                    })
+                    .collect();
+            }
+            Contents::Listed(_) => Note::Empty,
+            Contents::Loading => Note::Loading,
+            Contents::NeedsAwsSignIn => Note::NeedsAwsSignIn,
+            Contents::Failed(reason) => Note::Failed(reason.clone()),
+        };
+        // It would match every filter, and so keep its connection on screen.
+        match self.filter.is_empty() {
+            true => vec![Row::Note {
+                connection,
+                depth,
+                note,
+            }],
+            false => vec![],
+        }
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use crate::test_world::outline::{named, tree};
+
+    const SAVED: &str = "
+shop/
+  shop local
+  old/
+    archive
+activity
+";
+
+    #[derive(Default)]
+    struct Case<'a> {
+        filter: &'a str,
+        collapsed: &'a [&'a str],
+        /// The connection that is open, and what it lists.
+        open: Option<(&'a str, Contents)>,
+    }
+
+    fn listed(case: &Case) -> Vec<String> {
+        let saved = tree(SAVED);
+        let collapsed = case
+            .collapsed
+            .iter()
+            .filter_map(|name| match named(&saved, name) {
+                Item::Folder(id) => Some(id),
+                Item::Connection(_) => None,
+            })
+            .collect();
+        let rows = Listing {
+            saved: &saved,
+            collapsed: &collapsed,
+            contents: |id| {
+                let (name, contents) = case.open.as_ref()?;
+                (named(&saved, name) == Item::Connection(id)).then_some(contents)
+            },
+            filter: case.filter,
+        }
+        .rows();
+        rows.iter().map(|row| line(&saved, row)).collect()
+    }
+
+    /// The row as text, two spaces for each step deeper.
+    pub fn line(saved: &SavedTree, row: &Row) -> String {
+        let (depth, text) = match row {
+            Row::Folder(folder) => {
+                let mark = match folder.fold {
+                    Fold::Open => "v",
+                    Fold::Collapsed => ">",
+                };
+                let count = folder.connections;
+                (folder.depth, format!("{mark} {} {count}", folder.name))
+            }
+            Row::Connection { id, depth } => {
+                (*depth, saved.connection(*id).unwrap().saved.name.clone())
+            }
+            Row::Object { object, depth, .. } => (*depth, format!("- {}", object.name)),
+            Row::Note { note, depth, .. } => (*depth, format!("({note:?})")),
+            Row::ChangedOutside(_) => (0, "changed outside".to_owned()),
+        };
+        format!("{}{text}", "  ".repeat(depth))
+    }
+
+    fn objects(names: &[&'static str]) -> Contents {
+        let object = |name: &&'static str| Object {
+            path: [(*name).to_owned()].into(),
+            name: (*name).into(),
+            full_name: (*name).into(),
+            estimated_rows: None,
+        };
+        Contents::Listed(names.iter().map(object).collect())
+    }
+
+    #[test]
+    fn a_collapsed_folder_hides_what_is_in_it() {
+        let all = [
+            "v shop 2",
+            "  shop local",
+            "  v old 1",
+            "    archive",
+            "activity",
+        ];
+        assert_eq!(listed(&Case::default()), all);
+        let case = |collapsed| Case {
+            collapsed,
+            ..Case::default()
+        };
+        let old = ["v shop 2", "  shop local", "  > old 1", "activity"];
+        assert_eq!(listed(&case(&["old"])), old);
+        assert_eq!(listed(&case(&["shop"])), ["> shop 2", "activity"]);
+    }
+
+    #[test]
+    fn an_open_connection_lists_its_objects_or_says_why_not() {
+        let below_activity = |contents| {
+            let rows = listed(&Case {
+                open: Some(("activity", contents)),
+                ..Case::default()
+            });
+            rows[5..].to_vec()
+        };
+        let tables = below_activity(objects(&["orders", "customers"]));
+        assert_eq!(tables, ["- orders", "- customers"]);
+        assert_eq!(below_activity(objects(&[])), ["(Empty)"]);
+        assert_eq!(below_activity(Contents::Loading), ["(Loading)"]);
+        let failed = below_activity(Contents::Failed("lost".into()));
+        assert_eq!(failed, [r#"(Failed("lost"))"#]);
+    }
+
+    #[test]
+    fn a_filter_keeps_what_matches_and_everything_above_it() {
+        let open = || Some(("shop local", objects(&["orders", "archive_2024"])));
+        let filtered = |filter| {
+            listed(&Case {
+                filter,
+                open: open(),
+                collapsed: &["shop"],
+            })
+        };
+        let archive = [
+            "v shop 2",
+            "  shop local",
+            "  - archive_2024",
+            "  v old 1",
+            "    archive",
+        ];
+        assert_eq!(filtered("archive"), archive);
+        assert_eq!(filtered("activity"), ["activity"]);
+        assert_eq!(filtered("old"), ["v shop 2", "  v old 1", "    archive"]);
+        assert_eq!(filtered("nothing like it"), <[&str; 0]>::default());
+    }
+
+    #[test]
+    fn a_filter_hides_what_has_no_name() {
+        let rows = listed(&Case {
+            filter: "activity",
+            open: Some(("activity", Contents::Loading)),
+            ..Case::default()
+        });
+        assert_eq!(rows, ["activity"]);
+    }
+}

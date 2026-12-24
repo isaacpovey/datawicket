@@ -28,10 +28,19 @@ impl<T> Tabs<T> {
 
     /// The tab after the closed one comes to the front, or the one before if it was the last.
     pub fn close_active(&mut self) {
-        if self.active < self.open.len() {
-            self.open.remove(self.active);
-            self.active = self.active.min(self.open.len().saturating_sub(1));
+        self.close(self.active);
+    }
+
+    /// The tab in front stays there, unless it is the one that is closed.
+    pub fn close(&mut self, position: usize) {
+        if position >= self.open.len() {
+            return;
         }
+        self.open.remove(position);
+        if position < self.active {
+            self.active -= 1;
+        }
+        self.active = self.active.min(self.open.len().saturating_sub(1));
     }
 
     pub fn active(&self) -> Option<&T> {
@@ -72,6 +81,19 @@ mod tests {
         for (active, expected) in cases {
             let mut open = tabs(&["a", "b", "c"], active);
             open.close_active();
+            assert_eq!(open, expected);
+        }
+    }
+
+    #[test]
+    fn closing_another_tab_leaves_the_same_one_in_front() {
+        for (closed, expected) in [
+            (0, tabs(&["b", "c"], 0)),
+            (2, tabs(&["a", "b"], 1)),
+            (3, tabs(&["a", "b", "c"], 1)),
+        ] {
+            let mut open = tabs(&["a", "b", "c"], 1);
+            open.close(closed);
             assert_eq!(open, expected);
         }
     }

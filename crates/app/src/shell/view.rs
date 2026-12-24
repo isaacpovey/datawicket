@@ -1,4 +1,4 @@
-use datawicket_core::connection::{ConnectionId, Environment};
+use datawicket_core::connection::{ConnectionId, Environment, TabId};
 use datawicket_ui::Icon;
 use gpui::{AnyElement, App, AppContext, Context, SharedString, Subscription, Window};
 use gpui_component::input::Rope;
@@ -7,7 +7,11 @@ use super::{
     Shell,
     layout::{SavedTab, TabKind},
 };
-use crate::{console::Console, services::Services};
+use crate::{
+    connection_form::{ConnectionForm, Saved, Subject, first_draft},
+    console::Console,
+    services::Services,
+};
 
 /// What fills a tab. The shell draws the frame around it.
 pub trait View {
@@ -62,4 +66,23 @@ pub fn open_view(
             }
         }
     }
+}
+
+/// `tab` is the one the form will be in. `None` when the connection is gone.
+pub fn open_form(
+    (subject, tab): (Subject, TabId),
+    services: &Services,
+    (window, cx): (&mut Window, &mut Context<Shell>),
+) -> Option<OpenView> {
+    let draft = first_draft(subject, services, cx)?;
+    let form = cx.new(|cx| ConnectionForm::new((subject, draft, services.clone()), window, cx));
+    Some(OpenView {
+        changes: vec![
+            cx.observe(&form, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&form, window, move |shell, _, saved: &Saved, window, cx| {
+                shell.finish_form((tab, saved.0), (window, cx));
+            }),
+        ],
+        view: Box::new(form),
+    })
 }

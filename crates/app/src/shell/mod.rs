@@ -1,15 +1,14 @@
 mod layout;
-mod sidebar;
 mod tabs;
 #[cfg(test)]
 mod tests;
 mod title_bar;
 mod view;
 
-use datawicket_core::connection::TabId;
-use datawicket_ui::{ActiveTokens, Button, EmptyState, window_surface};
+use datawicket_core::connection::{ConnectionId, TabId};
+use datawicket_ui::{ActiveTokens, Button, ButtonKind, EmptyState, window_surface};
 use gpui::{
-    AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, InteractiveElement,
+    AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement,
     IntoElement, ParentElement, Render, ScrollHandle, SharedString, Styled, Subscription, Window,
     div, prelude::FluentBuilder, px,
 };
@@ -19,24 +18,37 @@ use gpui_component::{
 };
 use tokio::sync::watch;
 
-pub use layout::{SavedLayout, SavedTab, TabKind};
+pub use layout::{Panel, SavedLayout, SavedTab, TabKind, Visibility};
+pub use title_bar::{HEIGHT as TITLE_BAR_HEIGHT, drag_area};
 pub use view::{Content, View};
 
 use self::{
-    layout::Panel,
-    sidebar::Sidebar,
     tabs::Tabs,
-    view::{OpenView, open_view},
+    view::{OpenView, open_form, open_view},
 };
 use crate::actions::{
-    CloseTab, CloseWindow, GoToTab, Minimize, NewQuery, ShowDetails, ToggleDetails, ToggleSidebar,
-    Zoom, button_for,
+    CloseTab, CloseWindow, GoToConnections, GoToTab, Minimize, NewConnection, NewFolder, NewQuery,
+    ShowDetails, ToggleDetails, ToggleSidebar, Zoom, button_for,
 };
-use crate::{console::only_connection, services::Services};
+use crate::{
+    connection_form::Subject,
+    console::only_connection,
+    services::Services,
+    sidebar::{Sidebar, SidebarEvent},
+};
+
+/// What a tab is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    /// Comes back after a restart.
+    Work(TabKind),
+    /// Gone after a restart, because half a connection is worth little and may hold a password.
+    Form(Subject),
+}
 
 struct OpenTab {
     id: TabId,
-    kind: TabKind,
+    purpose: Purpose,
     view: Box<dyn View>,
     focus: FocusHandle,
     _changes: Vec<Subscription>,
@@ -48,31 +60,41 @@ impl OpenTab {
         services: &Services,
         (window, cx): (&mut Window, &mut Context<Shell>),
     ) -> Self {
+        let view = open_view(saved, services, (window, cx));
+        Self::showing(view, (saved.id, Purpose::Work(saved.kind)), (window, cx))
+    }
+
+    fn showing(
+        OpenView { view, mut changes }: OpenView,
+        (id, purpose): (TabId, Purpose),
+        (window, cx): (&mut Window, &mut Context<Shell>),
+    ) -> Self {
         let focus = cx.focus_handle().tab_stop(true);
-        let (id, kind) = (saved.id, saved.kind);
         // GPUI drops a redraw asked for while it reports a focus change, so ask afterwards.
         let scroll_on_focus = cx.on_focus(&focus, window, move |_, window, cx| {
             cx.defer_in(window, move |shell, _, cx| shell.scroll_to_tab(id, cx));
         });
-        let OpenView { view, mut changes } = open_view(saved, services, (window, cx));
         changes.push(scroll_on_focus);
         Self {
             id,
-            kind,
+            purpose,
             view,
             focus,
             _changes: changes,
         }
     }
 
-    fn saved(&self, cx: &App) -> SavedTab {
+    fn saved(&self, cx: &App) -> Option<SavedTab> {
+        let Purpose::Work(kind) = self.purpose else {
+            return None;
+        };
         let Content { connection, text } = self.view.content(cx);
-        SavedTab {
+        Some(SavedTab {
             id: self.id,
-            kind: self.kind,
+            kind,
             connection,
             text,
-        }
+        })
     }
 }
 
@@ -80,6 +102,7 @@ impl OpenTab {
 pub struct Shell {
     tabs: Tabs<OpenTab>,
     tab_scroll: ScrollHandle,
+    connections: Entity<Sidebar>,
     sidebar: Panel,
     sidebar_split: Entity<ResizableState>,
     details: Panel,
@@ -115,6 +138,13 @@ impl Shell {
             .map(|tab| OpenTab::new(&tab, &services, (window, cx)))
             .collect();
         let tabs = Tabs::restore(tabs, saved.active_tab);
+        let folded = saved.collapsed_folders;
+        let connections =
+            cx.new(|cx| Sidebar::new((services.clone(), focus.clone(), folded), window, cx));
+        cx.subscribe_in(&connections, window, |shell, _, event, window, cx| {
+            shell.follow_sidebar(event, (window, cx));
+        })
+        .detach();
         let tab_scroll = ScrollHandle::new();
         tab_scroll.scroll_to_item(tabs.active_position());
         if let Some(tab) = tabs.active() {
@@ -123,6 +153,7 @@ impl Shell {
         Self {
             tabs,
             tab_scroll,
+            connections,
             sidebar: saved.sidebar,
             sidebar_split: new_split(cx),
             details: saved.details,
@@ -136,10 +167,20 @@ impl Shell {
     fn save(&self, window: &Window, cx: &App) {
         self.layout.send_replace(SavedLayout {
             window: Some(window.window_bounds()),
+            display: window
+                .display(cx)
+                .and_then(|display| display.uuid().ok())
+                .map(|id| id.to_string()),
             sidebar: self.sidebar,
             details: self.details,
-            tabs: self.tabs.iter().map(|tab| tab.saved(cx)).collect(),
-            active_tab: self.tabs.active_position(),
+            tabs: self.tabs.iter().filter_map(|tab| tab.saved(cx)).collect(),
+            active_tab: self
+                .tabs
+                .iter()
+                .take(self.tabs.active_position())
+                .filter(|tab| matches!(tab.purpose, Purpose::Work(_)))
+                .count(),
+            collapsed_folders: self.connections.read(cx).collapsed().clone(),
         });
     }
 
@@ -179,6 +220,57 @@ impl Shell {
         self.show_active_tab(window, cx);
     }
 
+    fn follow_sidebar(
+        &mut self,
+        event: &SidebarEvent,
+        (window, cx): (&mut Window, &mut Context<Self>),
+    ) {
+        match event {
+            SidebarEvent::OpenForm(subject) => self.open_form(*subject, (window, cx)),
+            SidebarEvent::Folded => self.save(window, cx),
+        }
+    }
+
+    fn open_form(&mut self, subject: Subject, (window, cx): (&mut Window, &mut Context<Self>)) {
+        let purpose = Purpose::Form(subject);
+        let open = self.tabs.iter().position(|tab| tab.purpose == purpose);
+        match (subject, open) {
+            (Subject::Saved(_), Some(position)) => self.tabs.activate(position),
+            (Subject::New(_), _) | (Subject::Saved(_), None) => {
+                let id = TabId::generate();
+                let Some(form) = open_form((subject, id), &self.services, (window, cx)) else {
+                    return;
+                };
+                let tab = OpenTab::showing(form, (id, purpose), (window, cx));
+                self.tabs.open(tab);
+            }
+        }
+        self.show_active_tab(window, cx);
+    }
+
+    /// Closes the form and lists what is in its connection.
+    fn finish_form(
+        &mut self,
+        (tab, connection): (TabId, ConnectionId),
+        (window, cx): (&mut Window, &mut Context<Self>),
+    ) {
+        let position = self.tabs.iter().position(|open| open.id == tab);
+        if let Some(position) = position {
+            self.tabs.close(position);
+        }
+        self.show_active_tab(window, cx);
+        self.go_to_connections(window, cx);
+        self.connections
+            .update(cx, |sidebar, cx| sidebar.open_when_listed(connection, cx));
+    }
+
+    fn go_to_connections(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.sidebar.is_shown() {
+            self.toggle_sidebar(window, cx);
+        }
+        self.connections.focus_handle(cx).focus(window, cx);
+    }
+
     /// With no tab left to close, closes the window instead.
     fn close_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.tabs.active() {
@@ -207,6 +299,44 @@ impl Shell {
         self.details_split = new_split(cx);
         self.save(window, cx);
         cx.notify();
+    }
+
+    fn with_actions(element: Div, cx: &mut Context<Self>) -> Div {
+        element
+            .on_action(cx.listener(|shell, _: &NewQuery, window, cx| shell.open_query(window, cx)))
+            .on_action(cx.listener(|shell, _: &NewConnection, window, cx| {
+                let folder = shell.connections.read(cx).folder_for_new(cx);
+                shell.open_form(Subject::New(folder), (window, cx));
+            }))
+            .on_action(cx.listener(|shell, _: &NewFolder, window, cx| {
+                shell.go_to_connections(window, cx);
+                shell.connections.update(cx, |sidebar, cx| {
+                    let parent = sidebar.folder_for_new(cx);
+                    sidebar.new_folder(parent, cx);
+                });
+            }))
+            .on_action(cx.listener(|shell, _: &GoToConnections, window, cx| {
+                shell.go_to_connections(window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &CloseTab, window, cx| shell.close_tab(window, cx)))
+            .on_action(cx.listener(|shell, tab: &GoToTab, window, cx| {
+                shell.tabs.activate(tab.0);
+                shell.show_active_tab(window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &ToggleSidebar, window, cx| {
+                shell.toggle_sidebar(window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &ToggleDetails, window, cx| {
+                shell.toggle_details(window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &ShowDetails, window, cx| {
+                if !shell.details.is_shown() {
+                    shell.toggle_details(window, cx);
+                }
+            }))
+            .on_action(|_: &CloseWindow, window, _| window.remove_window())
+            .on_action(|_: &Minimize, window, _| window.minimize_window())
+            .on_action(|_: &Zoom, window, _| window.zoom_window())
     }
 
     fn body(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -248,6 +378,9 @@ impl Shell {
     fn content(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let column = div().size_full().flex().flex_col();
         match self.tabs.active() {
+            None if self.services.known.read(cx).tree.is_empty() => {
+                column.child(no_connections(window))
+            }
             None => column.child(nothing_open(window)),
             Some(tab) => column
                 .child(div().flex_1().min_h_0().child(tab.view.render(window, cx)))
@@ -289,6 +422,18 @@ fn nothing_open(window: &Window) -> EmptyState {
     ))
 }
 
+fn no_connections(window: &Window) -> EmptyState {
+    EmptyState::new(
+        "No connections yet",
+        "Add a Postgres or MongoDB database to start.",
+    )
+    .action(button_for(
+        NewConnection,
+        Button::new("Add a connection").kind(ButtonKind::Primary),
+        window,
+    ))
+}
+
 fn footer(content: AnyElement, cx: &Context<Shell>) -> Div {
     let tokens = cx.tokens();
     div()
@@ -321,9 +466,7 @@ impl Render for Shell {
                     .size_range(px(200.)..px(400.))
                     .fixed()
                     .visible(self.sidebar.is_shown())
-                    .child(Sidebar {
-                        shell: self.focus.clone(),
-                    }),
+                    .child(self.connections.clone()),
             )
             .child(resizable_panel().child(main))
             .on_resize(
@@ -334,28 +477,6 @@ impl Render for Shell {
                     }
                 }),
             );
-        window_surface(cx)
-            .track_focus(&self.focus)
-            .on_action(cx.listener(|shell, _: &NewQuery, window, cx| shell.open_query(window, cx)))
-            .on_action(cx.listener(|shell, _: &CloseTab, window, cx| shell.close_tab(window, cx)))
-            .on_action(cx.listener(|shell, tab: &GoToTab, window, cx| {
-                shell.tabs.activate(tab.0);
-                shell.show_active_tab(window, cx);
-            }))
-            .on_action(cx.listener(|shell, _: &ToggleSidebar, window, cx| {
-                shell.toggle_sidebar(window, cx);
-            }))
-            .on_action(cx.listener(|shell, _: &ToggleDetails, window, cx| {
-                shell.toggle_details(window, cx);
-            }))
-            .on_action(cx.listener(|shell, _: &ShowDetails, window, cx| {
-                if !shell.details.is_shown() {
-                    shell.toggle_details(window, cx);
-                }
-            }))
-            .on_action(|_: &CloseWindow, window, _| window.remove_window())
-            .on_action(|_: &Minimize, window, _| window.minimize_window())
-            .on_action(|_: &Zoom, window, _| window.zoom_window())
-            .child(panels)
+        Self::with_actions(window_surface(cx).track_focus(&self.focus), cx).child(panels)
     }
 }

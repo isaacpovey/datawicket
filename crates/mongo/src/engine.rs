@@ -4,8 +4,8 @@ use async_trait::async_trait;
 use datawicket_core::{
     connection::{Connection, EngineId, RouteKind, SignInKind},
     engine::{
-        ConnectRequest, Engine, EngineDescriptor, EngineError, Language, ParsedUrl, Session,
-        SpecError,
+        ConnectRequest, Engine, EngineDescriptor, EngineError, IamRegion, Language, ParsedUrl,
+        Session, SpecError,
     },
 };
 
@@ -27,6 +27,7 @@ impl Default for MongoEngine {
                 default_port: url::DEFAULT_PORT,
                 sign_ins: &[SignInKind::None, SignInKind::Password, SignInKind::AwsIam],
                 routes: &[RouteKind::Direct, RouteKind::Ssh],
+                iam_region: IamRegion::Unused,
             },
         }
     }

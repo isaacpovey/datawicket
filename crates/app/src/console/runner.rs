@@ -68,7 +68,7 @@ impl Runner {
         let (user_name, user) = watch::channel(None);
         let worker = Worker {
             connections: services.connections.clone(),
-            saved: services.saved.clone(),
+            saved: services.saved.store.clone(),
             connection,
             tab: TabId::generate(),
             session: None,

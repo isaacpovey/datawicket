@@ -1,7 +1,9 @@
+use std::rc::Rc;
+
 use datawicket_core::APP_NAME;
 use gpui::{
-    ActivationPolicy, App, AppContext, Bounds, Global, TitlebarOptions, WindowBounds, WindowHandle,
-    WindowOptions, point, px, size,
+    ActivationPolicy, App, AppContext, Bounds, Global, Pixels, PlatformDisplay, Size,
+    TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, point, px, size,
 };
 use gpui_component::Root;
 use tokio::sync::watch;
@@ -10,7 +12,7 @@ use crate::{
     alert::{self, Afterwards},
     error::AppError,
     services::Services,
-    shell::{SavedLayout, Shell},
+    shell::{SavedLayout, Shell, TITLE_BAR_HEIGHT},
 };
 
 enum MainWindow {
@@ -80,7 +82,7 @@ fn open_new(cx: &mut App) {
     state.window = MainWindow::Opening;
     let layout = state.layout.clone();
     let services = state.services.clone();
-    let options = window_options(layout.borrow().window);
+    let options = window_options(&layout.borrow(), cx);
     let opening = cx.open_window(options, move |window, cx| {
         let shell = cx.new(|cx| Shell::new((layout, services), window, cx));
         datawicket_ui::window_root(shell, window, cx)
@@ -102,13 +104,26 @@ fn open_new(cx: &mut App) {
     .detach();
 }
 
-fn window_options(bounds: Option<WindowBounds>) -> WindowOptions {
+/// On the display it was on, if that is still connected.
+fn window_options(layout: &SavedLayout, cx: &App) -> WindowOptions {
+    let is_last = |display: &Rc<dyn PlatformDisplay>| {
+        let id = display.uuid().ok().map(|id| id.to_string());
+        id.is_some() && id == layout.display
+    };
+    let last = cx.displays().into_iter().find(is_last);
+    let display = last.or_else(|| cx.primary_display());
+    let saved = layout.window.filter(|window| {
+        display
+            .as_ref()
+            .is_some_and(|display| can_be_reached(window.get_bounds(), display.bounds().size))
+    });
     let default_bounds = WindowBounds::Windowed(Bounds::new(
         point(px(120.), px(80.)),
         size(px(1440.), px(900.)),
     ));
     WindowOptions {
-        window_bounds: Some(bounds.unwrap_or(default_bounds)),
+        display_id: display.map(|display| display.id()),
+        window_bounds: Some(saved.unwrap_or(default_bounds)),
         window_min_size: Some(size(px(880.), px(520.))),
         titlebar: Some(TitlebarOptions {
             title: Some(APP_NAME.into()),
@@ -120,9 +135,35 @@ fn window_options(bounds: Option<WindowBounds>) -> WindowOptions {
     }
 }
 
+/// Whether enough of the title bar is on a display of this size to drag the window by.
+/// `window` is relative to the display.
+fn can_be_reached(window: Bounds<Pixels>, display: Size<Pixels>) -> bool {
+    let title_bar = Bounds::new(window.origin, size(window.size.width, TITLE_BAR_HEIGHT));
+    let visible = title_bar.intersect(&Bounds::new(point(px(0.), px(0.)), display));
+    visible.size.width >= px(120.) && visible.size.height >= TITLE_BAR_HEIGHT / 2.
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_no_display_shows_opens_in_the_usual_place() {
+        let display = size(px(1512.), px(982.));
+        for (left, top, expected) in [
+            (0., 0., true),
+            (120., 80., true),
+            (1300., 900., true),
+            (-1000., 80., true),
+            (-1400., 80., false),
+            (1450., 80., false),
+            (120., 970., false),
+            (120., -400., false),
+        ] {
+            let window = Bounds::new(point(px(left), px(top)), size(px(1440.), px(900.)));
+            assert_eq!(can_be_reached(window, display), expected, "{left}, {top}");
+        }
+    }
 
     #[test]
     fn leaves_the_dock_with_the_last_window() {

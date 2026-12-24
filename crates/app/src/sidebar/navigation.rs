@@ -1,74 +1,34 @@
-use datawicket_ui::{
-    ActiveTokens, CONTROL_HEIGHT, CONTROL_RADIUS, FocusRing, Icon, IconName, Tokens,
-};
+use datawicket_ui::{ActiveTokens, CONTROL_HEIGHT, CONTROL_RADIUS, FocusRing, Icon, IconName};
 use gpui::{
     Action, App, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement, RenderOnce,
     StatefulInteractiveElement, Styled, Window, accesskit::Role, div, prelude::FluentBuilder, px,
 };
 
-use super::title_bar;
 use crate::actions::{
     SearchOrJump, ShowApprovals, ShowHistory, ShowSavedQueries, ShowSettings, shortcut_of,
 };
 
-#[derive(IntoElement)]
-pub struct Sidebar {
-    /// Rows act on what the shell handles, whatever has the keyboard now.
-    pub shell: FocusHandle,
+/// What is above the connections.
+pub fn top(shell: &FocusHandle) -> Div {
+    rows([
+        SidebarRow::new((IconName::Search, "Search or jump to"), SearchOrJump, shell),
+        SidebarRow::new((IconName::Inbox, "Approvals"), ShowApprovals, shell),
+        SidebarRow::new((IconName::Clock, "History"), ShowHistory, shell),
+        SidebarRow::new(
+            (IconName::Bookmark, "Saved queries"),
+            ShowSavedQueries,
+            shell,
+        ),
+    ])
 }
 
-impl RenderOnce for Sidebar {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let tokens = cx.tokens();
-        let row = |icon, label, action: Box<dyn Action>| SidebarRow {
-            icon,
-            label,
-            action,
-            shell: self.shell.clone(),
-        };
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(tokens.sidebar)
-            .child(title_bar::drag_area().h(title_bar::HEIGHT))
-            .child(rows([
-                row(
-                    IconName::Search,
-                    "Search or jump to",
-                    Box::new(SearchOrJump),
-                ),
-                row(IconName::Inbox, "Approvals", Box::new(ShowApprovals)),
-                row(IconName::Clock, "History", Box::new(ShowHistory)),
-                row(
-                    IconName::Bookmark,
-                    "Saved queries",
-                    Box::new(ShowSavedQueries),
-                ),
-            ]))
-            .child(no_connections(tokens))
-            .child(
-                rows([row(IconName::Settings, "Settings", Box::new(ShowSettings))])
-                    .py(px(8.))
-                    .border_t_1()
-                    .border_color(tokens.line),
-            )
-    }
-}
-
-fn no_connections(tokens: &Tokens) -> Div {
-    div()
-        .flex_1()
-        .px(px(16.))
-        .text_color(tokens.dim)
-        .child(
-            div()
-                .pt(px(18.))
-                .pb(px(6.))
-                .text_size(px(12.))
-                .child("Connections"),
-        )
-        .child("None yet")
+/// What is below them.
+pub fn bottom(shell: &FocusHandle) -> Div {
+    rows([SidebarRow::new(
+        (IconName::Settings, "Settings"),
+        ShowSettings,
+        shell,
+    )])
 }
 
 fn rows(rows: impl IntoIterator<Item = SidebarRow>) -> Div {
@@ -86,7 +46,23 @@ struct SidebarRow {
     icon: IconName,
     label: &'static str,
     action: Box<dyn Action>,
+    /// Rows act on what the shell handles, whatever has the keyboard now.
     shell: FocusHandle,
+}
+
+impl SidebarRow {
+    fn new(
+        (icon, label): (IconName, &'static str),
+        action: impl Action,
+        shell: &FocusHandle,
+    ) -> Self {
+        Self {
+            icon,
+            label,
+            action: Box::new(action),
+            shell: shell.clone(),
+        }
+    }
 }
 
 impl RenderOnce for SidebarRow {

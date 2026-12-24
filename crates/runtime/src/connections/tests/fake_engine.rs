@@ -17,9 +17,9 @@ use datawicket_core::{
     connection::{Connection, EngineId, RouteKind, SignIn, SignInKind, TabId},
     edit::{PlannedEdit, RowEdit},
     engine::{
-        ConnectRequest, EditRequest, Engine, EngineDescriptor, EngineError, Language, ParsedUrl,
-        Prepared, Preview, PreviewRequest, RunEvent, RunHandle, RunRequest, RunSummary, ServerInfo,
-        Session, SpecError,
+        ConnectRequest, EditRequest, Engine, EngineDescriptor, EngineError, IamRegion, Language,
+        ParsedUrl, Prepared, Preview, PreviewRequest, RunEvent, RunHandle, RunRequest, RunSummary,
+        ServerInfo, Session, SpecError,
     },
     operation::{Operation, Risk},
     value::Value,
@@ -123,6 +123,7 @@ impl FakeEngine {
                 default_port: 1,
                 sign_ins: &[SignInKind::None, SignInKind::Password, SignInKind::AwsIam],
                 routes: &[RouteKind::Direct, RouteKind::Ssh],
+                iam_region: IamRegion::Used,
             },
         }
     }

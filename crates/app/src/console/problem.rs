@@ -156,7 +156,7 @@ fn cut(text: &str) -> String {
 }
 
 /// Error texts start with a small letter and have no full stop, so that they can be joined.
-fn sentence(text: &str) -> String {
+pub fn sentence(text: &str) -> String {
     let text = cut(text);
     let mut rest = text.chars();
     let Some(first) = rest.next() else {

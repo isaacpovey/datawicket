@@ -1,9 +1,9 @@
 use datawicket_access::Levels;
 use datawicket_core::{
-    connection::{Connection, ConnectionId, Folder, Route, SignIn, Target, Tls},
+    connection::{Connection, ConnectionId, Folder, FolderId, Route, SignIn, Target, Tls},
     seal::Seal,
 };
-use rusqlite::{Row, params};
+use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -89,11 +89,19 @@ impl Connections {
             .await
     }
 
-    /// Leaves its place in the tree and its access levels alone. Replaces the rest whether or not
-    /// its seal was good.
+    /// Goes to the end of its folder when that is another one, and keeps its place otherwise.
+    /// Leaves its access levels alone. Replaces the rest whether or not its seal was good.
     pub async fn update(&self, connection: Connection) -> Result<(), StoreError> {
         self.store
             .write(&[Area::Connections], move |scope| {
+                if folder_of(scope, connection.id)? != connection.folder {
+                    let to = MoveItem {
+                        item: Item::Connection(connection.id),
+                        folder: connection.folder,
+                        position: i64::MAX,
+                    };
+                    place(scope, to)?;
+                }
                 update_connection(scope, &connection)
             })
             .await
@@ -198,6 +206,19 @@ fn insert_connection(scope: &Scope<'_>, connection: &Connection) -> Result<(), S
         ],
     )?;
     Ok(())
+}
+
+fn folder_of(scope: &Scope<'_>, id: ConnectionId) -> Result<Option<FolderId>, StoreError> {
+    let folder = scope
+        .sql
+        .query_row(
+            "select folder_id from connections where id = ?1",
+            [Text(id)],
+            |row| row.get::<_, Option<Text<_>>>(0),
+        )
+        .optional()?
+        .ok_or(StoreError::NotFound)?;
+    Ok(folder.map(|Text(id)| id))
 }
 
 fn update_connection(scope: &Scope<'_>, connection: &Connection) -> Result<(), StoreError> {

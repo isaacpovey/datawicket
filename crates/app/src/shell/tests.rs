@@ -1,3 +1,5 @@
+mod connections;
+
 use std::{cell::Cell, rc::Rc};
 
 use datawicket_core::{connection::Environment, engine::Column, value::Value};
@@ -226,7 +228,10 @@ fn the_tab_in_front_or_with_the_keyboard_is_scrolled_into_view(cx: &mut TestAppC
     cx.simulate_keystrokes("cmd-w");
     assert_visible(cx, 19);
 
-    cx.update(|window, cx| window.focus_next(cx));
+    shell.update_in(cx, |shell, window, cx| {
+        let first = shell.tabs.iter().next().unwrap();
+        first.focus.focus(window, cx);
+    });
     cx.run_until_parked();
     assert_visible(cx, 0);
 }

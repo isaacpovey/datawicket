@@ -29,6 +29,14 @@ pub enum AppError {
     TabsNotSaved(#[source] StoreError),
     #[error("Some of your open queries could not be read. They are still in the data file: {}", listed(.0))]
     TabsNotRestored(Vec<UnreadableTab>),
+    #[error("The window's position could not be saved: {0}")]
+    WindowNotSaved(#[source] StoreError),
+    #[error("The window's last position could not be read, so it opens in the usual place: {0}")]
+    WindowNotRestored(#[source] StoreError),
+    #[error("The change to your connections could not be saved: {0}")]
+    ConnectionsNotChanged(#[source] StoreError),
+    #[error("It was changed while this form was open. Close the form and edit it again.")]
+    ConnectionChangedMeanwhile,
     #[error("The Keychain cannot be used: {0}")]
     Secrets(#[from] SecretsError),
     #[error("Your saved connections could not be opened: {0}")]

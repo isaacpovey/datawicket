@@ -50,6 +50,7 @@ pub struct ConnectionLabel {
     id: ElementId,
     connection: ConnectionFace,
     gap: Pixels,
+    trouble: Option<SharedString>,
 }
 
 /// What tells one connection from another at a glance.
@@ -67,12 +68,21 @@ impl ConnectionLabel {
             id: id.into(),
             connection,
             gap: px(8.),
+            trouble: None,
         }
     }
 
     /// Closer together than in a list, to fit in a chip.
     pub fn gap(self, gap: Pixels) -> Self {
         Self { gap, ..self }
+    }
+
+    /// Said behind the full name, on hover.
+    pub fn trouble(self, trouble: impl Into<SharedString>) -> Self {
+        Self {
+            trouble: Some(trouble.into()),
+            ..self
+        }
     }
 }
 
@@ -83,7 +93,10 @@ impl RenderOnce for ConnectionLabel {
             name,
             environment,
         } = self.connection;
-        let full_name = name.clone();
+        let hint = match self.trouble {
+            Some(trouble) => format!("{name}: {trouble}").into(),
+            None => name.clone(),
+        };
         div()
             .min_w_0()
             .flex()
@@ -97,7 +110,7 @@ impl RenderOnce for ConnectionLabel {
                     .min_w_0()
                     .truncate()
                     .child(name)
-                    .tooltip(move |window, cx| Tooltip::new(full_name.clone()).build(window, cx)),
+                    .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx)),
             )
             .child(EnvironmentTag(environment))
     }
