@@ -1,6 +1,7 @@
 mod actions;
 mod alert;
 mod bridge;
+mod complete;
 mod connection_form;
 mod connections;
 mod console;
@@ -31,7 +32,9 @@ use std::{env, path::PathBuf, sync::Arc};
 
 use datawicket_aws::AwsSession;
 use datawicket_core::APP_NAME;
-use datawicket_store::{Catalogs, SavedQueries, SavedQuery, Settings, Store, StoreError, Tabs};
+use datawicket_store::{
+    Catalogs, History, SavedQueries, SavedQuery, Settings, Store, StoreError, Tabs,
+};
 use datawicket_ui::{Appearance, Assets};
 use gpui::{App, AppContext, Application, QuitMode};
 use tokio::{runtime::Runtime, sync::watch};
@@ -39,6 +42,7 @@ use tokio::{runtime::Runtime, sync::watch};
 use crate::{
     alert::Afterwards,
     bridge::Bridge,
+    complete::{SuggestedNames, Suggesting},
     connections::Backend,
     console::Workers,
     error::AppError,
@@ -180,6 +184,13 @@ fn services(
         Catalogs::new(backend.store.clone()),
         bridge.clone(),
     );
+    let names = cx.new(|cx| KnownNames::new((names, &known), cx));
+    let suggesting = Suggesting {
+        known: names.clone(),
+        connections: backend.connections.clone(),
+        history: History::new(backend.store.clone()),
+        bridge: bridge.clone(),
+    };
     let profiles = backend.aws.clone();
     Services {
         bridge: bridge.clone(),
@@ -200,7 +211,8 @@ fn services(
         last_change: LastChange::default(),
         connections: backend.connections,
         workers: Workers::default(),
-        names: cx.new(|cx| KnownNames::new((names, &known), cx)),
+        names,
+        suggested: cx.new(|_| SuggestedNames::new(suggesting)),
         queries: cx.new(|cx| KnownQueries::new(queries, (&backend.store, bridge), cx)),
         known,
         store: backend.store,

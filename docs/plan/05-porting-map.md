@@ -24,7 +24,6 @@ Source: `https://github.com/0xErwin1/dbflux`, commit `9494af22a552e5fe50c557373b
 | `dbflux_driver_mongodb/src/driver.rs` 4440 to 4620 | | Sampling with `$sample`, falling back to `find().limit()` | T12 |
 | `dbflux_js/src/limits.rs`, `scan.rs` | 370 | Limits and the static scan, with tests | T07, T13 |
 | `dbflux_js/src/engine.rs` tests | | The list of behaviours to keep | T07, T13 |
-| `dbflux_core/src/query/sql_context.rs` | 833 | What belongs at the cursor. Self-contained, tree-sitter | T17 |
 | `dbflux_core/src/query/relaxed_json.rs` | 134 | Lenient JSON in filter boxes | T12 |
 
 ## AWS IAM details that are easy to get wrong

@@ -1,5 +1,6 @@
 mod access;
 mod on_postgres;
+mod suggestions;
 
 use std::time::Duration;
 

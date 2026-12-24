@@ -19,7 +19,9 @@ use datawicket_core::{
 };
 use datawicket_runtime::{ConnectionSetup, Connections, EngineRegistry, SystemClock};
 use datawicket_secrets::{KeychainSealer, MemorySecrets};
-use datawicket_store::{Catalogs, Connections as ConnectionStore, OpenStore, SavedQueries, Store};
+use datawicket_store::{
+    Catalogs, Connections as ConnectionStore, History, OpenStore, SavedQueries, Store,
+};
 use datawicket_tunnel::{AwsTools, TunnelSettings, Tunnels};
 use gpui::{AppContext, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
 use tempfile::TempDir;
@@ -29,6 +31,7 @@ pub use self::fake_database::FakeDatabase;
 use self::fake_database::FakeEngine;
 use crate::{
     bridge::Bridge,
+    complete::{SuggestedNames, Suggesting},
     connections::Backend,
     console::Workers,
     palette::{KnownNames, NameSource},
@@ -137,8 +140,16 @@ impl World {
         let queries = SavedQueries::new(self.store.clone());
         let queries = self.block_on(queries.load()).unwrap();
         let database = Arc::clone(&self.database);
+        let names = cx.new(|cx| KnownNames::new((names, &known), cx));
+        let suggesting = Suggesting {
+            known: names.clone(),
+            connections: self.manager.clone(),
+            history: History::new(self.store.clone()),
+            bridge: bridge.clone(),
+        };
         Services {
-            names: cx.new(|cx| KnownNames::new((names, &known), cx)),
+            names,
+            suggested: cx.new(|_| SuggestedNames::new(suggesting)),
             queries: cx.new(|cx| KnownQueries::new(queries, (&self.store, &bridge), cx)),
             store: self.store.clone(),
             bridge,

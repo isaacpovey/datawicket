@@ -4,7 +4,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use datawicket_core::engine::{Engine, EngineError, Limits, RunEvent};
+use datawicket_core::{
+    engine::{Engine, EngineError, Limits, RunEvent},
+    operation::{Operation, Risk, Trait},
+};
 use datawicket_runtime::ConnectionError;
 use gpui::{
     AppContext, AsyncWindowContext, Context, ListAlignment, ListState, SharedString, WeakEntity,
@@ -27,7 +30,10 @@ use super::{
     statement::{NoSource, Source, Wanted, find_source, word_at},
     work::{Start, Work, WorkKind},
 };
-use crate::grid::{Grid, GridSetup};
+use crate::{
+    complete::Stale,
+    grid::{Grid, GridSetup},
+};
 
 pub const ROW_LIMIT: NonZeroU64 = NonZeroU64::new(1_000).unwrap();
 /// A thousand rows can still hold a gigabyte.
@@ -161,6 +167,11 @@ impl Console {
     }
 
     fn take_event(&mut self, event: RunEvent, (window, cx): (&mut Window, &mut Context<Self>)) {
+        if let RunEvent::Started { operation, .. } = &event
+            && may_change_names(operation)
+        {
+            self.stale = Stale::Everything;
+        }
         let layout = self.layout;
         let shown = self.shown_run();
         let new = shown.results.take(event);
@@ -204,6 +215,10 @@ impl Console {
 
     fn end_run(&mut self, ended: Result<Ran, NotRun>, cx: &mut Context<Self>) {
         self.work = None;
+        if let Some(link) = &self.link {
+            let stale = std::mem::replace(&mut self.stale, Stale::Usage);
+            link.names.update(cx, |names, cx| names.refresh(stale, cx));
+        }
         match ended {
             Ok(ran) => self.show_ending(&ran, cx),
             Err(NotRun::Declined) => {}
@@ -276,6 +291,14 @@ impl Console {
             cx.notify();
         });
     }
+}
+
+/// Whether other tables, columns or functions may be there after this ran.
+fn may_change_names(operation: &Operation) -> bool {
+    let has = |it: Trait| operation.traits.contains(&it);
+    operation.risk == Risk::High
+        || has(Trait::ChangesSchema)
+        || operation.risk > Risk::Read && has(Trait::HiddenEffects)
 }
 
 async fn follow(

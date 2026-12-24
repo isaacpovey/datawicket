@@ -111,6 +111,8 @@ pub struct Constraint {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CompletionData {
+    /// The schemas whose objects need no schema in front, in the order they are searched.
+    pub search_path: Vec<String>,
     pub objects: Vec<CompletionObject>,
     pub relations: Vec<Relation>,
     pub functions: Vec<FunctionSignature>,

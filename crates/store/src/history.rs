@@ -18,6 +18,9 @@ const ENTRIES_KEPT: u32 = 10_000;
 
 /// How much of the text of a run is in a list of runs.
 const EXCERPT_CHARACTERS: u32 = 200;
+/// Enough to see what somebody uses, and quick to read after every run.
+const RECENT_ENTRIES: u32 = 500;
+const RECENT_CHARACTERS: u32 = 10_000;
 
 /// What was run, and what was approved. Entries stay when their connection or agent is deleted.
 #[derive(Clone)]
@@ -191,6 +194,27 @@ impl History {
                 let mut statement = scope.sql.prepare("select * from history where id = ?1")?;
                 let entry = statement.query_row([id.0], read_entry).optional()?;
                 entry.ok_or(StoreError::NotFound)
+            })
+            .await
+    }
+
+    /// What the user ran last on one connection, each cut off after 10,000 characters.
+    pub async fn load_recent_sources(
+        &self,
+        connection: ConnectionId,
+    ) -> Result<Vec<String>, StoreError> {
+        self.store
+            .read(move |scope| {
+                let mut statement = scope.sql.prepare(
+                    "select substr(source, 1, ?1) from history
+                     where connection_id = ?2 and agent_id is null
+                     order by id desc limit ?3",
+                )?;
+                let limits = params![RECENT_CHARACTERS, Text(connection), RECENT_ENTRIES];
+                let sources = statement
+                    .query_map(limits, |row| row.get(0))?
+                    .collect::<Result<_, _>>()?;
+                Ok(sources)
             })
             .await
     }

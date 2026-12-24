@@ -8,7 +8,7 @@ use std::{
 use async_trait::async_trait;
 use datawicket_core::{
     browse::{BrowseRequest, Page},
-    catalog::{CatalogObject, CompletionData, ObjectDetail, ObjectRef},
+    catalog::{CatalogObject, CompletionData, Index, ObjectDetail, ObjectRef},
     connection::{Connection, EngineId, TabId},
     edit::{PlannedEdit, RowEdit},
     engine::{
@@ -16,7 +16,7 @@ use datawicket_core::{
         Language, ParsedUrl, Prepared, Preview, PreviewRequest, RunEvent, RunHandle, RunRequest,
         RunSummary, ServerInfo, Session, SpecError,
     },
-    operation::{Operation, Risk},
+    operation::{Operation, Risk, Trait},
     value::Value,
 };
 use tokio::sync::{mpsc, watch};
@@ -34,6 +34,8 @@ pub struct FakeDatabase {
     pub names: Mutex<Option<CompletionData>>,
     /// While it is set, answers about names stay on their way.
     pub holds_names: watch::Sender<bool>,
+    pub connects: Mutex<usize>,
+    pub described: Mutex<Vec<ObjectRef>>,
     /// Why connecting fails. Signing in to AWS puts it right.
     pub refuses: Mutex<Option<EngineError>>,
     /// AWS profiles.
@@ -110,11 +112,14 @@ fn operation(source: &str) -> Operation {
         source: source.to_owned(),
         risk: match source.split(' ').next() {
             Some("drop") => Risk::High,
-            Some("update" | "linger") => Risk::Change,
+            Some("update" | "linger" | "call") => Risk::Change,
             _ => Risk::Read,
         },
         objects: vec![],
-        traits: BTreeSet::new(),
+        traits: match source.starts_with("call ") {
+            true => BTreeSet::from([Trait::HiddenEffects]),
+            false => BTreeSet::new(),
+        },
     }
 }
 
@@ -146,6 +151,7 @@ pub struct FakeSession(Arc<FakeDatabase>);
 impl FakeSession {
     pub async fn open(database: &Arc<FakeDatabase>) -> Result<Arc<dyn Session>, EngineError> {
         database.while_slow().await;
+        *database.connects.lock().unwrap() += 1;
         match database.refuses.lock().unwrap().clone() {
             Some(error) => Err(error),
             None => Ok(Arc::new(Self(Arc::clone(database)))),
@@ -236,8 +242,24 @@ impl Session for FakeSession {
         Ok(self.0.catalog.lock().unwrap().clone())
     }
 
-    async fn describe(&self, _: &ObjectRef) -> Result<ObjectDetail, EngineError> {
-        unsupported()
+    async fn describe(&self, object: &ObjectRef) -> Result<ObjectDetail, EngineError> {
+        self.0.described.lock().unwrap().push(object.clone());
+        let name = "orders_status_placed_idx";
+        Ok(ObjectDetail {
+            object: object.clone(),
+            comment: None,
+            fields: vec![],
+            indexes: vec![Index {
+                name: name.to_owned(),
+                definition: format!("CREATE INDEX {name} ON orders USING btree (status)"),
+                unique: false,
+                size_bytes: None,
+                scans: None,
+            }],
+            relations: vec![],
+            constraints: vec![],
+            sampled_documents: None,
+        })
     }
 
     async fn completion_data(
@@ -258,8 +280,8 @@ impl Session for FakeSession {
         unsupported()
     }
 
-    fn browse_source(&self, _: &BrowseRequest) -> Result<String, EngineError> {
-        unsupported()
+    fn browse_source(&self, request: &BrowseRequest) -> Result<String, EngineError> {
+        Ok(format!("select * from {}", request.object.path.join(".")))
     }
 
     async fn prepare(&self, source: &str) -> Result<Prepared, EngineError> {

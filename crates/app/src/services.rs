@@ -15,6 +15,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     alert::{self, Afterwards},
     bridge::Bridge,
+    complete::SuggestedNames,
     console::Workers,
     error::AppError,
     palette::KnownNames,
@@ -39,6 +40,7 @@ pub struct Services {
     pub workers: Workers,
     pub known: Entity<KnownConnections>,
     pub names: Entity<KnownNames>,
+    pub suggested: Entity<SuggestedNames>,
     pub queries: Entity<KnownQueries>,
     pub engines: EngineRegistry,
     pub saved: SavedConnections,

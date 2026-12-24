@@ -301,6 +301,7 @@ async fn completion(server: Server) {
     let all = shop.session.completion_data(None).await.unwrap();
     let first = &all.objects[0].object.path[1];
     assert_eq!(first, "public", "found without a schema");
+    assert_eq!(all.search_path, ["pg_catalog", "public"]);
     let billing = all
         .objects
         .iter()

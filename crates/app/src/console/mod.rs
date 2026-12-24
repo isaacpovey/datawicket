@@ -3,6 +3,7 @@
 mod access;
 mod export;
 mod insert;
+mod open_table;
 mod problem;
 mod question;
 mod result_view;
@@ -40,21 +41,25 @@ use tokio::sync::watch;
 
 #[cfg(test)]
 pub use self::run::Scope;
+pub use self::{
+    access::is_same_place,
+    open_table::OpenQuery,
+    problem::sentence,
+    statement::SEARCHED_BYTES,
+    words::{count, one_line, time_since, time_taken},
+    work::SHOWN_AFTER,
+    workers::Workers,
+};
 use self::{
-    access::{Access, Writes, is_same_place},
+    access::{Access, Writes},
     insert::SqlInsert,
     problem::Problem,
     results::Results,
     runner::{Runner, session_key},
     work::Work,
 };
-pub use self::{
-    problem::sentence,
-    words::{count, one_line, time_since, time_taken},
-    work::SHOWN_AFTER,
-    workers::Workers,
-};
 use crate::{
+    complete::{Completion, Names, OpenTable, Stale},
     error::AppError,
     grid::{Csv, Formats, Grid, Json, Layout, TabSeparated},
     saved::{KnownQueries, Reason, ask_for_name},
@@ -68,6 +73,7 @@ const FORMATS: Formats = &[&TabSeparated, &Csv, &Json, &SqlInsert];
 pub struct Console {
     services: Services,
     editor: Entity<EditorState>,
+    completion: Entity<Completion>,
     /// Goes up with every edit.
     revision: u64,
     /// The one it is a copy of. Gone from the list once somebody deletes it.
@@ -84,7 +90,9 @@ pub struct Console {
     exported: Option<String>,
     layout: Layout,
     split: Entity<ResizableState>,
-    _subscriptions: [Subscription; 3],
+    /// What the runs since the last look at the names may have changed.
+    stale: Stale,
+    _subscriptions: [Subscription; 5],
     _writes_changed: Task<()>,
 }
 
@@ -95,6 +103,7 @@ struct Link {
     access: Access,
     runner: Runner,
     state: watch::Receiver<ConnectionState>,
+    names: Entity<Names>,
     _changes: [Task<()>; 2],
 }
 
@@ -146,10 +155,17 @@ impl Console {
         let queries = cx.observe(&services.queries, |console, queries, cx| {
             console.follow_queries(&queries, cx);
         });
+        let completion = cx.new(|cx| Completion::new(editor.clone(), cx));
+        let suggestions = cx.observe(&completion, |_, _, cx| cx.notify());
+        let tables = cx.subscribe(&completion, |console, _, OpenTable(table), cx| {
+            console.open_table(table.clone(), cx);
+        });
         let writes = Writes::default();
         let mut console = Self {
             services,
             editor,
+            completion,
+            stale: Stale::Usage,
             revision: 0,
             saved_query: saved.saved_query,
             being_added: None,
@@ -162,7 +178,7 @@ impl Console {
             exported: None,
             layout: Layout::Table,
             split: cx.new(|_| ResizableState::default()),
-            _subscriptions: [edits, known, queries],
+            _subscriptions: [edits, known, queries, suggestions, tables],
         };
         if let Some(connection) = saved.connection {
             console.connect_to(connection, cx);
@@ -272,6 +288,8 @@ impl Console {
             }
             None => {
                 self.link = None;
+                self.completion
+                    .update(cx, |completion, cx| completion.suggest_from(None, cx));
                 self.end_work();
                 cx.emit(ContentChanged);
             }
@@ -297,13 +315,19 @@ impl Console {
     }
 
     /// Nothing is opened before the first run.
-    fn connect_to(&mut self, connection: ConnectionId, cx: &Context<Self>) {
+    fn connect_to(&mut self, connection: ConnectionId, cx: &mut Context<Self>) {
         let Some(known) = self.services.known.read(cx).find(connection) else {
             return;
         };
         let connection = known.saved.clone();
         let runner = Runner::start(&self.services, connection.clone(), self.writes.clone());
         let state = self.services.connections.state(session_key(&connection));
+        let suggested = &self.services.suggested;
+        let names = suggested.update(cx, |all, cx| all.on(&connection, cx));
+        self.stale = Stale::Usage;
+        self.completion.update(cx, |completion, cx| {
+            completion.suggest_from(Some(names.clone()), cx);
+        });
         self.link = Some(Link {
             access: Access::at_first(connection.environment),
             connection,
@@ -313,6 +337,7 @@ impl Console {
             ],
             runner,
             state,
+            names,
         });
     }
 

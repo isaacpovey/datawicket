@@ -116,6 +116,16 @@ impl Slots {
         Claim::Opening(attempt)
     }
 
+    /// What is open, if it reaches the same server. Never touches an attempt to open it.
+    pub(super) fn find_open(&self, key: SessionKey, connection: &Connection) -> Option<Claim> {
+        let table = self.table();
+        let slot = table.slots.get(&key)?;
+        match slot.current.as_ref()?.stage {
+            Stage::Opening { .. } => None,
+            Stage::Open(_) => slot.join(connection),
+        }
+    }
+
     pub(super) fn report(&self, id: AttemptId, step: Step) {
         if let Some(slot) = self.table().slot_of(id) {
             slot.state.send_replace(ConnectionState::Opening(step));

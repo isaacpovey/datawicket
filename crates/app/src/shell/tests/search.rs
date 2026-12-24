@@ -299,6 +299,22 @@ fn names_are_fetched_again_for_a_connection_that_was_closed_meanwhile(cx: &mut T
 }
 
 #[gpui::test]
+fn names_are_fetched_again_when_somebody_changed_them(cx: &mut TestAppContext) {
+    let mut it = open("shop", cx);
+    let shop = it.connection("shop");
+    *it.database.names.lock().unwrap() = Some(names_of("orders"));
+    it.open_session(shop);
+    it.search("status");
+    it.wait_for_found(&["orders.status*"]);
+
+    *it.database.names.lock().unwrap() = Some(names_of("carts"));
+    it.shell.read_with(it.cx, |shell, cx| {
+        shell.services.names.read(cx).fetch_again(shop);
+    });
+    it.wait_for_found(&["carts.status*"]);
+}
+
+#[gpui::test]
 #[cfg_attr(not(feature = "integration"), ignore = "it starts a container")]
 fn tables_and_columns_of_postgres_are_found(cx: &mut TestAppContext) {
     let runtime = Runtime::new().unwrap();

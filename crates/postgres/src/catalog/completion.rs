@@ -8,6 +8,8 @@ use super::{
 };
 use crate::connection::Connection;
 
+const SEARCH_PATH: &str = "select pg_catalog.current_schemas(false)::text[]";
+
 /// Objects that can be named without their schema come first. Defaults are left out, because
 /// reading them waits for every table that someone has locked.
 pub(crate) async fn completion_data(
@@ -32,10 +34,13 @@ pub(crate) async fn completion_data(
             read_with(COLUMNS, &without_defaults),
             read_with(FOREIGN_KEYS, &relations),
             read_with(include_str!("sql/signatures.sql"), &[]),
+            read_with(SEARCH_PATH, &[]),
         )
     };
-    let (columns, foreign_keys, functions) = read.server.wait(answered).await?;
+    let (columns, foreign_keys, functions, search_path) = read.server.wait(answered).await?;
+    let search_path = search_path.first().map(|row| row.try_get(0)).transpose()?;
     Ok(CompletionData {
+        search_path: search_path.unwrap_or_default(),
         objects: by_object(&columns)?,
         relations: foreign_keys
             .iter()

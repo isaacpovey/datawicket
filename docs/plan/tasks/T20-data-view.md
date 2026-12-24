@@ -13,6 +13,7 @@
 - Count: estimate at once, exact on request.
 - Right click a cell to filter by its value, or leave it out.
 - Foreign keys are links. The details panel shows linked rows in both directions with counts, loaded when the panel opens.
+- `⌘`-click on a table in the console opens this view. T17 opens a query tab instead (`OpenQuery` in `crates/app/src/console/open_table.rs`).
 - "Open as query" makes a console tab from `browse_source`.
 
 **Edit**

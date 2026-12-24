@@ -269,12 +269,7 @@ impl Shell {
             match loaded.and_then(|it| it.map_err(AppError::HistoryNotRead)) {
                 Ok(run) => shell
                     .update_in(cx, |shell, window, cx| {
-                        let console = SavedTab {
-                            connection: Some(run.connection),
-                            text: run.source.as_str().into(),
-                            ..SavedTab::new(TabKind::Console)
-                        };
-                        shell.open_tab(&console, (window, cx));
+                        shell.open_text((run.connection, &run.source), (window, cx));
                     })
                     .unwrap_or(()),
                 Err(error) => cx
@@ -283,6 +278,19 @@ impl Shell {
             }
         })
         .detach();
+    }
+
+    pub(super) fn open_text(
+        &mut self,
+        (connection, text): (ConnectionId, &str),
+        (window, cx): (&mut Window, &mut Context<Self>),
+    ) {
+        let console = SavedTab {
+            connection: Some(connection),
+            text: text.into(),
+            ..SavedTab::new(TabKind::Console)
+        };
+        self.open_tab(&console, (window, cx));
     }
 
     fn search_or_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -136,16 +136,17 @@ fn closing_a_tab_ends_its_query(version: &str, cx: &mut TestAppContext) {
     });
     cx.update(|window, _| window.activate_window());
     cx.simulate_keystrokes("cmd-enter");
-    wait_until(cx, |_| processes() == (2, 1));
+    // For labels, for the names to suggest, and for the tab.
+    wait_until(cx, |_| processes() == (3, 1));
 
     cx.simulate_keystrokes("cmd-w");
     wait_until(cx, |cx| {
         cx.update(|window, cx| window.has_active_dialog(cx))
     });
-    assert_eq!(processes(), (2, 1));
+    assert_eq!(processes(), (3, 1));
     cx.simulate_keystrokes("tab");
     press_and_release(cx, "enter");
-    wait_until(cx, |_| processes() == (1, 0));
+    wait_until(cx, |_| processes() == (2, 0));
     assert!(saved.borrow().tabs.is_empty());
 }
 

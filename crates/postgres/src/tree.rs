@@ -4,8 +4,8 @@
 use pg_query::{
     DeparseOptions, Node, NodeEnum,
     protobuf::{
-        AConst, ColumnRef, Integer, ParseResult, RawStmt, ResTarget, String as PgString, TypeCast,
-        TypeName, a_const::Val,
+        AConst, ColumnRef, Integer, LimitOption, ParseResult, RawStmt, ResTarget, SelectStmt,
+        SetOperation, String as PgString, TypeCast, TypeName, a_const::Val,
     },
 };
 use serde_json::Value as Json;
@@ -59,6 +59,30 @@ fn rebuild(statement: NodeEnum) -> Result<String, PostgresError> {
 /// written on the UI thread.
 pub(crate) fn to_shown_sql(statement: NodeEnum) -> Result<String, PostgresError> {
     write(&only(statement))
+}
+
+/// The name as a query has to write it, with quotes only when it needs them.
+#[must_use]
+pub fn written_name(name: &str) -> Option<String> {
+    written_alone(own_column(name))
+}
+
+/// The text as a query has to write it.
+#[must_use]
+pub fn written_text(content: &str) -> Option<String> {
+    written_alone(text(content))
+}
+
+/// `None` when it cannot be written, such as text with a zero byte.
+fn written_alone(value: Node) -> Option<String> {
+    let query = SelectStmt {
+        target_list: vec![output(value)],
+        limit_option: LimitOption::Default.into(),
+        op: SetOperation::SetopNone.into(),
+        ..SelectStmt::default()
+    };
+    let sql = to_shown_sql(NodeEnum::SelectStmt(Box::new(query))).ok()?;
+    Some(sql.strip_prefix("SELECT ")?.to_owned())
 }
 
 fn only(statement: NodeEnum) -> ParseResult {
@@ -240,6 +264,35 @@ mod tests {
             biased;
             _ = to_sql(statement) => panic!("the timer was held up"),
             () = timer() => {}
+        }
+    }
+
+    #[test]
+    fn names_have_quotes_only_when_they_need_them() {
+        for (name, written) in [
+            ("status", "status"),
+            ("placed_at", "placed_at"),
+            ("name", "name"),
+            ("Order", "\"Order\""),
+            ("order", "\"order\""),
+            ("two words", "\"two words\""),
+            ("2nd", "\"2nd\""),
+            ("a\"; drop table b; --", "\"a\"\"; drop table b; --\""),
+            ("*", "\"*\""),
+            ("straße", "\"straße\""),
+        ] {
+            assert_eq!(written_name(name).as_deref(), Some(written));
+        }
+    }
+
+    #[test]
+    fn written_text_reads_back_as_the_same_text() {
+        for (content, written) in [
+            ("paid", "'paid'"),
+            ("it's", "'it''s'"),
+            ("a\\' or 1 = 1 --", "E'a\\\\'' or 1 = 1 --'"),
+        ] {
+            assert_eq!(written_text(content).as_deref(), Some(written));
         }
     }
 

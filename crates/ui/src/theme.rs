@@ -1,8 +1,8 @@
 use std::{borrow::Cow, rc::Rc, sync::Arc};
 
 use gpui::{
-    AnyView, App, AppContext, Div, Entity, FontFeatures, FontWeight, Global, Hsla, ParentElement,
-    SharedString, Styled, Window, div, px,
+    AnyView, App, AppContext, Div, Entity, FontFeatures, FontWeight, Global, Hsla, IntoElement,
+    ParentElement, SharedString, Styled, Window, div, px,
 };
 use gpui_component::{
     Colorize, Root, Theme, ThemeConfig, ThemeConfigColors, ThemeMode,
@@ -189,12 +189,12 @@ fn interface_features() -> FontFeatures {
 }
 
 /// Values and identifiers. Ligatures are off, so `!=` stays two characters.
-pub fn code_text(text: impl Into<SharedString>) -> Div {
+pub fn code_text(text: impl IntoElement) -> Div {
     div()
         .font_family(CODE_FONT)
         .font_features(FontFeatures::disable_ligatures())
         .text_size(px(12.5))
-        .child(text.into())
+        .child(text)
 }
 
 pub fn title(text: impl Into<SharedString>) -> Div {
