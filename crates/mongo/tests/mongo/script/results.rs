@@ -7,7 +7,7 @@ use datawicket_core::{
     value::Value,
 };
 
-use mongodb::bson::{RawDocument, doc};
+use mongodb::bson::{Document, RawDocument, doc};
 
 use super::{Allowing, on_server, only_plain_collections, request};
 use crate::hostile_server::{documents, name_of};
@@ -115,4 +115,44 @@ async fn the_first_documents_of_an_operation_are_kept() {
     }
     let done = done.unwrap();
     assert_eq!((done.count, done.values.len()), (4, 2));
+}
+
+/// Deeper than a script can read.
+fn deep() -> Document {
+    (0..200).fold(doc! {}, |inner, _| doc! { "a": inner })
+}
+
+async fn numbers_from(
+    answers: impl Fn(&RawDocument) -> Document + Send + Sync + 'static,
+    source: &str,
+) -> Vec<Value> {
+    let session = on_server(answers).await;
+    let request = request(source, Arc::new(Allowing::default()));
+    let mut run = session.run(request).await.unwrap();
+    let mut last = vec![];
+    while let Some(event) = run.events.recv().await {
+        if let RunEvent::Result {
+            value: Value::Array(values),
+            ..
+        } = event
+        {
+            last = values;
+        }
+    }
+    last
+}
+
+#[tokio::test]
+async fn no_document_is_skipped_after_one_that_cannot_be_read() {
+    let answers = |command: &RawDocument| match name_of(command) {
+        "find" => documents(vec![doc! { "n": 1 }, deep(), doc! { "n": 3 }]),
+        _ => documents(vec![]),
+    };
+    let source = "{
+        const cursor = db.carts.find();
+        const read = () => { try { return cursor.next()?.n ?? 0 } catch { return -1 } };
+        globalThis.found = [read(), read(), read(), read()];
+    }
+    found";
+    assert_eq!(numbers_from(answers, source).await, numbers([1, -1, 0, 0]));
 }

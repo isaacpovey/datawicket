@@ -120,17 +120,21 @@ impl Cursor {
         Reply::Object(Arc::new(self.clone()))
     }
 
+    /// A document that cannot be read ends the cursor, so that none is ever skipped.
     pub(super) async fn next(&self) -> Result<Option<Value>, HostError> {
         let Some(mut reading) = self.filled().await? else {
             return Ok(None);
         };
         let index = reading.index;
-        let document = reading.documents.pop_front();
-        self.replace(State::Reading(reading));
-        let Some(document) = document else {
+        let Some(document) = reading.documents.pop_front() else {
             return Ok(None);
         };
-        let value = script_value((&*document).into())?;
+        let value = script_value((&*document).into());
+        self.replace(match &value {
+            Ok(_) => State::Reading(reading),
+            Err(_) => State::Finished,
+        });
+        let value = value.inspect_err(|_| self.run.operations.failed(index))?;
         self.run.operations.returned(index, &value);
         Ok(Some(value))
     }
