@@ -1,7 +1,10 @@
 use std::time::{Duration, Instant};
 
 use datawicket_core::{
-    browse::BrowseRequest, catalog::ObjectKind, engine::EngineError, value::Value,
+    browse::{BrowseRequest, CountRequest},
+    catalog::ObjectKind,
+    engine::EngineError,
+    value::Value,
 };
 use mongodb::{Client, bson::doc};
 use tokio::{
@@ -19,6 +22,7 @@ use crate::support::{self, APPLICATION, direct, target};
 
 on_each_version!(
     calls_do_not_get_in_each_others_way,
+    a_count_holds_up_nothing,
     a_slow_sample_makes_way_for_the_first_documents,
     a_refused_sample_makes_way_for_the_first_documents,
 );
@@ -101,6 +105,37 @@ async fn calls_do_not_get_in_each_others_way(version: &str) {
     assert_eq!(first.err(), Some(EngineError::Lost));
     assert_eq!(second.err(), Some(EngineError::Lost));
     assert_eq!(session.catalog().await, Err(EngineError::Lost));
+}
+
+async fn a_count_holds_up_nothing(version: &str) {
+    let server = Server::start(version, Access::Open).await;
+    server
+        .script("db.numbers.insertMany(Array.from({ length: 20000 }, (_, n) => ({ n })))")
+        .await;
+    let driver = server.driver().await;
+    let connection = direct(target(vec![server.address().await]));
+    ready(connection.clone(), None).await;
+    let session = connect(support::request(connection)).await.unwrap();
+    let counting = |filter| CountRequest {
+        object: collection("numbers"),
+        filter,
+    };
+    let slow = counting(slow_page().filter);
+    let counts = timeout(Duration::from_secs(4), async {
+        join!(session.count(&slow), session.count(&slow))
+    });
+    let others = async {
+        until(&driver, 1).await;
+        let started = Instant::now();
+        session.browse(&request("numbers", 10)).await.unwrap();
+        session.catalog().await.unwrap();
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert_eq!(running(&driver).await, 1);
+    };
+    let (stopped, ()) = join!(counts, others);
+    assert!(stopped.is_err());
+    until(&driver, 0).await;
+    assert_eq!(session.count(&counting(None)).await, Ok(20_000));
 }
 
 /// Random documents take this view about a minute, the first thousand a few seconds.

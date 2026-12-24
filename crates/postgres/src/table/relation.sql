@@ -1,6 +1,7 @@
 -- `$1` is a schema or null, `$2` a table. Every name has its schema, because this runs with
 -- the user's search path.
 select
+    pg_class.oid,
     pg_catalog.current_database()::pg_catalog.text as database,
     pg_class.relkind operator(pg_catalog.=) any (array['r', 'p']::pg_catalog."char"[]) as is_table,
     pg_class.relhasrules as has_rules,

@@ -2,7 +2,11 @@
 
 use std::{future::Future, num::NonZeroU32, pin::pin, time::Duration};
 
-use datawicket_core::{browse::BrowseRequest, connection::TabId, engine::Matched::Unknown};
+use datawicket_core::{
+    browse::{BrowseRequest, CountRequest},
+    connection::TabId,
+    engine::{EngineError, Matched::Unknown},
+};
 use tokio::{
     task::JoinSet,
     time::{Instant, sleep, timeout},
@@ -10,19 +14,24 @@ use tokio::{
 use tokio_postgres::Client;
 
 use super::shop::{NAP, Shop, client, table};
-use crate::integration::{
-    console::Console,
-    edits::{ORDERS, close},
-    on_each_version,
-    server::{Server, USER},
+use crate::{
+    connection::CONNECT_TIMEOUT,
+    integration::{
+        console::Console,
+        edits::{ORDERS, close},
+        on_each_version,
+        server::{Server, USER},
+    },
 };
 
 on_each_version!(
     labels_wait_for_nothing,
+    nothing_waits_for_a_count,
+    waiting_for_a_turn_counts_too,
     an_edit_does_not_wait_for_a_page,
     waiting_counts_for_a_preview,
     connections_open_when_needed,
-    never_more_than_four_connections,
+    never_more_than_five_connections,
     the_next_connection_waits_for_the_stopped_one,
     a_lookup_nobody_waits_for_ends,
 );
@@ -40,6 +49,13 @@ fn page(filter: &str) -> BrowseRequest {
         sort: None,
         after: None,
         limit: NonZeroU32::MIN,
+    }
+}
+
+fn counting(filter: &str) -> CountRequest {
+    CountRequest {
+        object: table("public", "orders"),
+        filter: Some(filter.to_owned()),
     }
 }
 
@@ -99,6 +115,46 @@ async fn labels_wait_for_nothing(server: Server) {
     assert!(!preview.is_finished());
 }
 
+async fn nothing_waits_for_a_count(server: Server) {
+    let (shop, console) = with_orders(server).await;
+    let ours = console.clone();
+    let slow = tokio::spawn(async move { ours.session.count(&counting("nap(600)")).await });
+    until(&shop.admin, ("wait_event = 'PgSleep'", 1)).await;
+    let others = async {
+        console.session.browse(&page("true")).await.unwrap();
+        console.session.catalog().await.unwrap();
+        assert_eq!(console.save(vec![close(1)]).await, Ok(()));
+    };
+    timeout(SOON, others).await.unwrap();
+    assert!(!slow.is_finished());
+
+    // Nobody waits for the first one any more
+    slow.abort();
+    until(&shop.admin, ("wait_event = 'PgSleep'", 0)).await;
+    let counted = timeout(SOON, console.session.count(&counting("true"))).await;
+    assert_eq!(counted.unwrap(), Ok(3));
+}
+
+async fn waiting_for_a_turn_counts_too(server: Server) {
+    let (_shop, console) = with_orders(server).await;
+    let asked = Instant::now();
+    let mut slow = JoinSet::new();
+    for _ in 0..2 {
+        let ours = console.clone();
+        slow.spawn(async move { ours.session.count(&counting("nap(600)")).await.map(drop) });
+        let ours = console.clone();
+        slow.spawn(async move { ours.session.browse(&page("nap(600)")).await.map(drop) });
+    }
+    for stopped in slow.join_all().await {
+        assert!(matches!(stopped, Err(EngineError::TimedOut(_))));
+    }
+    assert!(asked.elapsed() < Duration::from_secs(40));
+    // The turn comes when the connection of the stopped one is gone.
+    let after_stopping = CONNECT_TIMEOUT + SOON;
+    let counted = timeout(after_stopping, console.session.count(&counting("true"))).await;
+    assert_eq!(counted.unwrap(), Ok(3));
+}
+
 async fn an_edit_does_not_wait_for_a_page(server: Server) {
     let (shop, console) = with_orders(server).await;
     let ours = console.clone();
@@ -150,10 +206,14 @@ async fn connections_open_when_needed(server: Server) {
     console.save(vec![close(1)]).await.unwrap();
     console.session.catalog().await.unwrap();
     open(4).await;
+    for _ in 0..2 {
+        console.session.count(&counting("true")).await.unwrap();
+    }
+    open(5).await;
 }
 
 /// Calls are dropped while they wait for the lock, and new ones start at once.
-async fn never_more_than_four_connections(server: Server) {
+async fn never_more_than_five_connections(server: Server) {
     let (shop, console) = with_orders(server).await;
     let operation = console.operation(CLOSE_ALL).await;
     let watcher = client(&shop.server, USER).await;
@@ -161,13 +221,16 @@ async fn never_more_than_four_connections(server: Server) {
     console.session.browse(&rows).await.unwrap();
     console.session.describe(&orders).await.unwrap();
     console.preview_of(operation.clone()).await.unwrap();
-    assert_eq!(count(&watcher, "true").await, 4);
+    let counted = counting("true");
+    console.session.count(&counted).await.unwrap();
+    assert_eq!(count(&watcher, "true").await, 5);
     shop.admin.batch_execute(LOCK).await.unwrap();
     let dropped = async {
         for round in 0..30 {
             let moment = Duration::from_millis(100 + round);
             tokio::join!(
                 drop_after(moment, console.session.browse(&rows)),
+                drop_after(moment, console.session.count(&counted)),
                 drop_after(moment, console.session.describe(&orders)),
                 drop_after(moment, console.save(vec![close(1)])),
                 drop_after(moment, console.preview_of(operation.clone())),
@@ -182,7 +245,7 @@ async fn never_more_than_four_connections(server: Server) {
             open = count(&watcher, "true") => most = most.max(open),
         }
     }
-    assert_eq!(most, 4);
+    assert_eq!(most, 5);
     shop.admin.batch_execute("rollback").await.unwrap();
     until(&watcher, ("state = 'active'", 0)).await;
     let saved = timeout(SOON, console.save(vec![close(1)])).await;

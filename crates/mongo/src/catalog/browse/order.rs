@@ -85,12 +85,14 @@ impl Direction {
 
 /// The field to sort by, as MongoDB names it.
 fn sort_path(sort: &Sort) -> Result<String, CatalogError> {
+    dotted(&sort.path).ok_or(CatalogError::NotSortable)
+}
+
+/// `None` for a field that a sort or a filter cannot name.
+pub(super) fn dotted(path: &[String]) -> Option<String> {
     let can_be_named =
         |name: &String| !name.is_empty() && !name.starts_with('$') && !name.contains(['.', '\0']);
-    match sort.path.is_empty() || !sort.path.iter().all(can_be_named) {
-        true => Err(CatalogError::NotSortable),
-        false => Ok(sort.path.join(".")),
-    }
+    (!path.is_empty() && path.iter().all(can_be_named)).then(|| path.join("."))
 }
 
 impl Order {

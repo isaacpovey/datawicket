@@ -96,7 +96,7 @@ fn failed_step(error: &EngineError) -> Step {
         | EngineError::TimedOut(_)
         | EngineError::Refused(_)
         | EngineError::Query { .. }
-        | EngineError::EditConflict
+        | EngineError::EditConflict { .. }
         | EngineError::PartlySaved { .. }
         | EngineError::Unsupported(_)
         | EngineError::Lost

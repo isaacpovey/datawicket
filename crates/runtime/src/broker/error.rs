@@ -202,7 +202,7 @@ impl AgentFailure {
             | EngineError::Certificate { .. }
             | EngineError::MissingTool(_) => Self::CannotConnect,
             EngineError::Refused(_)
-            | EngineError::EditConflict
+            | EngineError::EditConflict { .. }
             | EngineError::PartlySaved { .. }
             | EngineError::Driver(_) => Self::Internal,
         }

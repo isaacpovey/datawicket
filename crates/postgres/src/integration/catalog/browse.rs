@@ -24,7 +24,7 @@ on_each_version!(
     a_page_that_takes_too_long,
 );
 
-fn request(object: ObjectRef, limit: u32) -> BrowseRequest {
+pub fn request(object: ObjectRef, limit: u32) -> BrowseRequest {
     BrowseRequest {
         object,
         filter: None,
@@ -55,7 +55,7 @@ fn descending(name: &str) -> Sort {
     }
 }
 
-fn filtered(request: BrowseRequest, filter: &str) -> BrowseRequest {
+pub fn filtered(request: BrowseRequest, filter: &str) -> BrowseRequest {
     BrowseRequest {
         filter: Some(filter.to_owned()),
         ..request

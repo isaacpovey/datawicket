@@ -38,3 +38,36 @@ pub enum PageContent {
     },
     Documents(Vec<Value>),
 }
+
+/// Like a [`BrowseRequest`], for the number of rows on all its pages.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CountRequest {
+    pub object: ObjectRef,
+    pub filter: Option<String>,
+}
+
+/// Asks for a filter that [`BrowseRequest::filter`] takes, such as one made from a cell.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FilterRequest {
+    /// A filter that must hold too, as typed.
+    pub within: Option<String>,
+    /// All of these must hold.
+    pub conditions: Vec<Condition>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Condition {
+    pub path: Vec<String>,
+    pub test: Test,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Test {
+    /// Equal the way the database compares. In MongoDB, null also finds documents without the
+    /// field, and any other value also finds arrays that hold it.
+    Is(Value),
+    /// Every row that [`Self::Is`] leaves out, so also those where the field is null or missing.
+    IsNot(Value),
+    /// Any of these types, by the names in a collection's schema.
+    HasType(Vec<String>),
+}

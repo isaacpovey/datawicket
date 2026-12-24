@@ -159,7 +159,7 @@ fn of_engine(error: &EngineError) -> Problem {
             )
         }
         EngineError::Cancelled
-        | EngineError::EditConflict
+        | EngineError::EditConflict { .. }
         | EngineError::Unsupported(_)
         | EngineError::Driver(_) => Problem::failed("The run failed", sentence(&error.to_string())),
     }
@@ -202,10 +202,10 @@ mod tests {
 
     #[test]
     fn a_save_that_stopped_halfway_says_how_far_it_came_and_why() {
-        let reason = of_engine(&EngineError::EditConflict);
+        let reason = of_engine(&EngineError::EditConflict { edit: 0 });
         let partly = of_engine(&EngineError::PartlySaved {
             saved: 7,
-            error: Box::new(EngineError::EditConflict),
+            error: Box::new(EngineError::EditConflict { edit: 0 }),
         });
         assert_ne!(partly.title, reason.title);
         assert!(partly.message.contains('7'));

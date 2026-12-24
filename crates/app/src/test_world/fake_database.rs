@@ -8,7 +8,7 @@ use std::{
 
 use async_trait::async_trait;
 use datawicket_core::{
-    browse::{BrowseRequest, Page},
+    browse::{BrowseRequest, CountRequest, FilterRequest, Page},
     catalog::{CatalogObject, CompletionData, CompletionObject, ObjectDetail, ObjectRef},
     connection::{Connection, EngineId, TabId},
     edit::{PlannedEdit, RowEdit},
@@ -386,6 +386,14 @@ impl Session for FakeSession {
 
     fn browse_source(&self, request: &BrowseRequest) -> Result<String, EngineError> {
         Ok(format!("select * from {}", request.object.path.join(".")))
+    }
+
+    async fn count(&self, _: &CountRequest) -> Result<u64, EngineError> {
+        unsupported()
+    }
+
+    fn filter_source(&self, _: &FilterRequest) -> Result<String, EngineError> {
+        unsupported()
     }
 
     async fn prepare(&self, source: &str) -> Result<Prepared, EngineError> {

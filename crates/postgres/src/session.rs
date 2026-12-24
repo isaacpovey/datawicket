@@ -7,7 +7,7 @@ use std::{
 
 use async_trait::async_trait;
 use datawicket_core::{
-    browse::{BrowseRequest, Page},
+    browse::{BrowseRequest, CountRequest, FilterRequest, Page},
     catalog::{CatalogObject, CompletionData, ObjectDetail, ObjectRef},
     connection::TabId,
     edit::{PlannedEdit, RowEdit},
@@ -24,7 +24,8 @@ use tokio_postgres::Client;
 
 use crate::{
     catalog::{
-        Browse, CatalogError, ReadsOnly, browse_source, completion_data, definition, describe, list,
+        Browse, CatalogError, ReadsOnly, browse_source, completion_data, definition, describe,
+        filter_source, list,
     },
     classify::{label_all, statements},
     connection::{CONNECT_TIMEOUT, Connection, Connector},
@@ -46,7 +47,7 @@ pub(crate) struct PostgresSession {
     connections: Mutex<Option<Connections>>,
 }
 
-/// Four at most, and those of the tabs. Only the first is there from the start.
+/// Five at most, and those of the tabs. Only the first is there from the start.
 struct Connections {
     /// For looking up what names stand for. Everyone's queries mix on it, so none waits for
     /// a turn.
@@ -54,6 +55,8 @@ struct Connections {
     catalog: Arc<Shared>,
     /// Pages of tables may be slow. The catalog does not wait for them.
     pages: Arc<Shared>,
+    /// Counting a large table takes longer than anyone waits for the next page.
+    counts: Arc<Shared>,
     /// For previews and edits.
     changes: Arc<Shared>,
     tabs: HashMap<TabId, Tab>,
@@ -74,6 +77,7 @@ impl PostgresSession {
             labels: Arc::new(client),
             catalog: shared(),
             pages: shared(),
+            counts: shared(),
             changes: shared(),
             tabs: HashMap::new(),
         };
@@ -182,6 +186,18 @@ impl Session for PostgresSession {
         Ok(browse_source(request)?)
     }
 
+    async fn count(&self, request: &CountRequest) -> Result<u64, EngineError> {
+        let browse = Browse {
+            connection: &*self.pick(|open| &open.counts)?,
+            gate: &ReadsOnly,
+        };
+        Ok(browse.count(request).await?)
+    }
+
+    fn filter_source(&self, request: &FilterRequest) -> Result<String, EngineError> {
+        Ok(filter_source(request)?)
+    }
+
     async fn prepare(&self, source: &str) -> Result<Prepared, EngineError> {
         let labels = self.pick(|open| &open.labels)?;
         let statements = statements(source.to_owned()).await;
@@ -249,7 +265,14 @@ impl Session for PostgresSession {
         let Some(connections) = self.connections().take() else {
             return;
         };
-        for shared in [connections.catalog, connections.pages, connections.changes] {
+        let Connections {
+            catalog,
+            pages,
+            counts,
+            changes,
+            ..
+        } = &connections;
+        for shared in [catalog, pages, counts, changes] {
             shared.close().await;
         }
         for tab in connections.tabs.into_values() {

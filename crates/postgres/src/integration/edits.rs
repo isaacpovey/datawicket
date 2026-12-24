@@ -1,13 +1,15 @@
-use std::{sync::Arc, time::Duration};
+use std::{num::NonZeroU32, sync::Arc, time::Duration};
 
 use datawicket_core::{
+    browse::{BrowseRequest, PageContent},
     catalog::{ObjectKind, ObjectRef},
     edit::{FieldChange, RowChange, RowEdit},
-    engine::{EditRequest, EngineError, Refusal},
-    operation::Risk,
+    engine::{EditRequest, EngineError, Gate, Refusal},
+    operation::{Operation, Risk},
     value::Value,
 };
 
+use async_trait::async_trait;
 use tokio::time::timeout;
 
 use super::{
@@ -21,8 +23,12 @@ on_each_version!(
     an_edit_waits_for_the_other_one,
     all_or_nothing,
     nulls,
+    a_row_is_deleted_as_it_was_shown,
+    a_column_that_comes_while_deleting,
+    another_table_of_the_same_name_while_deleting,
     a_dropped_change_is_a_conflict,
     rows_without_a_key,
+    plans_that_nothing_would_run,
     keys_that_are_not_primary,
     names_and_values_that_need_quotes,
     a_long_value,
@@ -83,8 +89,21 @@ pub fn close(order: i32) -> RowEdit {
     )
 }
 
-pub fn delete(name: &str, key: Vec<(String, Value)>) -> RowEdit {
-    edit(name, RowChange::Delete { key })
+/// The key, and the whole row.
+type Shown = (Vec<(String, Value)>, Vec<(String, Value)>);
+
+pub fn delete(name: &str, (key, before): Shown) -> RowEdit {
+    edit(name, RowChange::Delete { key, before })
+}
+
+/// A row of [`ORDERS`] as it is at first.
+pub fn delete_open(order: i32) -> RowEdit {
+    let row = fields(&[
+        ("id", Value::Int32(order)),
+        ("status", text("open")),
+        ("total", Value::Decimal(format!("{order}0.00"))),
+    ]);
+    delete("orders", (id(order), row))
 }
 
 pub fn insert(name: &str, values: &[(&str, Value)]) -> RowEdit {
@@ -110,6 +129,10 @@ impl Console {
     }
 }
 
+pub fn conflict(edit: usize) -> Result<(), EngineError> {
+    Err(EngineError::EditConflict { edit })
+}
+
 pub fn is_unsupported(result: &Result<(), EngineError>) -> bool {
     matches!(result, Err(EngineError::Unsupported(_)))
 }
@@ -124,7 +147,7 @@ async fn the_second_of_two_edits_conflicts(server: Server) {
         fields: vec![ship],
     };
     let result = ours.save(vec![edit("orders", ship)]).await;
-    assert_eq!(result, Err(EngineError::EditConflict));
+    assert_eq!(result, conflict(0));
     assert_eq!(
         ours.statuses().await,
         [text("closed"), text("open"), text("open")]
@@ -136,9 +159,9 @@ async fn the_second_of_two_edits_conflicts(server: Server) {
 
     theirs.setup("delete from orders where id = 3").await;
     let result = ours.save(vec![close(3)]).await;
-    assert_eq!(result, Err(EngineError::EditConflict));
-    let result = ours.save(vec![delete("orders", id(3))]).await;
-    assert_eq!(result, Err(EngineError::EditConflict));
+    assert_eq!(result, conflict(0));
+    let result = ours.save(vec![delete_open(3)]).await;
+    assert_eq!(result, conflict(0));
 }
 
 /// The first edit is not committed yet when the second one starts.
@@ -162,7 +185,7 @@ async fn an_edit_waits_for_the_other_one(server: Server) {
     };
     let both = async { tokio::join!(waiting, commit) };
     let (result, ()) = timeout(Duration::from_secs(20), both).await.unwrap();
-    assert_eq!(result, Err(EngineError::EditConflict));
+    assert_eq!(result, conflict(0));
     assert_eq!(ours.statuses().await[0], text("paid"));
 }
 
@@ -171,11 +194,11 @@ async fn all_or_nothing(server: Server) {
     console.setup(ORDERS).await;
     let new = insert("orders", &[("id", Value::Int32(4))]);
     let taken = insert("orders", &[("id", Value::Int32(2))]);
-    let edits = vec![close(1), delete("orders", id(2)), new.clone()];
+    let edits = vec![close(1), delete_open(2), new.clone()];
 
     let with_conflict = [edits.clone(), vec![close(9)]].concat();
     let result = console.save(with_conflict).await;
-    assert_eq!(result, Err(EngineError::EditConflict));
+    assert_eq!(result, conflict(3));
     let with_failure = [vec![close(1), new], vec![taken]].concat();
     let result = console.save(with_failure).await;
     assert!(matches!(result, Err(EngineError::Query { code: Some(code), .. }) if code == "23505"));
@@ -200,7 +223,7 @@ async fn nulls(server: Server) {
         vec![edit("orders", RowChange::Update { key: id(1), fields })]
     };
     let empty = console.save(to(text(""), text("a"))).await;
-    assert_eq!(empty, Err(EngineError::EditConflict));
+    assert_eq!(empty, conflict(0));
     let shown = console
         .session
         .plan_edits(&to(Value::Null, text("a")))
@@ -209,9 +232,127 @@ async fn nulls(server: Server) {
     assert_eq!(console.run(&copied).await.affected[1], Some(1));
     assert_eq!(console.save(to(Value::Null, text(""))).await, Ok(()));
     let null = console.save(to(Value::Null, text("a"))).await;
-    assert_eq!(null, Err(EngineError::EditConflict));
+    assert_eq!(null, conflict(0));
     assert_eq!(console.save(to(text(""), Value::Null)).await, Ok(()));
     assert_eq!(console.statuses().await, [Value::Null]);
+}
+
+impl Console {
+    /// The rows of the newest page, with the names of their columns.
+    async fn shown(&self, name: &str) -> Vec<Vec<(String, Value)>> {
+        let request = BrowseRequest {
+            object: table(name),
+            filter: None,
+            sort: None,
+            after: None,
+            limit: NonZeroU32::new(10).unwrap(),
+        };
+        let page = self.session.browse(&request).await.unwrap();
+        let PageContent::Rows { columns, rows } = page.content else {
+            panic!("Postgres has no documents");
+        };
+        let named = |row: Vec<Value>| {
+            let names = columns.iter().map(|column| column.name.clone());
+            names.zip(row).collect()
+        };
+        rows.into_iter().map(named).collect()
+    }
+}
+
+async fn a_row_is_deleted_as_it_was_shown(server: Server) {
+    let console = Console::open(&server).await;
+    console
+        .setup(
+            "create table lamps (
+                 id int primary key, code char(4), watts float8, meta json, place point,
+                 \"Two words\" text, loud text generated always as (upper(\"Two words\")) stored
+             );
+             insert into lamps select i, 'a', 'NaN', '{\"a\":  1}', '(0.1,2)', null
+             from generate_series(1, 4) as i",
+        )
+        .await;
+    let rows = console.shown("lamps").await;
+    let key = |row: &[(String, Value)]| row[..1].to_vec();
+    let delete_row = |row: &Vec<(String, Value)>| delete("lamps", (key(row), row.clone()));
+
+    // No column that this save is not about may be left out
+    let partly = delete("lamps", (key(&rows[0]), rows[0][..6].to_vec()));
+    assert!(is_unsupported(&console.save(vec![partly]).await));
+    for change in [
+        "code = 'b'",
+        "watts = 1",
+        "watts = null",
+        "meta = '{\"a\": 1}'",
+        "place = null",
+        "\"Two words\" = ''",
+    ] {
+        console
+            .setup(&format!("update lamps set {change} where id = 3"))
+            .await;
+        let edits = vec![delete_row(&rows[0]), delete_row(&rows[1])];
+        assert_eq!(console.save(edits).await, conflict(1), "{change}");
+        console
+            .setup("delete from lamps where id = 3; insert into lamps select 3, code, watts, meta, place from lamps where id = 4")
+            .await;
+    }
+    let planned = console.session.plan_edits(&[delete_row(&rows[0])]).unwrap();
+    assert_eq!(console.run(&planned[0].source).await.affected, [Some(1)]);
+    assert_eq!(console.save(vec![delete_row(&rows[1])]).await, Ok(()));
+
+    console
+        .setup("alter table lamps add column added int")
+        .await;
+    let result = console.save(vec![delete_row(&rows[2])]).await;
+    assert!(is_unsupported(&result), "{result:?}");
+    console.setup("alter table lamps drop column added").await;
+    assert_eq!(console.save(vec![delete_row(&rows[2])]).await, Ok(()));
+    // As text, in which NaN is equal to itself
+    let left = format!("{:?}", console.shown("lamps").await);
+    assert_eq!(left, format!("{:?}", &rows[3..]));
+}
+
+/// Someone changes the table while the delete waits for an answer.
+struct Meanwhile {
+    theirs: Console,
+    change: &'static str,
+}
+
+#[async_trait]
+impl Gate for Meanwhile {
+    async fn admit(&self, _: &Operation) -> Result<(), Refusal> {
+        self.theirs.setup(self.change).await;
+        Ok(())
+    }
+}
+
+async fn a_column_that_comes_while_deleting(server: Server) {
+    let (ours, theirs) = (Console::open(&server).await, Console::open(&server).await);
+    ours.setup(ORDERS).await;
+    let gate = Arc::new(Meanwhile {
+        theirs,
+        change: "alter table orders add column is_gift bool default true",
+    });
+    let edits = vec![delete_open(1)];
+    let refused = ours.session.apply_edits(EditRequest { edits, gate }).await;
+    assert!(is_unsupported(&refused), "{refused:?}");
+    assert_eq!(ours.statuses().await, vec![text("open"); 3]);
+}
+
+async fn another_table_of_the_same_name_while_deleting(server: Server) {
+    let (ours, theirs) = (Console::open(&server).await, Console::open(&server).await);
+    ours.setup(ORDERS).await;
+    ours.setup("create schema newer; create table newer.orders as select * from orders")
+        .await;
+    ours.setup("alter table newer.orders add primary key (id)")
+        .await;
+    let gate = Arc::new(Meanwhile {
+        theirs,
+        change: "alter schema public rename to older; alter schema newer rename to public",
+    });
+    let edits = vec![delete_open(1)];
+    let refused = ours.session.apply_edits(EditRequest { edits, gate }).await;
+    assert!(is_unsupported(&refused), "{refused:?}");
+    assert_eq!(ours.statuses().await, vec![text("open"); 3]);
 }
 
 async fn a_dropped_change_is_a_conflict(server: Server) {
@@ -225,9 +366,9 @@ async fn a_dropped_change_is_a_conflict(server: Server) {
         )
         .await;
     let new = insert("orders", &[("id", Value::Int32(4))]);
-    for edit in [close(1), delete("orders", id(1)), new] {
+    for edit in [close(1), delete_open(1), new] {
         let result = console.save(vec![edit]).await;
-        assert_eq!(result, Err(EngineError::EditConflict));
+        assert_eq!(result, conflict(0));
     }
 }
 
@@ -245,33 +386,57 @@ async fn rows_without_a_key(server: Server) {
         )
         .await;
     let status = || fields(&[("status", text("open"))]);
+    let id_and_status = || [id(1), status()].concat();
     let no_id = || fields(&[("id", Value::Null)]);
     let mut elsewhere = close(1);
     elsewhere.object.path[0] = "activity".to_owned();
     for edit in [
-        delete("lines", id(1)),
-        delete("orders", vec![]),
-        delete("orders", status()),
-        delete("orders", [id(1), status()].concat()),
-        delete("codes", no_id()),
-        delete("open_orders", id(1)),
-        delete("old_orders", id(1)),
-        delete("missing", id(1)),
+        delete("lines", (id(1), id(1))),
+        delete("orders", (vec![], status())),
+        delete("orders", (status(), status())),
+        delete("orders", (id_and_status(), id_and_status())),
+        delete("codes", (no_id(), no_id())),
+        delete("open_orders", (id(1), id(1))),
+        delete("old_orders", (id(1), id(1))),
+        delete("missing", (id(1), id(1))),
         insert("open_orders", &[("id", Value::Int32(4))]),
         insert("orders", &[("missing", Value::Int32(4))]),
         elsewhere,
+        edit(
+            "orders",
+            RowChange::Replace {
+                key: id(1),
+                before: id(1),
+                after: id(1),
+            },
+        ),
     ] {
         let result = console.save(vec![edit.clone()]).await;
         assert!(is_unsupported(&result), "{edit:?} gave {result:?}");
     }
+}
+
+async fn plans_that_nothing_would_run(server: Server) {
+    let console = Console::open(&server).await;
     let plan = |edit| console.session.plan_edits(&[edit]).map(drop);
     let mut without_key = close(1);
     if let RowChange::Update { key, .. } = &mut without_key.change {
         key.clear();
     }
     assert!(is_unsupported(&plan(without_key)));
-    assert!(is_unsupported(&plan(delete("orders", vec![]))));
-    assert!(is_unsupported(&plan(delete("codes", no_id()))));
+    let status = || fields(&[("status", text("open"))]);
+    let no_id = || fields(&[("id", Value::Null)]);
+    for (key, before) in [
+        (vec![], status()),
+        (no_id(), no_id()),
+        (id(1), vec![]),
+        (id(1), status()),
+        (id(1), id(2)),
+        (id(1), [status(), id(2), id(1)].concat()),
+    ] {
+        let refused = plan(delete("orders", (key, before)));
+        assert!(is_unsupported(&refused), "{refused:?}");
+    }
 }
 
 async fn keys_that_are_not_primary(server: Server) {
@@ -297,7 +462,10 @@ async fn keys_that_are_not_primary(server: Server) {
 
     let day = console.value("select day from days").await;
     let key = [id(1), fields(&[("day", day)])].concat();
-    assert_eq!(console.save(vec![delete("days", key)]).await, Ok(()));
+    assert_eq!(
+        console.save(vec![delete("days", (key.clone(), key))]).await,
+        Ok(())
+    );
     assert!(console.rows("select * from days").await.is_empty());
 }
 
@@ -351,7 +519,7 @@ async fn a_long_value(server: Server) {
 async fn the_gate_sees_what_the_user_saw(server: Server) {
     let console = Console::open(&server).await;
     console.setup(ORDERS).await;
-    let edits = vec![close(1), delete("orders", id(2))];
+    let edits = vec![close(1), delete_open(2)];
     let planned = console.session.plan_edits(&edits).unwrap();
     let gate = Admits::first(1);
     let request = EditRequest {

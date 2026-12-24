@@ -1,5 +1,6 @@
 mod browse;
 mod connections;
+mod counts;
 mod definition;
 mod describe;
 mod indexes;

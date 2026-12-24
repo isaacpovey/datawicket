@@ -192,6 +192,14 @@ fn where_clause(conditions: &[Option<String>]) -> String {
     }
 }
 
+pub(super) fn count((schema, table): (&str, &str), filter: Option<&Filter>) -> String {
+    let filter = where_clause(&[filter.map(|filter| filter.sql.clone())]);
+    format!(
+        "select pg_catalog.count(*) from {}{filter}",
+        qualified(schema, table)
+    )
+}
+
 /// The first page. It does not name the key that orders rows without a sort, which only
 /// the server knows.
 pub(crate) fn browse_source(request: &BrowseRequest) -> Result<String, CatalogError> {

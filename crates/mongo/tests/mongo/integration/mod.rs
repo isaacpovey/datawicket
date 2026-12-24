@@ -3,6 +3,7 @@
 mod bastion;
 mod browse;
 mod catalog;
+mod cells;
 mod edits;
 mod indexes;
 mod limits;

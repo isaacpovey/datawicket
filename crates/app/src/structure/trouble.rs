@@ -108,7 +108,7 @@ impl Trouble {
             | EngineError::Certificate { .. } => could_not_connect,
             EngineError::Cancelled
             | EngineError::TimedOut(_)
-            | EngineError::EditConflict
+            | EngineError::EditConflict { .. }
             | EngineError::Refused(_)
             | EngineError::Query { .. }
             | EngineError::PartlySaved { .. }

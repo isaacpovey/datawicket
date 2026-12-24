@@ -2,12 +2,14 @@
 
 use std::{pin::pin, time::Duration};
 
-use datawicket_core::{edit::RowChange, engine::EngineError, value::Value};
+use datawicket_core::{edit::RowChange, value::Value};
 use tokio::time::timeout;
 
 use super::{
     console::Console,
-    edits::{ORDERS, close, delete, edit, field, id, insert, is_unsupported, text},
+    edits::{
+        ORDERS, close, conflict, delete, delete_open, edit, field, id, insert, is_unsupported, text,
+    },
     on_each_version,
     server::{Server, USER},
 };
@@ -29,7 +31,7 @@ async fn tables_that_others_inherit_from(server: Server) {
              update only orders set status = 'paid' where id = 1",
         )
         .await;
-    for edit in [close(1), delete("orders", id(1))] {
+    for edit in [close(1), delete_open(1)] {
         let result = console.save(vec![edit]).await;
         assert!(is_unsupported(&result), "{result:?}");
     }
@@ -41,10 +43,20 @@ async fn tables_that_others_inherit_from(server: Server) {
             .count(),
         3
     );
+    let old_order = [
+        id(1),
+        vec![
+            ("status".to_owned(), text("open")),
+            ("total".to_owned(), Value::Null),
+        ],
+    ]
+    .concat();
     let new = insert("orders", &[("id", Value::Int32(4))]);
     assert_eq!(console.save(vec![new]).await, Ok(()));
     assert_eq!(
-        console.save(vec![delete("old_orders", id(1))]).await,
+        console
+            .save(vec![delete("old_orders", (id(1), old_order))])
+            .await,
         Ok(())
     );
 
@@ -68,14 +80,14 @@ async fn an_equality_that_is_always_true(server: Server) {
     let console = Console::open(&server).await;
     // Only the third order is still open.
     let result = console.save(vec![close(1)]).await;
-    assert_eq!(result, Err(EngineError::EditConflict));
+    assert_eq!(result, conflict(0));
     assert_eq!(
         console.statuses().await,
         [text("paid"), text("paid"), text("open")]
     );
     console.setup("delete from orders where id < 3").await;
-    let result = console.save(vec![delete("orders", id(1))]).await;
-    assert_eq!(result, Err(EngineError::EditConflict));
+    let result = console.save(vec![delete_open(1)]).await;
+    assert_eq!(result, conflict(0));
     let to_nothing = RowChange::Update {
         key: id(3),
         fields: vec![field(("status", text("open"), Value::Null))],

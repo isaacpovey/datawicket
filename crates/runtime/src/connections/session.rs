@@ -9,7 +9,7 @@ use super::{
 };
 use async_trait::async_trait;
 use datawicket_core::{
-    browse::{BrowseRequest, Page},
+    browse::{BrowseRequest, CountRequest, FilterRequest, Page},
     catalog::{CatalogObject, CompletionData, ObjectDetail, ObjectRef},
     connection::TabId,
     edit::{PlannedEdit, RowEdit},
@@ -77,6 +77,14 @@ impl Session for OwnedSession {
 
     fn browse_source(&self, request: &BrowseRequest) -> Result<String, EngineError> {
         self.session.browse_source(request)
+    }
+
+    async fn count(&self, request: &CountRequest) -> Result<u64, EngineError> {
+        self.using(self.session.count(request)).await
+    }
+
+    fn filter_source(&self, request: &FilterRequest) -> Result<String, EngineError> {
+        self.session.filter_source(request)
     }
 
     async fn prepare(&self, source: &str) -> Result<Prepared, EngineError> {

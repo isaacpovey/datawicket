@@ -36,6 +36,10 @@ pub(crate) enum CatalogError {
     UnknownOperator,
     #[error(transparent)]
     Value(#[from] ValueError),
+    #[error("a filter on a field whose name is empty, has a dot or starts with $, or on nothing")]
+    NotFilterable,
+    #[error("a filter with this value")]
+    NotAFilterValue,
     #[error("sorting by a field whose name is empty, has a dot or starts with $")]
     NotSortable,
     #[error("this page does not follow from the last one")]
@@ -87,6 +91,8 @@ impl CatalogError {
             Self::AnswerTooLarge
             | Self::NotDescribed
             | Self::Value(_)
+            | Self::NotFilterable
+            | Self::NotAFilterValue
             | Self::NotSortable
             | Self::WrongPageKey
             | Self::NothingToPageBy => EngineError::Unsupported(self.to_string()),

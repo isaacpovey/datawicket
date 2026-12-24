@@ -1,7 +1,7 @@
 use std::num::NonZeroU32;
 
 use datawicket_core::{
-    browse::{BrowseRequest, PageKey, Sort},
+    browse::{BrowseRequest, Condition, FilterRequest, PageKey, Sort, Test},
     catalog::{ObjectKind, ObjectRef},
     value::Value,
 };
@@ -10,6 +10,7 @@ use tokio_postgres::types::Type;
 use super::{
     browse_source,
     filter::{Filter, MAX_FILTER_BYTES},
+    filter_source,
     order::{Order, Place, Start, Table, TableColumn},
     statement::{PageRequest, PageStatement},
 };
@@ -344,7 +345,6 @@ fn a_key_that_may_not_be_read_or_ordered_is_not_used() {
 #[test]
 fn a_page_key_must_fit_the_order() {
     let order = table().order(Some(&ascending("note"))).unwrap();
-    let text = |text: &str| Value::Text(text.to_owned());
     let start = |values| Start::parse(&order, &PageKey(values));
 
     let texts = start(vec![text("a"), text("7")]).unwrap();
@@ -405,4 +405,79 @@ fn the_source_of_a_page_can_be_read_and_run() {
         ..request
     });
     assert!(matches!(refused, Err(CatalogError::NotOneCondition)));
+}
+
+fn text(text: &str) -> Value {
+    Value::Text(text.to_owned())
+}
+
+fn on(path: &[&str], test: Test) -> Condition {
+    let path = path.iter().map(|name| (*name).to_owned()).collect();
+    Condition { path, test }
+}
+
+fn within(typed: Option<&str>, conditions: Vec<Condition>) -> Result<String, CatalogError> {
+    let within = typed.map(str::to_owned);
+    filter_source(&FilterRequest { within, conditions })
+}
+
+#[test]
+fn a_cell_becomes_a_condition() {
+    let is = |name: &str, value| vec![on(&[name], Test::Is(value))];
+    let is_not = |name: &str, value| vec![on(&[name], Test::IsNot(value))];
+    let paid = || is("status", text("paid"));
+    for (typed, conditions, written) in [
+        (None, paid(), "status = 'paid'"),
+        (
+            None,
+            [is_not("Order Id", Value::Int64(7)), paid()].concat(),
+            r#""Order Id" IS DISTINCT FROM '7' AND status = 'paid'"#,
+        ),
+        (
+            Some("a = 1 or b -- x"),
+            paid(),
+            "(a = 1 OR b) AND status = 'paid'",
+        ),
+        (
+            Some("a and b"),
+            is("c", Value::Null),
+            "a AND b AND c IS NOT DISTINCT FROM NULL",
+        ),
+        (None, is_not("c", Value::Null), "c IS DISTINCT FROM NULL"),
+        (
+            None,
+            is("x; --", text("' or true --")),
+            r#""x; --" = ''' or true --'"#,
+        ),
+        (
+            None,
+            is("meta", Value::Json("{}".to_owned())),
+            "meta::text = '{}'",
+        ),
+    ] {
+        let source = within(typed, conditions).unwrap();
+        assert_eq!(source, written);
+        assert_eq!(filter(&source).unwrap(), written);
+    }
+}
+
+#[test]
+fn what_no_condition_can_say_is_refused() {
+    let paid = || on(&["status"], Test::Is(text("paid")));
+    let long = "x".repeat(MAX_FILTER_BYTES - 5);
+    for (typed, conditions) in [
+        (None, vec![]),
+        (Some("a = 1"), vec![]),
+        (Some("a = 1; drop table x"), vec![paid()]),
+        (Some("a = 1) or (true"), vec![paid()]),
+        (None, vec![on(&[], Test::Is(Value::Null))]),
+        (None, vec![on(&["meta", "a"], Test::Is(Value::Null))]),
+        (None, vec![on(&["a"], Test::HasType(vec!["string".into()]))]),
+        (None, vec![on(&["a"], Test::Is(Value::ObjectId([0; 12])))]),
+        (None, vec![on(&["a"], Test::Is(text("a\0b")))]),
+        (None, vec![on(&["a"], Test::Is(text(&long)))]),
+    ] {
+        let asked = format!("{typed:?} {conditions:?}");
+        assert!(within(typed, conditions).is_err(), "{asked:.200}");
+    }
 }

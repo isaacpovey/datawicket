@@ -59,7 +59,7 @@ They live in [`crates/core`](../../crates/core) and [`crates/access`](../../crat
 |---|---|
 | `Connection` | Target, sign-in, route, TLS, environment, folder |
 | `Engine` | Descriptor, URL parsing, validation, where each statement in a source is, `connect` |
-| `Session` | Catalog, describe, browse, completion data, prepare, run, preview, edits |
+| `Session` | Catalog, describe, browse, completion data, prepare, run, preview, edits, exact counts, filters made from values |
 | `AgentIdentity` | Who an agent is, as proved by macOS |
 | `Operation` | One thing the database will do, with a `Risk` and facts about it |
 | `Gate` | Asked before each operation is sent |
@@ -97,31 +97,32 @@ People and agents take the same path with different gates:
 
 - Rows are read as text, with SQL `fetch` from the portal. The driver asks for binary whenever it reads a portal itself, and some types, such as `aclitem`, have no binary form.
 - Each statement of a read-only run has its own read-only transaction. In a shared one, a `commit` would let the statements after it write.
-- A session has one connection for each tab that ran something, and four others at most:
+- A session has one connection for each tab that ran something, and five others at most:
 
   | For | Opens | Used by |
   |---|---|---|
   | Labels | With the session | Everyone at once |
   | Catalog | With the first call | One call at a time |
   | Pages of tables | With the first page | One page at a time |
+  | Exact counts | With the first count | One count at a time |
   | Previews and edits | With the first of them | One at a time |
 
-  So labels wait for none of the others, the catalog does not wait for a slow page, and neither does an edit. A preview may wait for an edit, and that counts towards its 3 seconds.
-- Dropping a call on one of the last three cancels its statement and closes its connection, because a late cancel could stop whatever ran there next. So does running out of time or memory, and any failed preview or edit. Closing the session does the same, once the call is polled again. The next call opens a new connection once the old one is closed, or after 15 seconds. A call that is dropped while its connection opens can leave a fifth one for a moment.
-- Catalog calls and pages read in read-only transactions. Each call has 30 seconds, and each transaction 64 MiB. A lookup for a label has 10 seconds, on the server too, so one that was dropped does not hold up the next.
-- `Session::browse` is given no gate, and a page can run functions that a read-only transaction does not stop, such as `pg_terminate_backend`. So each page is labelled in the transaction it runs in, and only a `Read` is sent. Views that call a function which may change data, and tables with a column whose type does, cannot be opened. The error says why, and that a query in a tab still can.
+  So labels wait for none of the others, the catalog does not wait for a slow page, and nothing but another count waits for a count. A preview may wait for an edit, and that counts towards its 3 seconds.
+- Dropping a call on one of the last four cancels its statement and closes its connection, because a late cancel could stop whatever ran there next. So does running out of time or memory, and any failed preview or edit. Closing the session does the same, once the call is polled again. The next call opens a new connection once the old one is closed, or after 15 seconds. A call that is dropped while its connection opens can leave a sixth one for a moment.
+- Catalog calls, pages and counts read in read-only transactions. Each call has 30 seconds, and a page or a count waits for its turn within them. Each transaction has 64 MiB. A lookup for a label has 10 seconds, on the server too, so one that was dropped does not hold up the next.
+- `Session::browse` and `Session::count` are given no gate, and both can run functions that a read-only transaction does not stop, such as `pg_terminate_backend`. So each is labelled in the transaction it runs in, and only a `Read` is sent. Views that call a function which may change data, and tables with a column whose type does, cannot be opened. The error says why, and that a query in a tab still can.
 - SQL that we write is built as a tree, turned into text by `pg_query`, and must parse back to the same tree.
 
 ### MongoDB
 
-- Each catalog call has 30 seconds, with the time it waits for others, and keeps at most 64 MiB of answers, a page 16 MiB. The server gets the time left as `maxTimeMS`, and stops by itself when a call is dropped. Pages take turns, so slow ones cannot use up the driver's connections.
-- `Session::browse` is given no gate, and a filter can hold JavaScript in `$where`, `$function` or `$accumulator`. So each page is labelled, and only a `Read` is sent. The pipeline of a view can hold it too, and the server then ignores `maxTimeMS`. So the pipelines behind a view are read first, and a view with JavaScript is neither browsed nor sampled.
+- Each catalog call has 30 seconds, with the time it waits for others, and keeps at most 64 MiB of answers, a page 16 MiB. The server gets the time left as `maxTimeMS`, and stops by itself when a call is dropped. Pages take turns, and so do exact counts, so slow ones cannot use up the driver's connections.
+- `Session::browse` and `Session::count` are given no gate, and a filter can hold JavaScript in `$where`, `$function` or `$accumulator`. So each is labelled, and only a `Read` is sent. The pipeline of a view can hold it too, and the server then ignores `maxTimeMS`. So the pipelines behind a view are read first, and a view with JavaScript is not browsed, counted or sampled.
 - A page sorted by a field other than `_id` is sorted by a key that the server works out for each document. A filter's `$gt` only finds values of one type, so paging with it would skip every other type. The price is that no index helps: a page of a million documents takes about a second.
 
 - The code of a script runs in `datawicket-script`. Its database methods, such as `find`, run in the app, in `datawicket-mongo`. Each method builds the commands it needs: one, or several for a large `insertMany` or a `bulkWrite`. The label, the gate and the server all get those same documents, so there is no second description of the work that could be wrong. What the commands of one method do is one operation, with the highest of their labels.
 - Every command of a run carries a comment that is unique to it. When the run ends while the server still works on one of them, however it ends, that work is found by the comment and killed. Cursors that the script left open are closed. If the server does not stop within 5 seconds, or does not let us stop it, the connections are dropped.
 - A preview is a script that we write from the parsed arguments. It runs read-only and through the gate, like any other script.
-- Edits use a transaction on a replica set or through `mongos`. A single server has none, so there `PartlySaved` says how many were saved.
+- Edits use a transaction on a replica set or through `mongos`. A single server has none, so there `PartlySaved` says how many were saved. A delete or a replacement compares the whole document, but not how an equal number is written: a decimal `1.0` that became `1.00`, `0.0` that became `-0.0`, or an integer inside an object that became the same `double`.
 
 ## Adding a database type
 

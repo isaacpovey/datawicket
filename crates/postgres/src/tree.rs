@@ -4,8 +4,9 @@
 use pg_query::{
     DeparseOptions, Node, NodeEnum,
     protobuf::{
-        AConst, ColumnRef, Integer, LimitOption, ParseResult, RawStmt, ResTarget, SelectStmt,
-        SetOperation, String as PgString, TypeCast, TypeName, a_const::Val,
+        AConst, BoolExpr, BoolExprType, CoalesceExpr, ColumnRef, Integer, LimitOption, NullTest,
+        NullTestType, ParseResult, RawStmt, ResTarget, SelectStmt, SetOperation,
+        String as PgString, TypeCast, TypeName, a_const::Val,
     },
 };
 use serde_json::Value as Json;
@@ -45,7 +46,8 @@ pub(crate) async fn to_sql(statement: NodeEnum) -> Result<String, PostgresError>
         .unwrap_or(Err(PostgresError::NotRebuilt))
 }
 
-fn rebuild(statement: NodeEnum) -> Result<String, PostgresError> {
+/// Like [`to_sql`], for a statement so short that its thread can wait.
+pub(crate) fn rebuild(statement: NodeEnum) -> Result<String, PostgresError> {
     let tree = only(statement);
     let sql = write(&tree)?;
     let read_back = parse(&sql).ok_or(PostgresError::NotRebuilt)?;
@@ -177,6 +179,33 @@ pub(crate) fn assignment(name: &str, value: Node) -> Node {
         val: Some(Box::new(value)),
         location: 0,
     })))
+}
+
+pub(crate) fn is_null(value: Node) -> Node {
+    node(NodeEnum::NullTest(Box::new(NullTest {
+        arg: Some(Box::new(value)),
+        nulltesttype: NullTestType::IsNull.into(),
+        ..NullTest::default()
+    })))
+}
+
+pub(crate) fn coalesce(args: Vec<Node>) -> Node {
+    node(NodeEnum::CoalesceExpr(Box::new(CoalesceExpr {
+        args,
+        ..CoalesceExpr::default()
+    })))
+}
+
+/// One condition alone, or several with `and` between them.
+pub(crate) fn all_of(conditions: Vec<Node>) -> Node {
+    match <[Node; 1]>::try_from(conditions) {
+        Ok([condition]) => condition,
+        Err(conditions) => node(NodeEnum::BoolExpr(Box::new(BoolExpr {
+            boolop: BoolExprType::AndExpr.into(),
+            args: conditions,
+            ..BoolExpr::default()
+        }))),
+    }
 }
 
 /// `type_name` is what the server's `format_type` returns.

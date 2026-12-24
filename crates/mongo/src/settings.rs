@@ -9,7 +9,7 @@ use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 
 use crate::url::{AUTH_MECHANISM, is_named, is_secret, is_tls};
 
-const POOL_SIZE: u32 = 5;
+const POOL_SIZE: u32 = 6;
 const AWS_MECHANISM: &str = "MONGODB-AWS";
 const AUTH_SOURCE: &str = "authSource";
 const AWS_SOURCE: &str = "$external";
@@ -233,7 +233,7 @@ mod tests {
             ("readPreference", "secondaryPreferred"),
         ]))
         .unwrap();
-        assert_eq!(settings.max_pool_size, Some(5));
+        assert_eq!(settings.max_pool_size, Some(6));
         assert_eq!(settings.min_pool_size, None);
         assert_eq!(settings.retry_writes, Some(false));
         assert_eq!(settings.direct_connection, None);

@@ -6,10 +6,14 @@ use datawicket_core::{
     edit::{PlannedEdit, RowChange, RowEdit},
     engine::{EditRequest, EngineError},
     operation::Operation,
+    value::Value,
 };
-use tokio_postgres::{Client, IsolationLevel, types::ToSql};
+use tokio_postgres::{
+    Client, IsolationLevel,
+    types::{Oid, ToSql},
+};
 
-use self::statement::{Literals, NOT_A_TABLE, Parameters, statement};
+use self::statement::{Literals, NO_DOCUMENTS, NOT_A_TABLE, Parameters, statement};
 use crate::{
     classify,
     error::{PostgresError, during_own_query},
@@ -50,20 +54,30 @@ async fn save(client: &mut Client, request: &EditRequest) -> Result<(), Postgres
         .start()
         .await?;
     limit_statements(transaction.client(), TIME_LIMIT).await?;
-    for edit in &request.edits {
+    for (index, edit) in request.edits.iter().enumerate() {
         let prepared = Prepared::of(edit, transaction.client()).await?;
         request.gate.admit(&prepared.operation).await?;
         let changed = prepared.run(transaction.client()).await?;
         // Someone else was first, or a trigger dropped the change.
         if changed != 1 {
             transaction.rollback().await?;
-            return Err(PostgresError::Conflict);
+            return Err(PostgresError::Conflict { edit: index });
+        }
+        // A new column, or another table with this name, may have come before the delete. From
+        // then on, it keeps others from changing the table.
+        if matches!(edit.change, RowChange::Delete { .. })
+            && table(edit, transaction.client()).await?.oid != prepared.table
+        {
+            return Err(PostgresError::NotEditable(
+                "deleting from a table that another one has taken the name of",
+            ));
         }
     }
     Ok(transaction.commit().await?)
 }
 
 struct Prepared {
+    table: Oid,
     operation: Operation,
     sql: String,
     bound: Vec<Option<String>>,
@@ -81,6 +95,7 @@ impl Prepared {
         let bound = parameters.bound;
         let label = classify::label_one(&sql, client).await?;
         Ok(Self {
+            table: table.oid,
             operation: Operation {
                 source: shown,
                 ..label
@@ -114,21 +129,43 @@ async fn table(edit: &RowEdit, client: &Client) -> Result<Table, PostgresError> 
         return Err(NOT_A_TABLE);
     }
     match &edit.change {
-        RowChange::Insert { .. } => Ok(table),
-        RowChange::Update { .. } | RowChange::Delete { .. } if table.kind == TableKind::Parent => {
-            Err(PostgresError::NotEditable(
-                "editing a table that others inherit from",
-            ))
+        RowChange::Insert { .. } => {}
+        RowChange::Update { key, .. } => check_key(&table, key)?,
+        RowChange::Delete { key, before } => {
+            check_key(&table, key)?;
+            check_is_whole(&table, before)?;
         }
-        RowChange::Update { key, .. } | RowChange::Delete { key } => {
-            let used: BTreeSet<_> = key.iter().map(|(column, _)| column).collect();
-            let is_unique = table
-                .unique_keys
-                .iter()
-                .any(|key| key.columns.iter().collect::<BTreeSet<_>>() == used);
-            is_unique.then_some(table).ok_or(PostgresError::NotEditable(
-                "editing a table by columns that are not a key",
-            ))
-        }
+        RowChange::Replace { .. } => return Err(NO_DOCUMENTS),
     }
+    Ok(table)
+}
+
+fn check_key(table: &Table, key: &[(String, Value)]) -> Result<(), PostgresError> {
+    if table.kind == TableKind::Parent {
+        return Err(PostgresError::NotEditable(
+            "editing a table that others inherit from",
+        ));
+    }
+    let used = names(key);
+    let is_unique = table
+        .unique_keys
+        .iter()
+        .any(|key| key.columns.iter().collect::<BTreeSet<_>>() == used);
+    is_unique.then_some(()).ok_or(PostgresError::NotEditable(
+        "editing a table by columns that are not a key",
+    ))
+}
+
+/// A column can be missing because this role may not read it, or because it is new. Nobody could
+/// say then whether it changed.
+fn check_is_whole(table: &Table, row: &[(String, Value)]) -> Result<(), PostgresError> {
+    let columns: BTreeSet<_> = table.columns.iter().map(|column| &column.name).collect();
+    let is_whole = names(row) == columns;
+    is_whole.then_some(()).ok_or(PostgresError::NotEditable(
+        "deleting a row that was not read with all its columns",
+    ))
+}
+
+fn names(fields: &[(String, Value)]) -> BTreeSet<&String> {
+    fields.iter().map(|(name, _)| name).collect()
 }

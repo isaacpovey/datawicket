@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use datawicket_core::{
     catalog::{ObjectKind, ObjectRef},
     edit::{FieldChange, RowChange, RowEdit},
@@ -6,9 +8,8 @@ use datawicket_core::{
 use pg_query::{
     Node, NodeEnum,
     protobuf::{
-        AExpr, AExprKind, BoolExpr, BoolExprType, CoalesceExpr, CollateClause, DeleteStmt,
-        InsertStmt, LimitOption, List, NullTest, NullTestType, OverridingKind, ParamRef, RangeVar,
-        ResTarget, SelectStmt, SetOperation, TypeCast, TypeName, UpdateStmt,
+        AExpr, AExprKind, CollateClause, DeleteStmt, InsertStmt, LimitOption, List, OverridingKind,
+        ParamRef, RangeVar, ResTarget, SelectStmt, SetOperation, TypeCast, TypeName, UpdateStmt,
     },
 };
 
@@ -49,7 +50,7 @@ impl Values for Literals {
         let column = || tree::own_column(field.column);
         let read = self.value(field)?;
         Ok(match field.value {
-            Value::Null => is_null(BY_SEARCH_PATH.text(column())),
+            Value::Null => tree::is_null(BY_SEARCH_PATH.text(column())),
             Value::Bool(_)
             | Value::Int32(_)
             | Value::Int64(_)
@@ -73,7 +74,7 @@ impl Values for Literals {
             | Value::Tagged { .. }
             | Value::ObjectId(_)
             | Value::Document(_) => {
-                let read = BY_SEARCH_PATH.text(coalesce(vec![read, column()]));
+                let read = BY_SEARCH_PATH.text(tree::coalesce(vec![read, column()]));
                 BY_SEARCH_PATH.equal((BY_SEARCH_PATH.exact_text(column()), read))
             }
         })
@@ -108,7 +109,7 @@ impl Values for Parameters<'_> {
     fn is_unchanged(&mut self, field: Field<'_>) -> Result<Node, PostgresError> {
         let now = tree::own_column(field.column);
         if *field.value == Value::Null {
-            return Ok(is_null(BUILT_IN.text(now)));
+            return Ok(tree::is_null(BUILT_IN.text(now)));
         }
         let read = BUILT_IN.text(self.value(field)?);
         Ok(BUILT_IN.equal((BUILT_IN.exact_text(now), read)))
@@ -168,21 +169,6 @@ impl Comparison {
     }
 }
 
-fn is_null(value: Node) -> Node {
-    node(NodeEnum::NullTest(Box::new(NullTest {
-        arg: Some(Box::new(value)),
-        nulltesttype: NullTestType::IsNull.into(),
-        ..NullTest::default()
-    })))
-}
-
-fn coalesce(args: Vec<Node>) -> Node {
-    node(NodeEnum::CoalesceExpr(Box::new(CoalesceExpr {
-        args,
-        ..CoalesceExpr::default()
-    })))
-}
-
 pub(super) fn statement(
     edit: &RowEdit,
     values: &mut impl Values,
@@ -207,15 +193,19 @@ pub(super) fn statement(
             NodeEnum::UpdateStmt(Box::new(UpdateStmt {
                 relation,
                 target_list,
-                where_clause: Some(Box::new(filter(key, fields, values)?)),
+                where_clause: Some(Box::new(filter(key, old_values(fields)?, values)?)),
                 ..UpdateStmt::default()
             }))
         }
-        RowChange::Delete { key } => NodeEnum::DeleteStmt(Box::new(DeleteStmt {
-            relation,
-            where_clause: Some(Box::new(filter(key, &[], values)?)),
-            ..DeleteStmt::default()
-        })),
+        RowChange::Delete { key, before } => {
+            let row = rest_of_row(key, before)?;
+            NodeEnum::DeleteStmt(Box::new(DeleteStmt {
+                relation,
+                where_clause: Some(Box::new(filter(key, row, values)?)),
+                ..DeleteStmt::default()
+            }))
+        }
+        RowChange::Replace { .. } => return Err(NO_DOCUMENTS),
     })
 }
 
@@ -234,6 +224,8 @@ fn relation(object: &ObjectRef) -> Result<RangeVar, PostgresError> {
 
 pub(super) const NOT_A_TABLE: PostgresError =
     PostgresError::NotEditable("editing something that is not a table");
+pub(super) const NO_DOCUMENTS: PostgresError =
+    PostgresError::NotEditable("replacing a row as a whole");
 
 fn inserted_column(name: &str) -> Node {
     node(NodeEnum::ResTarget(Box::new(ResTarget {
@@ -279,10 +271,47 @@ fn column(change: &FieldChange) -> Result<&str, PostgresError> {
     }
 }
 
-/// One row by its key, as long as the columns about to change are what they were.
+fn old_values(fields: &[FieldChange]) -> Result<Vec<Field<'_>>, PostgresError> {
+    let old_value = |change| {
+        Ok(Field {
+            column: column(change)?,
+            value: &change.before,
+        })
+    };
+    fields.iter().map(old_value).collect()
+}
+
+/// What the row held besides its key.
+fn rest_of_row<'a>(
+    key: &[(String, Value)],
+    row: &'a [(String, Value)],
+) -> Result<Vec<Field<'a>>, PostgresError> {
+    let (in_key, rest): (Vec<_>, Vec<_>) = row
+        .iter()
+        .partition(|(column, _)| key.iter().any(|(name, _)| name == column));
+    if as_text(in_key)? != as_text(key)? {
+        return Err(PostgresError::NotEditable(
+            "deleting a row that was not shown with this key",
+        ));
+    }
+    let field = |(column, value): &'a (String, Value)| Field { column, value };
+    Ok(rest.into_iter().map(field).collect())
+}
+
+/// NaN is equal to itself here.
+fn as_text<'a>(
+    fields: impl IntoIterator<Item = &'a (String, Value)>,
+) -> Result<BTreeSet<(&'a str, Option<String>)>, PostgresError> {
+    let fields = fields.into_iter();
+    fields
+        .map(|(column, value)| Ok((column.as_str(), encode(value)?)))
+        .collect()
+}
+
+/// One row by its key, as long as these columns are what they were.
 fn filter(
     key: &[(String, Value)],
-    fields: &[FieldChange],
+    fields: Vec<Field<'_>>,
     values: &mut impl Values,
 ) -> Result<Node, PostgresError> {
     if key.is_empty() {
@@ -306,19 +335,8 @@ fn filter(
             conditions.push(exactly);
         }
     }
-    for change in fields {
-        let column = column(change)?;
-        conditions.push(values.is_unchanged(Field {
-            column,
-            value: &change.before,
-        })?);
+    for field in fields {
+        conditions.push(values.is_unchanged(field)?);
     }
-    Ok(match <[Node; 1]>::try_from(conditions) {
-        Ok([condition]) => condition,
-        Err(conditions) => node(NodeEnum::BoolExpr(Box::new(BoolExpr {
-            boolop: BoolExprType::AndExpr.into(),
-            args: conditions,
-            ..BoolExpr::default()
-        }))),
-    })
+    Ok(tree::all_of(conditions))
 }

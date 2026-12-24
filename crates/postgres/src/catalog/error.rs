@@ -25,6 +25,8 @@ pub(crate) enum CatalogError {
     NotOneCondition,
     #[error("a filter that long")]
     FilterTooLong,
+    #[error("a filter on a part of a column, on its type or on nothing")]
+    NotFilterable,
     #[error("sorting by a column that is not there, or that has no order")]
     NotSortable,
     #[error("this page does not follow from the last one")]
@@ -50,6 +52,7 @@ impl CatalogError {
             | Self::FilterSyntax(_)
             | Self::NotOneCondition
             | Self::FilterTooLong
+            | Self::NotFilterable
             | Self::NotSortable
             | Self::WrongPageKey
             | Self::NothingToPageBy
@@ -78,6 +81,7 @@ impl From<CatalogError> for EngineError {
             }
             CatalogError::NotDescribed
             | CatalogError::FilterTooLong
+            | CatalogError::NotFilterable
             | CatalogError::NotSortable
             | CatalogError::WrongPageKey
             | CatalogError::NothingToPageBy

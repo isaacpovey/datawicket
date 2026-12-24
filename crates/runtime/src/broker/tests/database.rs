@@ -8,7 +8,7 @@ use std::{
 
 use async_trait::async_trait;
 use datawicket_core::{
-    browse::{BrowseRequest, Page},
+    browse::{BrowseRequest, CountRequest, FilterRequest, Page},
     catalog::{CatalogObject, CompletionData, Field, ObjectDetail, ObjectKind, ObjectRef},
     connection::{Connection, EngineId, RouteKind, SignInKind, TabId},
     edit::{PlannedEdit, RowEdit},
@@ -407,6 +407,14 @@ impl Session for ClientSession {
     }
 
     fn browse_source(&self, _request: &BrowseRequest) -> Result<String, EngineError> {
+        unsupported()
+    }
+
+    async fn count(&self, _request: &CountRequest) -> Result<u64, EngineError> {
+        unsupported()
+    }
+
+    fn filter_source(&self, _request: &FilterRequest) -> Result<String, EngineError> {
         unsupported()
     }
 
