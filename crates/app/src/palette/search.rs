@@ -85,11 +85,21 @@ pub struct Found {
     pub matched: Vec<Range<usize>>,
 }
 
+/// What tells results with the same name apart.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Detail {
-    Connection(ConnectionFace),
-    Environment(Environment),
-    Words(SharedString),
+pub struct Detail {
+    pub words: Option<SharedString>,
+    /// Of the connection it is on.
+    pub environment: Option<Environment>,
+}
+
+impl Detail {
+    pub fn words(words: impl Into<SharedString>) -> Self {
+        Self {
+            words: Some(words.into()),
+            environment: None,
+        }
+    }
 }
 
 /// A result before there is anything to show it with.
@@ -97,7 +107,8 @@ pub enum Detail {
 enum Place<'a> {
     Connection(&'a SearchedConnection),
     Name(&'a SearchedConnection, &'a Names, usize),
-    Item(&'a Item),
+    /// Its connection may be gone.
+    Item(&'a Item, Option<&'a SearchedConnection>),
 }
 
 /// Where it goes, then its connection and its place there, so that equals never trade places.
@@ -119,13 +130,15 @@ pub fn search(sources: &Sources, typed: &str) -> Vec<Found> {
     let only_here = only_here(&words);
     let items = sources.items.iter().chain(sources.runs.iter());
     let items = items.enumerate().filter_map(|(at, item)| {
-        let (closeness, wanted) = match item.connection.map(|id| connections.get(&id)) {
-            None => (Closeness::Current, &only_here),
-            Some(Some((_, connection, wanted))) => (connection.closeness, wanted),
-            Some(None) => (Closeness::Rest, &only_here),
+        let on = item.connection.and_then(|id| connections.get(&id));
+        let (closeness, wanted) = match (item.connection, on) {
+            (None, _) => (Closeness::Current, &only_here),
+            (Some(_), Some((_, connection, wanted))) => (connection.closeness, wanted),
+            (Some(_), None) => (Closeness::Rest, &only_here),
         };
         let rank = item.rank(wanted, closeness)?;
-        Some(((rank, 0, at), Place::Item(item)))
+        let on = on.map(|(_, connection, _)| *connection);
+        Some(((rank, 0, at), Place::Item(item, on)))
     });
     let mut places: Vec<_> = connections
         .values()
@@ -141,10 +154,14 @@ pub fn search(sources: &Sources, typed: &str) -> Vec<Found> {
 
 fn without_words(sources: &Sources) -> Vec<Found> {
     let tabs = sources.items.iter().filter(|it| it.kind == Kind::Tab);
+    let tabs = tabs.map(|tab| {
+        let mut connections = sources.connections.iter();
+        let on = connections.find(|it| Some(it.id) == tab.connection);
+        Place::Item(tab, on)
+    });
     let mut connections: Vec<_> = sources.connections.iter().collect();
     connections.sort_by_key(|it| it.closeness);
-    tabs.map(Place::Item)
-        .chain(connections.into_iter().map(Place::Connection))
+    tabs.chain(connections.into_iter().map(Place::Connection))
         .take(MOST_RESULTS)
         .map(|place| place.found(&[]))
         .collect()
@@ -228,13 +245,20 @@ impl SearchedConnection {
             NameOf::Object => Label {
                 icon: self.face.logo.into(),
                 name,
-                detail: Detail::Connection(self.face.clone()),
+                detail: self.detail(self.face.name.clone()),
             },
             NameOf::Column => Label {
                 icon: IconName::DetailsPanel.into(),
                 name,
-                detail: Detail::Words(format!("column in {}", self.face.name).into()),
+                detail: self.detail(format!("column in {}", self.face.name)),
             },
+        }
+    }
+
+    fn detail(&self, words: impl Into<SharedString>) -> Detail {
+        Detail {
+            environment: Some(self.face.environment),
+            ..Detail::words(words)
         }
     }
 }
@@ -252,6 +276,14 @@ impl Item {
             label,
             connection,
         }
+    }
+
+    fn label_on(&self, connection: Option<&SearchedConnection>) -> Label {
+        let mut label = self.label.clone();
+        if let (Some(words), Some(connection)) = (&label.detail.words, connection) {
+            label.detail = connection.detail(format!("{words} on {}", connection.face.name));
+        }
+        label
     }
 
     fn rank(&self, wanted: &[Wanted<'_>], closeness: Closeness) -> Option<Rank> {
@@ -281,7 +313,10 @@ impl Place<'_> {
                 let label = Label {
                     icon: face.logo.into(),
                     name: face.name.clone(),
-                    detail: Detail::Environment(face.environment),
+                    detail: Detail {
+                        words: None,
+                        environment: Some(face.environment),
+                    },
                 };
                 (Target::Connection(*id), label)
             }
@@ -289,7 +324,7 @@ impl Place<'_> {
                 Target::Object(connection.id, names.object(line).clone()),
                 connection.label_of(names, line),
             ),
-            Self::Item(Item { target, label, .. }) => (target.clone(), label.clone()),
+            Self::Item(item, on) => (item.target.clone(), item.label_on(on)),
         };
         Found {
             target,

@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Instant};
+use std::{iter, sync::Arc, time::Instant};
 
 use datawicket_core::{
     catalog::{ObjectKind, ObjectRef},
@@ -59,15 +59,15 @@ fn connection(
 }
 
 fn item(target: Target, name: &str, on: Option<&SearchedConnection>) -> Item {
-    let kind = match target {
-        Target::Tab(_) => Kind::Tab,
-        Target::SavedQuery(_) => Kind::SavedQuery,
-        Target::Run(_) | Target::Connection(_) | Target::Object(..) => Kind::Run,
+    let (kind, words) = match target {
+        Target::Tab(_) => (Kind::Tab, "tab"),
+        Target::SavedQuery(_) => (Kind::SavedQuery, "saved"),
+        Target::Run(_) | Target::Connection(_) | Target::Object(..) => (Kind::Run, "ran"),
     };
     let label = Label {
         icon: IconName::Terminal.into(),
         name: name.to_owned().into(),
-        detail: Detail::Words("".into()),
+        detail: Detail::words(words),
     };
     Item::new((target, kind), label, on.map(|it| it.id))
 }
@@ -80,13 +80,10 @@ fn saved(name: &str, on: Option<&SearchedConnection>) -> Item {
     item(Target::SavedQuery(SavedQueryId::generate()), name, on)
 }
 
-fn line(found: &Found) -> String {
-    let name = &found.label.name;
-    match (&found.target, &found.label.detail) {
-        (Target::Object(..), Detail::Connection(face)) => format!("{name} in {}", face.name),
-        (_, Detail::Words(words)) => format!("{name} {words}").trim().to_owned(),
-        (_, Detail::Connection(_) | Detail::Environment(_)) => name.to_string(),
-    }
+fn line(Found { label, .. }: &Found) -> String {
+    let words = label.detail.words.iter();
+    let parts: Vec<_> = iter::once(&label.name).chain(words).cloned().collect();
+    parts.join(" ")
 }
 
 fn lines(sources: &Sources, typed: &str) -> Vec<String> {
@@ -193,25 +190,25 @@ fn the_best_names_come_first_and_then_the_nearest() {
         (
             "orders",
             &[
-                "orders in shop-prod",
-                "orders in shop-staging",
-                "orders in shop-dev",
-                "orders",
-                "Late orders by carrier",
-                "reorders in shop-prod",
+                "orders shop-prod",
+                "orders shop-staging",
+                "orders shop-dev",
+                "orders tab on shop-dev",
+                "Late orders by carrier saved",
+                "reorders shop-prod",
             ][..],
         ),
         // A column is one step below a table that fits as well.
         (
             "order_i",
             &[
-                "order_items in shop-prod",
-                "order_items in shop-staging",
-                "order_items in shop-dev",
+                "order_items shop-prod",
+                "order_items shop-staging",
+                "order_items shop-dev",
                 "order_items.order_id column in shop-prod",
             ],
         ),
-        ("country", &["Revenue by country"]),
+        ("country", &["Revenue by country tab on shop-prod"]),
         ("shop-p", &["shop-prod"]),
         ("nothing like this", &[]),
     ] {
@@ -226,13 +223,16 @@ fn words_can_be_in_the_name_or_environment_of_the_connection() {
         (
             "orders staging",
             &[
-                "orders in shop-staging",
-                "reorders in shop-staging",
+                "orders shop-staging",
+                "reorders shop-staging",
                 "orders.status column in shop-staging",
                 "orders.shipping.country column in shop-staging",
             ][..],
         ),
-        ("orders dev shop", &["orders in shop-dev", "orders"]),
+        (
+            "orders dev shop",
+            &["orders shop-dev", "orders tab on shop-dev"],
+        ),
         ("orders status dev", &["orders.status column in shop-dev"]),
         ("staging", &["shop-staging"]),
     ] {
@@ -254,9 +254,9 @@ fn every_word_can_be_in_the_name_of_the_connection() {
         assert_eq!(
             lines(&sources, typed),
             [
-                "orders in orders production",
+                "orders orders production",
                 "orders production",
-                "reorders in orders production",
+                "reorders orders production",
                 "orders.status column in orders production",
                 "orders.shipping.country column in orders production",
             ],
@@ -279,12 +279,12 @@ fn columns_do_not_come_along_with_their_table() {
     assert_eq!(
         lines(&sources, "ord"),
         [
-            "orders in shop",
-            "order_items in shop",
+            "orders shop",
+            "order_items shop",
             "order_items.order_id column in shop",
-            "reorders in shop",
+            "reorders shop",
             "customers.last_order_at column in shop",
-            "reorder",
+            "reorder saved",
             "orders.status column in shop",
             "orders.shipping.country column in shop",
         ]
@@ -309,11 +309,45 @@ fn tables_that_share_a_name_say_where_they_are() {
     assert_eq!(
         lines(&sources, "archive"),
         [
-            "carts in shop",
-            "archive.orders in shop",
+            "carts shop",
+            "archive.orders shop",
             "archive.orders.id column in shop",
         ]
     );
+}
+
+#[test]
+fn the_same_name_says_which_connection_it_is_on() {
+    let mut sources = three_shops();
+    let [_, staging, production] = &sources.connections[..] else {
+        panic!("not three shops");
+    };
+    let gone = connection(("gone", Environment::Staging), Closeness::Rest, vec![]);
+    let name = "Refunds";
+    sources.items = vec![
+        saved(name, Some(production)),
+        saved(name, Some(staging)),
+        saved(name, Some(&gone)),
+        tab(name, Some(staging)),
+        tab(name, None),
+    ];
+    let details = |typed| {
+        let found = search(&sources, typed).into_iter();
+        let details = found.map(|it| (line(&it), it.label.detail.environment));
+        details.collect::<Vec<_>>()
+    };
+    let (production, staging) = (Environment::Production, Environment::Staging);
+    let expected = [
+        ("Refunds tab", None),
+        ("Refunds saved on shop-prod", Some(production)),
+        ("Refunds tab on shop-staging", Some(staging)),
+        ("Refunds saved on shop-staging", Some(staging)),
+        ("Refunds saved", None),
+    ]
+    .map(|(line, environment)| (line.to_owned(), environment));
+    assert_eq!(details("refunds"), expected);
+    let [no_connection, _, on_staging, ..] = expected;
+    assert_eq!(details("")[..2], [on_staging, no_connection]);
 }
 
 #[test]
@@ -328,7 +362,7 @@ fn nothing_typed_lists_the_tabs_and_the_connections() {
         ..Sources::default()
     };
     for typed in ["", "  "] {
-        assert_eq!(lines(&sources, typed), ["tab", "c", "b", "a"]);
+        assert_eq!(lines(&sources, typed), ["tab tab", "c", "b", "a"]);
     }
 }
 

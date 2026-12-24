@@ -297,7 +297,7 @@ impl Shell {
                 let label = Label {
                     icon: tab.view.logo(cx),
                     name: tab.view.title(cx),
-                    detail: Detail::Words("open tab".into()),
+                    detail: Detail::words("open tab"),
                 };
                 let connection = tab.view.content(cx).connection;
                 Item::new((Target::Tab(tab.id), Kind::Tab), label, connection)

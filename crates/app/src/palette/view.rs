@@ -4,7 +4,7 @@ use datawicket_ui::{ActiveTokens, EnvironmentTag, Icon, IconName};
 use gpui::{
     AnyElement, App, Context, Div, FontWeight, HighlightStyle, InteractiveElement, IntoElement,
     ParentElement, Pixels, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    StyledText, Window, accesskit::Role, div, prelude::FluentBuilder, px, uniform_list,
+    StyledText, Window, accesskit::Role, div, prelude::FluentBuilder, px, relative, uniform_list,
 };
 use gpui_component::input::Input;
 
@@ -74,7 +74,7 @@ impl Palette {
             place.text_color(tokens.muted).child(icon)
         });
         let keys = keys.map(|keys| {
-            let place = div().flex_none().text_size(px(12.));
+            let place = div().ml_auto().flex_none().text_size(px(12.));
             place.text_color(tokens.dim).child(keys)
         });
         Some(
@@ -97,7 +97,13 @@ impl Palette {
                 .on_click(cx.listener(move |palette, _, _, cx| palette.choose(position, cx)))
                 .children(icon)
                 .child(div().min_w_0().truncate().child(pointed_out(name, matched)))
-                .child(detail.flex_1().text_color(tokens.dim))
+                .child(
+                    // A long query is cut short sooner than the name of its connection.
+                    detail
+                        .flex_shrink_0()
+                        .max_w(relative(0.5))
+                        .text_color(tokens.dim),
+                )
                 .children(keys),
         )
     }
@@ -215,16 +221,15 @@ fn pointed_out(name: SharedString, matched: Vec<Range<usize>>) -> StyledText {
     StyledText::new(name).with_highlights(matched.into_iter().map(|range| (range, bold)))
 }
 
-fn detail(detail: &Detail) -> Div {
-    let row = div().min_w_0().flex().items_center().gap(px(10.));
-    let words = |words: &SharedString| div().min_w_0().truncate().child(words.clone());
-    match detail {
-        Detail::Connection(face) => row
-            .child(words(&face.name))
-            .child(EnvironmentTag(face.environment)),
-        Detail::Environment(environment) => row.child(EnvironmentTag(*environment)),
-        Detail::Words(said) => row.child(words(said)),
-    }
+fn detail(Detail { words, environment }: &Detail) -> Div {
+    let words = words.clone();
+    div()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .children(words.map(|words| div().min_w_0().truncate().child(words)))
+        .children(environment.map(EnvironmentTag))
 }
 
 impl Render for Palette {

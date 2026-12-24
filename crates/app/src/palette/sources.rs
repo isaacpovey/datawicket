@@ -45,7 +45,7 @@ fn run_item(run: &ListedRun) -> Item {
     let label = Label {
         icon: IconName::Clock.into(),
         name: one_line(&run.excerpt).into(),
-        detail: Detail::Words(format!("ran {}", time_since(run.started_at)).into()),
+        detail: Detail::words(format!("ran {}", time_since(run.started_at))),
     };
     Item::new(
         (Target::Run(run.id), Kind::Run),
@@ -58,7 +58,7 @@ fn query_item(query: &SavedQuery) -> Item {
     let label = Label {
         icon: IconName::Bookmark.into(),
         name: SharedString::from(query.name.clone()),
-        detail: Detail::Words("saved query".into()),
+        detail: Detail::words("saved query"),
     };
     let target = Target::SavedQuery(query.id);
     Item::new((target, Kind::SavedQuery), label, query.connection)
