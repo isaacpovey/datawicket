@@ -134,7 +134,7 @@ impl Run {
             Risk::Change | Risk::High => None,
         };
         Ok(Admitted {
-            index: self.operations.start(operation).await,
+            index: self.operations.start(operation).await?,
             commands: request.commands,
             on_error: request.on_error,
             route: Route {

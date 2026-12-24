@@ -2,26 +2,11 @@
 
 use std::sync::{Arc, Mutex};
 
-use async_trait::async_trait;
-use datawicket_core::{
-    engine::{Gate, Refusal, RunEvent},
-    operation::Operation,
-};
+use datawicket_core::engine::RunEvent;
 use mongodb::bson::{Document, RawDocument, doc};
 
-use super::{on_server, request};
+use super::{Allowing, on_server, request};
 use crate::hostile_server::name_of;
-
-#[derive(Default)]
-struct Allowing(Mutex<Vec<String>>);
-
-#[async_trait]
-impl Gate for Allowing {
-    async fn admit(&self, operation: &Operation) -> Result<(), Refusal> {
-        self.0.lock().unwrap().push(operation.source.clone());
-        Ok(())
-    }
-}
 
 /// The source of one operation in each place, and the documents that the server got.
 struct Insert {

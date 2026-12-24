@@ -1,15 +1,17 @@
 use std::{
     collections::BTreeMap,
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
 use datawicket_core::{
-    engine::{Returned, RunEvent},
+    engine::{EngineError, Returned, RunEvent},
     operation::Operation,
     value::Value,
 };
-use tokio::sync::mpsc::Sender;
+use datawicket_js::HostError;
+
+use super::{events::Events, run::stop};
 
 /// What the operations of one run may keep together of what they returned.
 const KEPT_BYTES: usize = 64 * 1024 * 1024;
@@ -17,7 +19,7 @@ const SHOWN_SOURCE_BYTES: usize = 64 * 1024;
 
 /// The operations of one run, and what to say about each once it ends.
 pub(super) struct Operations {
-    events: Sender<RunEvent>,
+    events: Arc<Events>,
     ledger: Mutex<Ledger>,
 }
 
@@ -36,7 +38,7 @@ struct OpenOperation {
 }
 
 impl Operations {
-    pub(super) fn reporting_to(events: Sender<RunEvent>) -> Self {
+    pub(super) fn reporting_to(events: Arc<Events>) -> Self {
         Self {
             events,
             ledger: Mutex::new(Ledger {
@@ -47,17 +49,17 @@ impl Operations {
         }
     }
 
-    pub(super) async fn start(&self, mut operation: Operation) -> usize {
+    /// An operation that nobody can be told about does not start.
+    pub(super) async fn start(&self, mut operation: Operation) -> Result<usize, HostError> {
         operation.source = shown(operation.source);
-        let index = {
-            let mut ledger = self.ledger();
-            let index = ledger.next;
-            ledger.next += 1;
-            ledger.open.insert(index, OpenOperation::default());
-            index
-        };
-        self.report(RunEvent::Started { index, operation }).await;
-        index
+        let cancelled = || stop(EngineError::Cancelled);
+        let room = self.events.room().await.ok_or_else(cancelled)?;
+        let mut ledger = self.ledger();
+        let index = ledger.next;
+        ledger.next += 1;
+        ledger.open.insert(index, OpenOperation::default());
+        room.send(RunEvent::Started { index, operation });
+        Ok(index)
     }
 
     /// Counts a value that the script gets, and keeps it if there is room.
@@ -90,7 +92,7 @@ impl Operations {
     pub(super) async fn done(&self, index: usize) {
         let operation = self.ledger().open.remove(&index);
         if let Some(operation) = operation {
-            self.report(operation.done(index)).await;
+            self.events.tell(operation.done(index)).await;
         }
     }
 
@@ -103,13 +105,8 @@ impl Operations {
     pub(super) async fn close_all(&self) {
         let open = std::mem::take(&mut self.ledger().open);
         for (index, operation) in open {
-            self.report(operation.done(index)).await;
+            self.events.tell(operation.done(index)).await;
         }
-    }
-
-    async fn report(&self, event: RunEvent) {
-        // Without a reader the run is cancelled, and there is nobody left to tell
-        drop(self.events.send(event).await);
     }
 
     /// Nothing in here can be left half changed by a panic.

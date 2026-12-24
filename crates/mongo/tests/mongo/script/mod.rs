@@ -1,6 +1,7 @@
 //! What a script would send, seen from the gate. The server here only knows which collections are
 //! views.
 
+mod ending;
 mod risk;
 mod shown;
 mod views;
@@ -41,6 +42,18 @@ impl Gate for Refusing {
     async fn admit(&self, operation: &Operation) -> Result<(), Refusal> {
         self.0.lock().unwrap().push(operation.clone());
         Err(Refusal::Denied)
+    }
+}
+
+/// Remembers the sources it is asked about, and lets them through.
+#[derive(Default)]
+struct Allowing(Mutex<Vec<String>>);
+
+#[async_trait]
+impl Gate for Allowing {
+    async fn admit(&self, operation: &Operation) -> Result<(), Refusal> {
+        self.0.lock().unwrap().push(operation.source.clone());
+        Ok(())
     }
 }
 

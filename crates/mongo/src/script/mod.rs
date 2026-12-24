@@ -6,6 +6,7 @@ mod bulk;
 mod collection;
 mod cursor;
 mod database;
+mod events;
 mod ids;
 mod kill;
 mod label;
@@ -43,6 +44,7 @@ pub(crate) use writes::Reach;
 
 use crate::error::Failures;
 use database::Database;
+use events::Events;
 use operations::Operations;
 use results::Results;
 use run::{Run, open_cursors, run_id};
@@ -80,7 +82,9 @@ impl Scripts {
     }
 
     pub(crate) fn run(&self, connected: Connected, request: RunRequest) -> RunHandle {
-        let (events, receiver) = mpsc::channel(EVENT_BUFFER);
+        let (sender, receiver) = mpsc::channel(EVENT_BUFFER);
+        let cancel = request.cancel.child_token();
+        let events = Arc::new(Events::to(sender.clone(), cancel.clone()));
         let run = Run {
             client: connected.client,
             failures: connected.failures,
@@ -90,7 +94,7 @@ impl Scripts {
             read_only: request.read_only,
             limits: request.limits,
             deadline: Instant::now() + request.limits.time,
-            operations: Operations::reporting_to(events.clone()),
+            operations: Operations::reporting_to(Arc::clone(&events)),
             turns: Arc::clone(&self.turns),
             cursors: open_cursors(),
             sent: TaskTracker::new(),
@@ -100,10 +104,11 @@ impl Scripts {
         let script = Script {
             run: Arc::new(run),
             source: request.source,
-            cancel: request.cancel.child_token(),
+            cancel,
             closed: connected.closed,
+            events,
         };
-        tokio::spawn(script.conduct(events));
+        tokio::spawn(script.conduct(sender));
         RunHandle { events: receiver }
     }
 }
@@ -114,12 +119,13 @@ struct Script {
     cancel: CancellationToken,
     /// The session's.
     closed: CancellationToken,
+    events: Arc<Events>,
 }
 
 impl Script {
-    async fn conduct(self, events: Sender<RunEvent>) {
+    async fn conduct(self, sender: Sender<RunEvent>) {
         // Reserved first, so a full channel cannot hold back the last event
-        let Ok(last_event) = events.clone().reserve_owned().await else {
+        let Ok(last_event) = sender.clone().reserve_owned().await else {
             return;
         };
         let started = Instant::now();
@@ -132,15 +138,19 @@ impl Script {
         });
         let relay = Relay {
             script,
-            events: &events,
+            events: &self.events,
             results: &mut results,
         };
         let outcome = select! {
             outcome = relay.until_finished() => outcome,
-            never = self.watch(&events) => never,
+            never = self.watch(&sender) => never,
         };
         self.run.end_on_server().await;
         self.run.operations.close_all().await;
+        let outcome = match outcome {
+            Ok(()) if self.events.is_incomplete() => Err(ScriptError::Cancelled),
+            outcome => outcome,
+        };
         let outcome = outcome.map_err(|error| self.explain(error));
         last_event.send(RunEvent::Finished(outcome.map(|()| RunSummary {
             returned: results.returned,
@@ -164,9 +174,9 @@ impl Script {
     }
 
     /// Cancels the script when nobody reads its events, or its connection is closed.
-    async fn watch<T>(&self, events: &Sender<RunEvent>) -> T {
+    async fn watch<T>(&self, sender: &Sender<RunEvent>) -> T {
         select! {
-            () = events.closed() => {}
+            () = sender.closed() => {}
             () = self.closed.cancelled() => {}
         }
         self.cancel.cancel();
@@ -192,8 +202,12 @@ impl Script {
             ScriptError::TooManyScripts | ScriptError::EngineFailed => {
                 EngineError::Driver(error.to_string())
             }
-            ScriptError::Cancelled if self.closed.is_cancelled() => EngineError::Lost,
-            ScriptError::Cancelled => EngineError::Cancelled,
+            ScriptError::Cancelled | ScriptError::StoppedByHost(EngineError::Cancelled) => {
+                match self.closed.is_cancelled() {
+                    true => EngineError::Lost,
+                    false => EngineError::Cancelled,
+                }
+            }
             ScriptError::TimedOut(limit) => EngineError::TimedOut(limit),
             ScriptError::StoppedByHost(error) => error,
         }
@@ -203,7 +217,7 @@ impl Script {
 /// Passes on what the script shows.
 struct Relay<'a> {
     script: Receiver<ScriptEvent>,
-    events: &'a Sender<RunEvent>,
+    events: &'a Events,
     results: &'a mut Results,
 }
 
@@ -216,8 +230,7 @@ impl Relay<'_> {
                 ScriptEvent::Finished(outcome) => return outcome,
             };
             if let Some(shown) = shown {
-                // Without a reader the script is cancelled, and its last event still comes
-                drop(self.events.send(shown).await);
+                self.events.tell(shown).await;
             }
         }
         Err(ScriptError::EngineFailed)
