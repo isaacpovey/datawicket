@@ -130,7 +130,7 @@ fn date(date: DateTime) -> Value {
 }
 
 /// `None` when the year does not fit. The driver's own conversion returns the nearest year.
-pub(super) fn utc(date: DateTime) -> Option<OffsetDateTime> {
+pub(crate) fn utc(date: DateTime) -> Option<OffsetDateTime> {
     let nanoseconds = i128::from(date.timestamp_millis()) * 1_000_000;
     OffsetDateTime::from_unix_timestamp_nanos(nanoseconds).ok()
 }

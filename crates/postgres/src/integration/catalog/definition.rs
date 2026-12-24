@@ -60,13 +60,16 @@ fn is_described(object: &ObjectRef) -> bool {
 
 /// Sizes and scans say nothing about what the object is.
 fn unmeasured(detail: ObjectDetail) -> ObjectDetail {
-    let indexes = detail.indexes.into_iter().map(|index| Index {
+    let unmeasured = |index| Index {
         size_bytes: None,
         scans: None,
         ..index
-    });
+    };
+    let indexes = detail.indexes;
     ObjectDetail {
-        indexes: indexes.collect(),
+        estimated_rows: None,
+        size_bytes: None,
+        indexes: indexes.map(|it| it.into_iter().map(unmeasured).collect()),
         ..detail
     }
 }

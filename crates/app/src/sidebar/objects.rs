@@ -3,6 +3,8 @@ use std::{collections::BTreeMap, sync::Arc};
 use datawicket_core::catalog::{CatalogObject, ObjectKind};
 use gpui::SharedString;
 
+use crate::console::short_count;
+
 /// What an open connection has to list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Contents {
@@ -17,6 +19,7 @@ pub enum Contents {
 pub struct Object {
     /// Different for every object of a connection, unlike the names.
     pub path: Arc<[String]>,
+    pub kind: ObjectKind,
     pub name: SharedString,
     pub full_name: SharedString,
     pub estimated_rows: Option<SharedString>,
@@ -43,6 +46,7 @@ pub fn objects(catalog: &[CatalogObject]) -> Vec<Object> {
             };
             Object {
                 path: path.as_slice().into(),
+                kind: object.object.kind,
                 name: name.into(),
                 full_name: path.join(".").into(),
                 estimated_rows: object.estimated_rows.map(|rows| short_count(rows).into()),
@@ -67,24 +71,6 @@ pub fn holds_rows(kind: ObjectKind) -> bool {
     }
 }
 
-/// Two digits that count, such as `2.1k`, `84k` or `4.8M`.
-fn short_count(number: u64) -> String {
-    const UNITS: [(u64, &str); 4] = [
-        (1_000_000_000_000, "T"),
-        (1_000_000_000, "B"),
-        (1_000_000, "M"),
-        (1_000, "k"),
-    ];
-    let unit = UNITS.into_iter().find(|(size, _)| number >= *size);
-    let Some((size, unit)) = unit else {
-        return number.to_string();
-    };
-    match (number / size, number / (size / 10) % 10) {
-        (whole @ 0..10, tenths @ 1..) => format!("{whole}.{tenths}{unit}"),
-        (whole, _) => format!("{whole}{unit}"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use datawicket_core::catalog::ObjectRef;
@@ -99,25 +85,6 @@ mod tests {
             },
             estimated_rows: Some(2_100),
             size_bytes: None,
-        }
-    }
-
-    #[test]
-    fn counts_are_short() {
-        for (number, expected) in [
-            (0, "0"),
-            (36, "36"),
-            (999, "999"),
-            (1_000, "1k"),
-            (2_149, "2.1k"),
-            (9_999, "9.9k"),
-            (84_321, "84k"),
-            (999_999, "999k"),
-            (1_200_000, "1.2M"),
-            (4_800_000_000, "4.8B"),
-            (u64::MAX, "18446744T"),
-        ] {
-            assert_eq!(short_count(number), expected);
         }
     }
 

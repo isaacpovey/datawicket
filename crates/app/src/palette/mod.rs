@@ -215,7 +215,7 @@ impl Palette {
             return;
         };
         match (&self.shown, open_as) {
-            (Shown::Nothing, _) | (Shown::Commands(_), OpenAs::Console) => {}
+            (Shown::Nothing, _) | (Shown::Commands(_), OpenAs::Console | OpenAs::Structure) => {}
             (Shown::Commands(commands), OpenAs::Usual) => {
                 if let Some(found) = commands.get(position) {
                     cx.emit(PaletteEvent::Run(found.command.clone()));

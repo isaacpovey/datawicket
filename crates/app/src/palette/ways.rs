@@ -1,3 +1,5 @@
+use datawicket_core::catalog::ObjectKind;
+
 use super::{LookFor, OpenAs, Palette, Target};
 
 /// One way to open a result, and what to call it.
@@ -25,8 +27,17 @@ impl Palette {
     pub(super) fn ways(&self, target: &Target) -> Vec<Way> {
         match (&self.look_for, target) {
             (LookFor::ConnectionFor(_), _) => vec![usual("open the query on it")],
+            (LookFor::Everything { .. }, Target::Object(_, object))
+                if object.kind == ObjectKind::Function =>
+            {
+                vec![usual("show source")]
+            }
             (LookFor::Everything { .. }, Target::Object(_, _)) => {
-                vec![usual("show in sidebar"), in_console()]
+                let structure = Way {
+                    open_as: OpenAs::Structure,
+                    label: "structure",
+                };
+                vec![usual("show in sidebar"), in_console(), structure]
             }
             (LookFor::Everything { .. }, Target::Connection(_)) => {
                 vec![usual("open"), in_console()]

@@ -291,7 +291,7 @@ impl NameSource {
         &self,
         (connection, names): (ConnectionId, &CompletionData),
     ) -> Result<Names, AppError> {
-        let objects = within(MOST_BYTES, &names.objects);
+        let objects = within(MOST_BYTES, names);
         let catalog = Catalog {
             connection,
             objects: objects.clone(),
@@ -304,10 +304,16 @@ impl NameSource {
 }
 
 /// The first objects, up to this many bytes of names.
-fn within(most_bytes: usize, objects: &[CompletionObject]) -> Vec<SavedObject> {
-    objects
+fn within(most_bytes: usize, names: &CompletionData) -> Vec<SavedObject> {
+    let functions = names.own_functions.iter().map(|function| SavedObject {
+        object: function.clone(),
+        fields: vec![],
+    });
+    names
+        .objects
         .iter()
         .map(saved)
+        .chain(functions)
         .scan(0, |bytes, object| {
             *bytes += bytes_of(&object);
             (*bytes <= most_bytes).then_some(object)

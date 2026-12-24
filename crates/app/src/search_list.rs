@@ -7,6 +7,8 @@ use gpui::{
 };
 use gpui_component::input::{Input, InputState};
 
+use crate::actions::OpenStructure;
+
 actions!(
     search_list,
     [
@@ -36,6 +38,7 @@ pub fn shortcuts() -> Vec<KeyBinding> {
         KeyBinding::new("down", SelectNext, in_the_box),
         KeyBinding::new("enter", OpenSelected, in_the_box),
         KeyBinding::new("cmd-enter", OpenInConsole, in_the_box),
+        KeyBinding::new("alt-enter", OpenStructure, in_the_box),
         KeyBinding::new("f2", Rename, in_the_box),
         KeyBinding::new("escape", Leave, in_the_box),
         // With text in the box, the key deletes the text.

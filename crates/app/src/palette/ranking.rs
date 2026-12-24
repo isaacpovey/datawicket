@@ -38,6 +38,7 @@ pub enum Kind {
     Connection,
     Tab,
     Column,
+    Function,
     SavedQuery,
     Run,
 }

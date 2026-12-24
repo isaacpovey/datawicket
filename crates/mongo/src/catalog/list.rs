@@ -14,7 +14,7 @@ use super::{
 /// Leaves some of the driver's connections to whoever else needs one.
 pub(super) const AT_ONCE: usize = 3;
 /// A server with thousands of collections shows the rest without a count or size.
-const STORAGE_LIMIT: Duration = Duration::from_secs(10);
+pub(super) const STORAGE_LIMIT: Duration = Duration::from_secs(10);
 const SERVER_DATABASES: [&str; 3] = ["admin", "config", "local"];
 const SERVER_COLLECTIONS: &str = "system.";
 
@@ -105,7 +105,10 @@ pub(super) async fn collections(
     Ok(collections)
 }
 
-async fn with_storage(reader: Reader<'_>, listed: Listed) -> Result<CatalogObject, CatalogError> {
+pub(super) async fn with_storage(
+    reader: Reader<'_>,
+    listed: Listed,
+) -> Result<CatalogObject, CatalogError> {
     let Listed { namespace, kind } = listed;
     // The server would run a view, or read a whole time series, to count it
     let documents = async {

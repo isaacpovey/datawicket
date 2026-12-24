@@ -15,6 +15,8 @@
 - Foreign keys are links. The details panel shows linked rows in both directions with counts, loaded when the panel opens.
 - `⌘`-click on a table in the console opens this view. T17 opens a query tab instead (`OpenQuery` in `crates/app/src/console/open_table.rs`).
 - "Open as query" makes a console tab from `browse_source`.
+- The tab of a table has the segments Data and Structure, and that of a collection Documents, Schema and Indexes. T21 (`crates/app/src/structure/`) has all but the first one of each.
+- The warning about mixed types in the schema gets a button that opens the documents with the rarer type, such as "Find the string values". `Warning::mixed` has those types, named so that `$type` takes them, except that `string` stands for `symbol` too. `SchemaField::path` is the field. `Field::path_kind` says when it stands for many names, and no query can look for that.
 
 **Edit**
 - `↵` edits in place with an editor for the type: enum picker, date, boolean, JSON with checking, text. `⌥⌫` sets null.

@@ -16,7 +16,7 @@ fn a_page_is_there_once_and_not_after_a_restart(cx: &mut TestAppContext) {
     assert_eq!(it.layout.borrow().active_tab, 0);
     it.cx.simulate_keystrokes("cmd-,");
     let purposes = it.shell.read_with(it.cx, |shell, _| {
-        let tabs = shell.tabs.iter().map(|tab| tab.purpose);
+        let tabs = shell.tabs.iter().map(|tab| tab.purpose.clone());
         (tabs.collect::<Vec<_>>(), shell.tabs.active_position())
     });
     let expected = vec![

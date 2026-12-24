@@ -50,7 +50,8 @@ pub use self::{
     open_table::OpenQuery,
     problem::sentence,
     statement::SEARCHED_BYTES,
-    words::{count, grouped, one_line, time_since, time_taken},
+    view::line_numbers,
+    words::{count, grouped, one_line, short_count, size, time_since, time_taken},
     work::SHOWN_AFTER,
     workers::Workers,
 };

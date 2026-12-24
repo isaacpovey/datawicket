@@ -11,8 +11,11 @@ use gpui_component::input::Input;
 use super::{
     LookFor, OpenAs, Palette, PaletteEvent, Shown, commands::Command, search::Detail, ways::Way,
 };
-use crate::search_list::{
-    Leave, OpenInConsole, OpenSelected, SelectNext, SelectPrevious, Step, key_context,
+use crate::{
+    actions::OpenStructure,
+    search_list::{
+        Leave, OpenInConsole, OpenSelected, SelectNext, SelectPrevious, Step, key_context,
+    },
 };
 
 const WIDTH: Pixels = px(640.);
@@ -161,6 +164,7 @@ impl Palette {
                 let hint = |way: Way| match way.open_as {
                     OpenAs::Usual => format!("↵ {}", way.label),
                     OpenAs::Console => format!("⌘↵ {}", way.label),
+                    OpenAs::Structure => format!("⌥↵ {}", way.label),
                 };
                 ways.into_iter().flatten().map(hint).collect()
             }
@@ -248,6 +252,9 @@ impl Render for Palette {
             }))
             .on_action(cx.listener(|palette, _: &OpenInConsole, _, cx| {
                 palette.open_selected(OpenAs::Console, cx);
+            }))
+            .on_action(cx.listener(|palette, _: &OpenStructure, _, cx| {
+                palette.open_selected(OpenAs::Structure, cx);
             }))
             .on_action(cx.listener(|_, _: &Leave, _, cx| cx.emit(PaletteEvent::Leave)))
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(PaletteEvent::Leave)))

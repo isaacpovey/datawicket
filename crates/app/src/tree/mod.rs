@@ -18,15 +18,16 @@ use gpui::{
     Focusable, ScrollStrategy, SharedString, Task, UniformListScrollHandle,
 };
 
+pub use self::{
+    copied::is_understood_in_path,
+    keys::shortcuts,
+    outline::{Notation, Outline},
+    words::summary,
+};
 use self::{
     copied::{Part, copied, document_of, field_path},
     outline::{Branch, Fold, Inside, NodePath, Step, inside, value_at},
     words::type_beside,
-};
-pub use self::{
-    keys::shortcuts,
-    outline::{Notation, Outline},
-    words::summary,
 };
 use crate::{
     console::sentence,

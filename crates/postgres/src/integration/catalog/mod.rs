@@ -2,6 +2,7 @@ mod browse;
 mod connections;
 mod definition;
 mod describe;
+mod indexes;
 mod list;
 mod more_than_a_read;
 mod rights;

@@ -1,0 +1,437 @@
+//! What a table, collection, view or function is made of.
+
+mod ask;
+mod content;
+mod diagram;
+mod diagram_view;
+mod facts;
+mod keys;
+mod list_view;
+mod listing;
+mod panel;
+mod schema;
+#[cfg(test)]
+mod tests;
+mod trouble;
+mod view;
+mod words;
+
+use std::time::{Duration, Instant};
+
+use datawicket_core::{
+    catalog::{ObjectKind, ObjectRef},
+    connection::Connection,
+};
+use datawicket_runtime::ConnectionError;
+use gpui::{
+    App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, ListAlignment,
+    ListState, ScrollStrategy, SharedString, Subscription, Task, UniformListScrollHandle, Window,
+    px,
+};
+use gpui_component::input::{EditorState, InputEvent, InputState, Search};
+use tokio::task::JoinError;
+
+pub use self::keys::shortcuts;
+use self::{
+    ask::Asked,
+    content::{Content, Page},
+    listing::{Listing, Row},
+    trouble::{Remedy, Trouble},
+};
+use crate::{
+    console::{SHOWN_AFTER, is_same_place},
+    palette::{OpenAs, OpenFound, Target},
+    search_list::Step,
+    services::{KnownConnection, Services},
+};
+
+/// How long the word "Copied" stays.
+const NOTE_TIME: Duration = Duration::from_secs(2);
+
+pub struct Structure {
+    services: Services,
+    /// As it was when the tab last asked it something. What is shown came from there.
+    connection: Connection,
+    object: ObjectRef,
+    shown: Option<Listing>,
+    /// Why there is nothing newer to show.
+    trouble: Option<Trouble>,
+    not_copied: Option<Trouble>,
+    loading: Option<Loading>,
+    copying: Copying,
+    search: Entity<InputState>,
+    search_box: SearchBox,
+    /// The definition or source. It can be selected, but not changed.
+    text: Entity<EditorState>,
+    list: FocusHandle,
+    scroll: UniformListScrollHandle,
+    /// The rows of the panel beside a table.
+    panel: ListState,
+    _subscriptions: [Subscription; 2],
+}
+
+struct Loading {
+    started: Instant,
+    waits_for: WaitsFor,
+    _work: Task<()>,
+    _shown_later: Task<()>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaitsFor {
+    Server,
+    /// Signing in to AWS happens there.
+    Browser,
+}
+
+enum Copying {
+    Nothing,
+    Asking {
+        _work: Task<()>,
+    },
+    /// Until the note about it goes away.
+    Copied {
+        _until: Task<()>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SearchBox {
+    Shown,
+    Hidden,
+}
+
+impl EventEmitter<OpenFound> for Structure {}
+
+/// Whether there is something to see beside the page, such as the tables that are linked to it.
+pub fn has_details(kind: ObjectKind) -> bool {
+    match kind {
+        ObjectKind::Table | ObjectKind::Collection => true,
+        ObjectKind::Database
+        | ObjectKind::Schema
+        | ObjectKind::View
+        | ObjectKind::MaterializedView
+        | ObjectKind::Function
+        | ObjectKind::Type => false,
+    }
+}
+
+impl Structure {
+    pub fn new(
+        (known, object): (&KnownConnection, ObjectRef),
+        services: Services,
+        (window, cx): (&mut Window, &mut Context<Self>),
+    ) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search this page"));
+        let language = known.engine.descriptor().language;
+        let text = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .language(keys::highlighting(language))
+                .searchable(true)
+                .folding(false)
+                .indent_guides(false)
+                .soft_wrap(false)
+        });
+        let typing = cx.subscribe(&search, |view, _, event: &InputEvent, cx| match event {
+            InputEvent::Change => view.filter(cx),
+            InputEvent::PressEnter { .. } | InputEvent::Focus | InputEvent::Blur => {}
+        });
+        let changes = cx.observe(&services.known, |view, _, cx| view.follow_connection(cx));
+        let mut view = Self {
+            connection: known.saved.clone(),
+            services,
+            object,
+            shown: None,
+            trouble: None,
+            not_copied: None,
+            loading: None,
+            copying: Copying::Nothing,
+            search,
+            search_box: SearchBox::Hidden,
+            text,
+            list: cx.focus_handle().tab_stop(true),
+            scroll: UniformListScrollHandle::new(),
+            panel: ListState::new(0, ListAlignment::Top, px(200.)),
+            _subscriptions: [typing, changes],
+        };
+        view.load((window, cx));
+        view
+    }
+
+    fn known<'a>(&self, cx: &'a App) -> Option<&'a KnownConnection> {
+        self.services.known.read(cx).find(self.connection.id)
+    }
+
+    fn name(&self) -> SharedString {
+        self.object.path.last().map(words::line).unwrap_or_default()
+    }
+
+    fn asked(&self) -> Asked {
+        Asked {
+            connections: self.services.connections.clone(),
+            connection: self.connection.id,
+            object: self.object.clone(),
+        }
+    }
+
+    /// Asks again. What is there stays until the answer comes.
+    fn load(&mut self, (window, cx): (&mut Window, &mut Context<Self>)) {
+        let Some(known) = self.known(cx) else {
+            return;
+        };
+        self.connection = known.saved.clone();
+        let loading = self.services.bridge.run(self.asked().content());
+        let work = cx.spawn_in(window, async move |view, cx| {
+            let loaded = loading.await;
+            // The tab may be closed by now.
+            view.update_in(cx, |view, window, cx| {
+                view.finish_loading(loaded, (window, cx));
+            })
+            .unwrap_or(());
+        });
+        self.wait_for((WaitsFor::Server, work), cx);
+    }
+
+    fn wait_for(&mut self, (waits_for, work): (WaitsFor, Task<()>), cx: &mut Context<Self>) {
+        self.loading = Some(Loading {
+            started: Instant::now(),
+            waits_for,
+            _work: work,
+            _shown_later: cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(SHOWN_AFTER).await;
+                view.update(cx, |_, cx| cx.notify()).unwrap_or(());
+            }),
+        });
+        cx.notify();
+    }
+
+    fn finish_loading(
+        &mut self,
+        loaded: Result<Result<Content, ConnectionError>, JoinError>,
+        (window, cx): (&mut Window, &mut Context<Self>),
+    ) {
+        self.loading = None;
+        self.not_copied = None;
+        self.trouble = match loaded {
+            Ok(Ok(content)) => {
+                self.show(content, (window, cx));
+                None
+            }
+            Ok(Err(error)) => Some(Trouble::of("It could not be read", &error)),
+            Err(panic) => Some(Trouble::failed("It could not be read", &panic.to_string())),
+        };
+        cx.notify();
+    }
+
+    fn show(&mut self, content: Content, (window, cx): (&mut Window, &mut Context<Self>)) {
+        let source = SharedString::from(content.answer.source.clone().unwrap_or_default());
+        self.text.update(cx, |text, cx| {
+            // Setting it again would lose what is selected in it.
+            if text.value() != source {
+                text.set_value(source, window, cx);
+            }
+        });
+        match &mut self.shown {
+            Some(shown) => shown.replace(content),
+            None => {
+                let mut listing = Listing::new(content);
+                listing.search(&self.search.read(cx).value());
+                self.shown = Some(listing);
+                if self.list.is_focused(window) {
+                    self.take_keyboard(window, cx);
+                }
+            }
+        }
+        self.listed_again();
+    }
+
+    /// The panel measures its rows once, and these are others.
+    fn listed_again(&self) {
+        let constraints = self.shown.as_ref().map_or(0, |it| it.constraints.len());
+        self.panel.reset(panel::rows(constraints));
+    }
+
+    /// Nothing is asked again on its own. What came from the settings before is no longer true.
+    fn follow_connection(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
+        self.trouble = match self.known(cx) {
+            Some(now) if is_same_place(&self.connection, &now.saved) => return,
+            Some(_) => Some(Trouble::connection_changed()),
+            None => Some(Trouble::connection_deleted()),
+        };
+        self.shown = None;
+        self.loading = None;
+        self.not_copied = None;
+        self.copying = Copying::Nothing;
+    }
+
+    fn put_right(&mut self, remedy: &Remedy, (window, cx): (&mut Window, &mut Context<Self>)) {
+        match remedy {
+            Remedy::LoadAgain | Remedy::Reconnect => self.load((window, cx)),
+            Remedy::CopyAgain => self.copy_as_sql(cx),
+            Remedy::SignInToAws(profile) => self.sign_in_to_aws(profile.clone(), (window, cx)),
+        }
+    }
+
+    /// In the browser. Asks the server again afterwards.
+    fn sign_in_to_aws(&mut self, profile: String, (window, cx): (&mut Window, &mut Context<Self>)) {
+        let signing_in = (self.services.sign_in_to_aws)(profile);
+        let signing_in = self.services.bridge.run(signing_in);
+        let work = cx.spawn_in(window, async move |view, cx| {
+            let reason = match signing_in.await {
+                Ok(Ok(())) => None,
+                Ok(Err(error)) => Some(error.to_string()),
+                Err(panic) => Some(panic.to_string()),
+            };
+            view.update_in(cx, |view, window, cx| match reason {
+                None => view.load((window, cx)),
+                Some(reason) => {
+                    view.loading = None;
+                    view.trouble = Some(Trouble::failed("Could not sign in to AWS", &reason));
+                    cx.notify();
+                }
+            })
+            .unwrap_or(());
+        });
+        self.wait_for((WaitsFor::Browser, work), cx);
+    }
+
+    /// What is on the page when it has the source, or else what the server makes of the table.
+    fn copy_as_sql(&mut self, cx: &mut Context<Self>) {
+        let source = self.shown.as_ref().map(|it| &it.content.answer.source);
+        if let Some(Some(source)) = source {
+            return self.finish_copying(source.clone(), cx);
+        }
+        let asking = self.services.bridge.run(self.asked().source());
+        let work = cx.spawn(async move |view, cx| {
+            let answer = asking.await;
+            view.update(cx, |view, cx| {
+                let trouble = match answer {
+                    Ok(Ok(Some(source))) => return view.finish_copying(source, cx),
+                    Ok(Ok(None)) => Trouble::has_no_source(&view.name()),
+                    Ok(Err(error)) => Trouble::of("Nothing was copied", &error),
+                    Err(panic) => Trouble::failed("Nothing was copied", &panic.to_string()),
+                };
+                view.copying = Copying::Nothing;
+                view.not_copied = Some(trouble.about_copying());
+                cx.notify();
+            })
+            .unwrap_or(());
+        });
+        self.copying = Copying::Asking { _work: work };
+        cx.notify();
+    }
+
+    fn finish_copying(&mut self, source: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(source));
+        self.not_copied = None;
+        let until = cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(NOTE_TIME).await;
+            view.update(cx, |view, cx| {
+                view.copying = Copying::Nothing;
+                cx.notify();
+            })
+            .unwrap_or(());
+        });
+        self.copying = Copying::Copied { _until: until };
+        cx.notify();
+    }
+
+    fn page(&self) -> Option<Page> {
+        Some(self.shown.as_ref()?.page)
+    }
+
+    fn turn_to(&mut self, page: Page, (window, cx): (&mut Window, &mut Context<Self>)) {
+        if let Some(shown) = &mut self.shown {
+            shown.turn_to(page);
+        }
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.take_keyboard(window, cx);
+        cx.notify();
+    }
+
+    /// Gives the keyboard to what is on the page.
+    fn take_keyboard(&self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.page().is_some_and(Page::is_text) {
+            true => self.text.update(cx, |text, cx| text.focus(window, cx)),
+            false => self.list.focus(window, cx),
+        }
+    }
+
+    fn filter(&mut self, cx: &mut Context<Self>) {
+        let typed = self.search.read(cx).value();
+        if let Some(shown) = &mut self.shown {
+            shown.search(&typed);
+        }
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.listed_again();
+        cx.notify();
+    }
+
+    /// A definition is searched by its editor, which goes from one place to the next.
+    fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.page() {
+            None => {}
+            Some(page) if page.is_text() => {
+                self.take_keyboard(window, cx);
+                cx.defer_in(window, |_, window, cx| {
+                    window.dispatch_action(Box::new(Search), cx);
+                });
+            }
+            Some(_) => {
+                self.search_box = SearchBox::Shown;
+                self.search
+                    .update(cx, |search, cx| search.focus(window, cx));
+                cx.notify();
+            }
+        }
+    }
+
+    fn stop_searching(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_box = SearchBox::Hidden;
+        self.search
+            .update(cx, |search, cx| search.set_value("", window, cx));
+        self.filter(cx);
+        self.take_keyboard(window, cx);
+    }
+
+    fn step(&mut self, step: Step, cx: &mut Context<Self>) {
+        let Some(shown) = &mut self.shown else {
+            return;
+        };
+        shown.step(step);
+        if let Some(position) = shown.position() {
+            self.scroll
+                .scroll_to_item(position, ScrollStrategy::Nearest);
+        }
+        cx.notify();
+    }
+
+    fn select(&mut self, row: Row, cx: &mut Context<Self>) {
+        if let Some(shown) = &mut self.shown {
+            shown.select(row);
+            cx.notify();
+        }
+    }
+
+    /// What the selected column points to.
+    fn open_linked(&self, cx: &mut Context<Self>) {
+        let linked = self.shown.as_ref().and_then(Listing::points_to);
+        if let Some(object) = linked {
+            self.open(object.clone(), cx);
+        }
+    }
+
+    fn open(&self, object: ObjectRef, cx: &mut Context<Self>) {
+        cx.emit(OpenFound {
+            target: Target::Object(self.connection.id, object),
+            open_as: OpenAs::Structure,
+        });
+    }
+
+    /// Something that ends sooner would only flicker.
+    fn visible_wait(&self) -> Option<WaitsFor> {
+        let loading = self.loading.as_ref()?;
+        (loading.started.elapsed() >= SHOWN_AFTER).then_some(loading.waits_for)
+    }
+}

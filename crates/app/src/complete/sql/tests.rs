@@ -5,8 +5,6 @@ mod table;
 
 use std::time::{Duration, Instant};
 
-use datawicket_core::catalog::{Index, ObjectDetail};
-
 use super::*;
 use crate::complete::{
     Insertion, Subject,
@@ -192,33 +190,10 @@ fn what_is_not_in_the_catalog_has_no_name() {
     }
 }
 
-fn index(name: &str, columns: &str) -> Index {
-    Index {
-        name: name.to_owned(),
-        definition: format!("CREATE INDEX {name} ON public.orders USING btree {columns}"),
-        unique: false,
-        size_bytes: None,
-        scans: None,
-    }
-}
-
 #[test]
 fn a_card_says_what_to_know_about_a_column() {
     let catalog = Catalog::new(shop::data());
-    let detail = TableDetail::new(ObjectDetail {
-        object: shop::table("public.orders"),
-        comment: Some("What people bought".to_owned()),
-        fields: vec![],
-        indexes: vec![
-            index("orders_pkey", "(id)"),
-            index("orders_status_placed_idx", "(status, placed_at)"),
-            index("orders_open_idx", "(placed_at) WHERE (status = 'paid')"),
-            index("orders_covering_idx", "(placed_at) INCLUDE (status)"),
-        ],
-        relations: vec![],
-        constraints: vec![],
-        sampled_documents: None,
-    });
+    let detail = TableDetail::new(shop::orders_detail());
     let of = |name: &str, detail| {
         let subject = Subject::Column {
             table: shop::table("public.orders"),

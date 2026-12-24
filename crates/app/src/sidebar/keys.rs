@@ -1,6 +1,7 @@
 use gpui::{Action, KeyBinding, actions};
 
 use super::landing::Direction;
+use crate::actions::OpenStructure;
 
 actions!(
     sidebar,
@@ -34,6 +35,7 @@ pub fn shortcuts() -> Vec<KeyBinding> {
         KeyBinding::new("right", Unfold, list),
         KeyBinding::new("left", FoldUp, list),
         KeyBinding::new("enter", OpenSelected, list),
+        KeyBinding::new("alt-enter", OpenStructure, list),
         KeyBinding::new("cmd-e", EditConnection, list),
         KeyBinding::new("f2", Rename, list),
         KeyBinding::new("cmd-d", Duplicate, list),

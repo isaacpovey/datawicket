@@ -244,6 +244,7 @@ fn names_from_earlier_runs_go_first(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_card_asks_the_server_for_indexes_once(cx: &mut TestAppContext) {
     let world = with_shop(Environment::Development);
+    *world.database.details.lock().unwrap() = vec![shop::orders_detail()];
     let mut open = open(&world, "", cx);
     open.connect();
     for _ in 0..2 {

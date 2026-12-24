@@ -9,7 +9,7 @@ use std::{
 use async_trait::async_trait;
 use datawicket_core::{
     browse::{BrowseRequest, Page},
-    catalog::{CatalogObject, CompletionData, Index, ObjectDetail, ObjectRef},
+    catalog::{CatalogObject, CompletionData, ObjectDetail, ObjectRef},
     connection::{Connection, EngineId, TabId},
     edit::{PlannedEdit, RowEdit},
     engine::{
@@ -39,7 +39,13 @@ pub struct FakeDatabase {
     /// While it is set, answers about names stay on their way.
     pub holds_names: watch::Sender<bool>,
     pub connects: Mutex<usize>,
+    /// What it knows about its objects, and the source of each one it has that of.
+    pub details: Mutex<Vec<ObjectDetail>>,
+    pub sources_of: Mutex<Vec<(ObjectRef, String)>>,
+    /// Everything it was asked to describe.
     pub described: Mutex<Vec<ObjectRef>>,
+    /// While it is set, answers about one object stay on their way.
+    pub holds_details: watch::Sender<bool>,
     /// Why connecting fails. Signing in to AWS puts it right.
     pub refuses: Mutex<Option<EngineError>>,
     /// AWS profiles.
@@ -184,6 +190,11 @@ impl FakeSession {
     }
 }
 
+async fn released(holds: &watch::Sender<bool>) {
+    let mut holds = holds.subscribe();
+    holds.wait_for(|holds| !holds).await.unwrap();
+}
+
 fn unsupported<T>() -> Result<T, EngineError> {
     Err(EngineError::Unsupported("fake".to_owned()))
 }
@@ -323,22 +334,10 @@ impl Session for FakeSession {
 
     async fn describe(&self, object: &ObjectRef) -> Result<ObjectDetail, EngineError> {
         self.0.described.lock().unwrap().push(object.clone());
-        let name = "orders_status_placed_idx";
-        Ok(ObjectDetail {
-            object: object.clone(),
-            comment: None,
-            fields: vec![],
-            indexes: vec![Index {
-                name: name.to_owned(),
-                definition: format!("CREATE INDEX {name} ON orders USING btree (status)"),
-                unique: false,
-                size_bytes: None,
-                scans: None,
-            }],
-            relations: vec![],
-            constraints: vec![],
-            sampled_documents: None,
-        })
+        let details = self.0.details.lock().unwrap().clone();
+        released(&self.0.holds_details).await;
+        let detail = details.into_iter().find(|it| it.object == *object);
+        detail.map_or_else(unsupported, Ok)
     }
 
     async fn completion_data(
@@ -346,13 +345,15 @@ impl Session for FakeSession {
         _: Option<&[ObjectRef]>,
     ) -> Result<CompletionData, EngineError> {
         let names = self.0.names.lock().unwrap().clone();
-        let mut holds_names = self.0.holds_names.subscribe();
-        holds_names.wait_for(|holds| !holds).await.unwrap();
+        released(&self.0.holds_names).await;
         names.map_or_else(unsupported, Ok)
     }
 
-    async fn definition(&self, _: &ObjectRef) -> Result<Option<String>, EngineError> {
-        unsupported()
+    async fn definition(&self, object: &ObjectRef) -> Result<Option<String>, EngineError> {
+        let sources = self.0.sources_of.lock().unwrap().clone();
+        released(&self.0.holds_details).await;
+        let source = sources.into_iter().find(|(of, _)| of == object);
+        Ok(source.map(|(_, source)| source))
     }
 
     async fn browse(&self, _: &BrowseRequest) -> Result<Page, EngineError> {

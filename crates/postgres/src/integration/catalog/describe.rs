@@ -1,6 +1,7 @@
 use datawicket_core::{
     catalog::{
-        Constraint, Field, ObjectDetail, ObjectKind, ObjectRef, Relation, RelationSource, TypeShare,
+        Constraint, Field, Index, IndexKey, ObjectDetail, ObjectKind, ObjectRef, PathKind,
+        Relation, RelationSource, TypeShare,
     },
     engine::EngineError,
 };
@@ -14,6 +15,7 @@ on_each_version!(
     what_is_not_there,
     completion,
     comments,
+    a_table_that_became_a_view,
     an_answer_too_large
 );
 
@@ -23,6 +25,10 @@ const HOSTILE: &str = r#"x"; drop table orders; --"#;
 impl Shop {
     async fn describe(&self, object: &ObjectRef) -> ObjectDetail {
         self.session.describe(object).await.unwrap()
+    }
+
+    pub(super) async fn indexes(&self, of: &ObjectRef) -> Vec<Index> {
+        self.describe(of).await.indexes.unwrap()
     }
 }
 
@@ -37,6 +43,8 @@ fn field(name: &str, type_name: &str) -> Field {
         default: None,
         in_primary_key: false,
         presence: 1.0,
+        path_kind: PathKind::OneField,
+        mixed: None,
         examples: vec![],
         range: None,
         allowed_values: vec![],
@@ -66,6 +74,7 @@ async fn tables(server: Server) {
     what_belongs_to_orders(&shop).await;
     orders_in_billing(&shop).await;
     constraints_of_billing_orders(&shop).await;
+    what_indexes_are_on(&shop).await;
     composite_keys(&shop).await;
     partitions(&shop).await;
 }
@@ -98,6 +107,8 @@ async fn orders_in_public(shop: &Shop) {
     );
     assert!(orders.fields[8].nullable);
     assert_eq!(orders.sampled_documents, None);
+    assert!(orders.estimated_rows > Some(0));
+    assert!(orders.size_bytes > Some(0));
 }
 
 async fn what_belongs_to_orders(shop: &Shop) {
@@ -112,10 +123,10 @@ async fn what_belongs_to_orders(shop: &Shop) {
             "shipments_order_id_fkey",
         ]
     );
-    let indexes: Vec<_> = orders
-        .indexes
+    let on_orders = orders.indexes.unwrap();
+    let indexes: Vec<_> = on_orders
         .iter()
-        .map(|index| (&*index.name, index.unique))
+        .map(|index| (&*index.name, index.enforces.is_some()))
         .collect();
     assert_eq!(
         indexes,
@@ -126,12 +137,12 @@ async fn what_belongs_to_orders(shop: &Shop) {
             ("orders_status_placed_idx", false),
         ]
     );
-    let note = &orders.indexes[2];
+    let note = &on_orders[2];
     assert_eq!(
         note.definition,
         "CREATE INDEX orders_note_trgm_idx ON public.orders USING gin (note gin_trgm_ops)"
     );
-    assert_eq!(note.scans, Some(0));
+    assert_eq!(note.scans.map(|scans| scans.count), Some(0));
     assert!(note.size_bytes > Some(0));
     assert_eq!(
         orders.constraints,
@@ -200,6 +211,68 @@ async fn constraints_of_billing_orders(shop: &Shop) {
     assert_eq!(names, ["net, or nothing", "old_rows"]);
 }
 
+async fn what_indexes_are_on(shop: &Shop) {
+    let of = async |schema: &str, name: &str| {
+        let indexes = shop.indexes(&table(schema, name)).await.into_iter();
+        let on = |index: Index| {
+            let name = |key| match key {
+                IndexKey::Field(name) => name,
+                IndexKey::Expression => "?".to_owned(),
+                key @ (IndexKey::Text(_) | IndexKey::Wildcard { .. }) => panic!("{key:?}"),
+            };
+            let keys: Vec<_> = index.keys.into_iter().map(name).collect();
+            (index.summary, keys.join(", "))
+        };
+        indexes.map(on).collect::<Vec<_>>()
+    };
+    let expected = |expected: &[(&str, &str)]| -> Vec<_> {
+        let owned = |(summary, fields): &(&str, &str)| ((*summary).into(), (*fields).into());
+        expected.iter().map(owned).collect()
+    };
+    assert_eq!(
+        of("public", "orders").await,
+        expected(&[
+            ("(id)", "id"),
+            ("(customer_id)", "customer_id"),
+            ("gin (note gin_trgm_ops)", "note"),
+            ("(status, placed_at DESC)", "status, placed_at"),
+        ])
+    );
+    assert_eq!(
+        of("billing", "orders").await[1..],
+        expected(&[(
+            "(lower(reference)) INCLUDE (net) WHERE (net > (0)::numeric)",
+            "?"
+        )])
+    );
+    assert_eq!(
+        of(ODD, "Order Lines").await,
+        expected(&[(r#"("Order Id", "line.no")"#, "Order Id, line.no")])
+    );
+    assert_eq!(
+        of("public", "visits").await[1],
+        ("(visitor)".to_owned(), "visitor".to_owned())
+    );
+}
+
+async fn a_table_that_became_a_view(server: Server) {
+    let shop = Shop::empty(server).await;
+    let replace = "create table totals (id int); drop table totals; create view totals as select 1";
+    shop.admin.batch_execute(replace).await.unwrap();
+    let as_table = table("public", "totals");
+    let described = shop.session.describe(&as_table).await.unwrap_err();
+    let defined = shop.session.definition(&as_table).await.unwrap_err();
+    for gone in [described, defined] {
+        let is_gone = |code: &str| code == "42P01";
+        assert!(
+            matches!(&gone, EngineError::Query { code: Some(code), .. } if is_gone(code)),
+            "{gone:?}"
+        );
+    }
+    let as_view = object(ObjectKind::View, "public", "totals");
+    assert_eq!(shop.describe(&as_view).await.fields.len(), 1);
+}
+
 async fn composite_keys(shop: &Shop) {
     let lines = shop.describe(&table(ODD, "Order Lines")).await;
     let keys: Vec<_> = lines
@@ -236,10 +309,8 @@ async fn partitions(shop: &Shop) {
     let visits = shop.describe(&table("public", "visits")).await;
     assert_eq!(visits.fields.len(), 3);
     assert_eq!(relation_names(&visits), ["visits_store_id_fkey"]);
-    assert_eq!(
-        (visits.indexes[0].size_bytes, visits.indexes[0].scans),
-        (None, None)
-    );
+    let on_visits = visits.indexes.unwrap();
+    assert_eq!((on_visits[0].size_bytes, on_visits[0].scans), (None, None));
     let bookings = shop.describe(&table("public", "bookings")).await;
     assert_eq!(
         bookings.constraints[0].definition,
@@ -266,7 +337,7 @@ async fn views(server: Server) {
     );
     let by_day = object(ObjectKind::MaterializedView, "public", "orders_by_day");
     let by_day = shop.describe(&by_day).await;
-    assert_eq!(by_day.indexes[0].name, "orders_by_day_key");
+    assert_eq!(by_day.indexes.unwrap()[0].name, "orders_by_day_key");
 }
 
 async fn what_is_not_there(server: Server) {
@@ -329,6 +400,13 @@ async fn completion(server: Server) {
     assert_eq!(signature("billing.next_reference"), Some(("", "text")));
     assert_eq!(signature("now"), Some(("", "timestamp with time zone")));
     assert_eq!(signature("stamp"), None, "only a trigger can call it");
+    let listed = shop.session.catalog().await.unwrap().into_iter();
+    let functions = listed
+        .map(|it| it.object)
+        .filter(|it| it.kind == ObjectKind::Function);
+    assert_eq!(all.own_functions, functions.collect::<Vec<_>>());
+    let stamp = object(ObjectKind::Function, "public", "stamp()");
+    assert!(all.own_functions.contains(&stamp));
 
     let orders = [table("public", "orders"), table("public", "missing")];
     let some = shop.session.completion_data(Some(&orders)).await.unwrap();

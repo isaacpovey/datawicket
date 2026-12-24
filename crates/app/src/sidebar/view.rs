@@ -19,7 +19,7 @@ use super::{
     navigation,
 };
 use crate::{
-    actions::{NewConnection, NewFolder, button_for},
+    actions::{NewConnection, NewFolder, OpenStructure, button_for},
     shell::{TITLE_BAR_HEIGHT, drag_area},
 };
 
@@ -100,6 +100,7 @@ impl Sidebar {
             .on_action(cx.listener(|sidebar, _: &Unfold, _, cx| sidebar.unfold(cx)))
             .on_action(cx.listener(|sidebar, _: &FoldUp, _, cx| sidebar.fold_up(cx)))
             .on_action(cx.listener(|sidebar, _: &OpenSelected, _, cx| sidebar.activate(cx)))
+            .on_action(cx.listener(|sidebar, _: &OpenStructure, _, cx| sidebar.open_structure(cx)))
             .on_action(cx.listener(|sidebar, _: &EditConnection, _, cx| sidebar.edit(cx)))
             .on_action(cx.listener(|sidebar, _: &Rename, window, cx| sidebar.rename(window, cx)))
             .on_action(cx.listener(|sidebar, _: &Duplicate, _, cx| sidebar.duplicate(cx)))

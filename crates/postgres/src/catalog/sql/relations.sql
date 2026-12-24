@@ -1,3 +1,4 @@
+-- $1 relation, or null for all.
 -- Sizes come from pg_class, because pg_total_relation_size waits for a table that someone has locked
 with pages as (
     select oid as owner, relpages from pg_catalog.pg_class where relkind in ('r', 'm')
@@ -42,7 +43,8 @@ select
 from pg_catalog.pg_class c
 join pg_catalog.pg_namespace n on n.oid = c.relnamespace
 left join storage on storage.shown = c.oid
-where c.relkind in ('r', 'p', 'v', 'm', 'f')
+where ($1 is null or c.oid = $1)
+    and c.relkind in ('r', 'p', 'v', 'm', 'f')
     and not c.relispartition
     and not pg_catalog.starts_with(n.nspname::text, 'pg_')
     and n.nspname <> 'information_schema'

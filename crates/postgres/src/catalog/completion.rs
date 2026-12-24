@@ -1,9 +1,12 @@
-use datawicket_core::catalog::{CompletionData, CompletionObject, FunctionSignature, ObjectRef};
+use datawicket_core::catalog::{
+    CompletionData, CompletionObject, FunctionSignature, ObjectKind, ObjectRef,
+};
 use tokio_postgres::{Row, types::Type};
 
 use super::{
     describe::{COLUMNS, FOREIGN_KEYS, field, foreign_key, owner},
     error::CatalogError,
+    list::{FUNCTIONS, named},
     read::{Parameter, Query, ReadOnly, SearchPath},
 };
 use crate::connection::Connection;
@@ -28,16 +31,21 @@ pub(crate) async fn completion_data(
     let without_defaults: [Parameter<'_>; 2] =
         [(&relations, Type::OID_ARRAY), (&false, Type::BOOL)];
     let relations: [Parameter<'_>; 1] = [(&relations, Type::OID_ARRAY)];
+    let any = None::<&str>;
+    let every_function: [Parameter<'_>; 3] =
+        [(&any, Type::TEXT), (&any, Type::TEXT), (&any, Type::TEXT)];
     let read_with = |sql, parameters| answers.rows(Query { sql, parameters });
     let answered = async {
         tokio::try_join!(
             read_with(COLUMNS, &without_defaults),
             read_with(FOREIGN_KEYS, &relations),
             read_with(include_str!("sql/signatures.sql"), &[]),
+            read_with(FUNCTIONS, &every_function),
             read_with(SEARCH_PATH, &[]),
         )
     };
-    let (columns, foreign_keys, functions, search_path) = read.server.wait(answered).await?;
+    let (columns, foreign_keys, functions, own_functions, search_path) =
+        read.server.wait(answered).await?;
     let search_path = search_path.first().map(|row| row.try_get(0)).transpose()?;
     Ok(CompletionData {
         search_path: search_path.unwrap_or_default(),
@@ -47,6 +55,10 @@ pub(crate) async fn completion_data(
             .map(foreign_key)
             .collect::<Result<_, _>>()?,
         functions: functions.iter().map(signature).collect::<Result<_, _>>()?,
+        own_functions: own_functions
+            .iter()
+            .map(|row| Ok(named(ObjectKind::Function, row)?.object))
+            .collect::<Result<_, CatalogError>>()?,
     })
 }
 

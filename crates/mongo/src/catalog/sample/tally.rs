@@ -1,9 +1,10 @@
 use std::mem;
 
+use datawicket_core::catalog::PathKind;
 use indexmap::IndexMap;
 use mongodb::bson::RawDocument;
 
-use super::values::{Sampled, Values, share};
+use super::values::{Path, Sampled, Values};
 
 /// How many names a path has at most.
 pub(super) const MAX_DEPTH: usize = 8;
@@ -12,11 +13,13 @@ const MAX_NAMES: usize = 200;
 const ANY_NAME: &str = "*";
 /// What everything kept from one sample may take.
 pub(super) const MAX_BYTES: usize = 16 * 1024 * 1024;
-/// About what a field takes besides its path and examples, with its counts of each type.
-const FIELD_BYTES: usize = 1024;
+/// About what a field takes besides its path and examples, with its counts of each type and a bit
+/// for each document.
+const FIELD_BYTES: usize = 2048;
 
 /// Counts what a sample holds one document at a time, so that no document is kept.
 pub(super) struct Tally {
+    count: u16,
     documents: Documents,
     space: Space,
 }
@@ -26,6 +29,8 @@ pub(super) struct Space(usize);
 /// Where in a document something is.
 pub(super) struct Place<'a> {
     pub space: &'a mut Space,
+    /// The number of the whole one.
+    pub document: u16,
     pub depth: usize,
     pub path_bytes: usize,
 }
@@ -33,8 +38,6 @@ pub(super) struct Place<'a> {
 /// The documents at one path: the whole ones, or those that one field holds.
 #[derive(Default)]
 pub(super) struct Documents {
-    count: u32,
-    not_empty: u32,
     names: Names,
 }
 
@@ -46,6 +49,7 @@ enum Names {
 impl Default for Tally {
     fn default() -> Self {
         Self {
+            count: 0,
             documents: Documents::default(),
             space: Space(MAX_BYTES),
         }
@@ -56,14 +60,16 @@ impl Tally {
     pub(super) fn add(&mut self, document: &RawDocument) {
         let place = Place {
             space: &mut self.space,
+            document: self.count,
             depth: 1,
             path_bytes: 0,
         };
         self.documents.add(document, place);
+        self.count += 1;
     }
 
     pub(super) fn count(&self) -> u32 {
-        self.documents.count
+        self.count.into()
     }
 
     pub(super) fn bytes(&self) -> usize {
@@ -72,7 +78,8 @@ impl Tally {
 
     /// Each field comes before the ones inside it.
     pub(super) fn into_fields(self) -> Vec<Sampled> {
-        self.documents.into_fields(&[])
+        let count = self.count();
+        self.documents.into_fields(&Path::default(), count)
     }
 }
 
@@ -106,8 +113,6 @@ impl Place<'_> {
 
 impl Documents {
     pub(super) fn add(&mut self, document: &RawDocument, mut place: Place<'_>) {
-        self.count += 1;
-        self.not_empty += u32::from(!document.is_empty());
         let mut index = 0;
         // Nothing can be found behind a broken field
         for element in document.iter_elements().map_while(Result::ok) {
@@ -132,8 +137,6 @@ impl Documents {
     }
 
     pub(super) fn merge(&mut self, other: Self) {
-        self.count += other.count;
-        self.not_empty += other.not_empty;
         match other.names {
             Names::Ids(values) => {
                 let mut ids = mem::take(&mut self.names).into_ids();
@@ -152,20 +155,22 @@ impl Documents {
         }
     }
 
-    pub(super) fn into_fields(self, path: &[String]) -> Vec<Sampled> {
-        let count = self.count;
-        let inside = |name: String| [path, &[name]].concat();
+    pub(super) fn into_fields(self, path: &Path, documents: u32) -> Vec<Sampled> {
+        let inside = |name: String| Path {
+            names: [&*path.names, &[name]].concat(),
+            ..*path
+        };
         match self.names {
             Names::Ids(values) => {
-                values.into_fields(inside(ANY_NAME.to_owned()), share(self.not_empty, count))
+                let path = Path {
+                    kind: PathKind::MergedNames,
+                    ..inside(ANY_NAME.to_owned())
+                };
+                values.into_fields(path, documents)
             }
             Names::Fields(fields) => fields
                 .into_iter()
-                .flat_map(|(name, values)| {
-                    // A broken document can hold a field twice
-                    let presence = share(values.count().min(count), count);
-                    values.into_fields(inside(name), presence)
-                })
+                .flat_map(|(name, values)| values.into_fields(inside(name), documents))
                 .collect(),
         }
     }
