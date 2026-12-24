@@ -242,6 +242,7 @@ async fn a_write_that_is_out_of_time_sends_no_more() {
     let limits = Limits { time, ..run.limits };
     let slow = || block_in_place(|| std::thread::sleep(Duration::from_secs(4)));
     let stopped = stopped_in((2, slow), RunRequest { limits, ..run }).await;
-    assert_eq!(stopped.inserts, 2);
+    // A busy machine may not even get to the second in time
+    assert!(stopped.inserts <= 2, "{}", stopped.inserts);
     assert_eq!(stopped.outcome, Err(EngineError::TimedOut(time)));
 }

@@ -64,6 +64,24 @@ async fn an_id_that_is_made_is_part_of_the_source() {
     }
 }
 
+/// JavaScript lists such names first, so an id before them could not be shown.
+#[tokio::test]
+async fn an_id_that_is_made_comes_after_names_that_are_numbers() {
+    for source in [
+        "db.carts.insertOne({ name: 'cart', '10': 1, '0': 'first' })",
+        "db.carts.insertMany([{ name: 'cart', '10': 1, '0': 'first' }])",
+        "db.carts.bulkWrite([{ insertOne: { document: { name: 'cart', '10': 1, '0': 'first' } } }])",
+    ] {
+        let Insert { approved, sent, .. } = insert(source).await;
+        let names: Vec<_> = sent[0].keys().map(String::as_str).collect();
+        assert_eq!(names, ["0", "10", "_id", "name"], "{source}");
+        let id = sent[0].get_object_id("_id").unwrap();
+        let shown =
+            format!("{{ \"0\": \"first\", \"10\": 1, _id: ObjectId(\"{id}\"), name: \"cart\" }}");
+        assert!(approved.contains(&shown), "{approved}");
+    }
+}
+
 #[tokio::test]
 async fn a_long_source_is_cut_only_after_it_is_approved() {
     let source = "db.carts.insertOne({ _id: 1, text: 'é'.repeat(100_000), last: 7 })";

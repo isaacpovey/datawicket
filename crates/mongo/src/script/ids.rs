@@ -2,6 +2,8 @@ use datawicket_core::value::Value;
 use datawicket_js::HostCall;
 use mongodb::bson::oid::ObjectId;
 
+use crate::value::is_listed_first;
+
 pub(super) const ID: &str = "_id";
 
 /// Gives every new document of a call its id. The server would make one too, but does not say
@@ -21,12 +23,15 @@ pub(super) fn add_ids(call: &mut HostCall) {
     }
 }
 
+/// The id comes first, but for the names that every object lists before it. The server stores it
+/// as the first field either way.
 fn add_id(document: &mut Value) {
     if let Value::Document(fields) = document
         && !fields.iter().any(|(name, _)| name == ID)
     {
         let id = Value::ObjectId(ObjectId::new().bytes());
-        fields.insert(0, (ID.to_owned(), id));
+        let before = fields.iter().take_while(|(name, _)| is_listed_first(name));
+        fields.insert(before.count(), (ID.to_owned(), id));
     }
 }
 

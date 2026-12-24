@@ -6,7 +6,7 @@ mod tag;
 mod tests;
 
 pub use shell::to_shell_text;
-pub(crate) use shell::{quoted, shown};
+pub(crate) use shell::{is_listed_first, quoted, shown};
 pub(crate) use tag::DOUBLE;
 
 use datawicket_core::value::Value;

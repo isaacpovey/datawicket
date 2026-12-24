@@ -147,15 +147,19 @@ fn write_document(out: &mut Formatter<'_>, document: &Document) -> fmt::Result {
 /// JavaScript objects list names that are whole numbers first, in number order. A `Map` keeps
 /// any order, but mongosh stores one as an empty document when it is the whole document.
 fn object_keeps_order(document: &Document) -> bool {
-    let whole_number = |name: &String| {
-        name.parse()
-            .ok()
-            .filter(|number: &u32| number.to_string() == *name)
-    };
-    document
-        .keys()
-        .map(|name| whole_number(name).unwrap_or(u32::MAX))
-        .is_sorted()
+    document.keys().map(|name| place(name)).is_sorted()
+}
+
+/// Whether an object lists this name before the ones that are not numbers.
+pub(crate) fn is_listed_first(name: &str) -> bool {
+    place(name) < u32::MAX
+}
+
+fn place(name: &str) -> u32 {
+    let number = name.parse().ok();
+    number
+        .filter(|number: &u32| number.to_string() == name)
+        .unwrap_or(u32::MAX)
 }
 
 struct FieldName<'a>(&'a str);

@@ -3,6 +3,7 @@ use datawicket_core::{
     operation::Risk,
     value::Value,
 };
+use mongodb::bson::{Document, doc};
 
 use super::{super::on_each_version, Playground, UpTo, request};
 
@@ -10,6 +11,7 @@ on_each_version!(
     writes_answer_like_mongosh,
     failed_writes,
     large_writes,
+    a_made_id_is_stored_as_shown,
     values_keep_their_type
 );
 
@@ -210,6 +212,28 @@ async fn large_writes(version: &str) {
     assert!(matches!(ran.outcome, Err(EngineError::Query { .. })));
     assert_eq!(ran.done[&0].affected, Some(5));
     assert_eq!(playground.count("large").await, 45);
+}
+
+/// The shown source leaves the same document as the script did, with its id and all else.
+async fn a_made_id_is_stored_as_shown(version: &str) {
+    let playground = Playground::start(version).await;
+    let carts = playground.driver.database("activity");
+    let carts = carts.collection::<Document>("carts");
+    let cart = "{ name: 'cart', '10': 1, '0': 'first' }";
+    for source in [
+        format!("db.carts.insertOne({cart})"),
+        format!("db.carts.insertMany([{cart}])"),
+        format!("db.carts.bulkWrite([{{ insertOne: {{ document: {cart} }} }}])"),
+    ] {
+        let ran = playground.run(&source).await;
+        ran.value();
+        let stored = carts.find_one_and_delete(doc! {}).await.unwrap().unwrap();
+        let names: Vec<_> = stored.keys().map(String::as_str).collect();
+        assert_eq!(names, ["_id", "0", "10", "name"], "{source}");
+        playground.run(&ran.started[0].source).await.value();
+        let shown = carts.find_one_and_delete(doc! {}).await.unwrap().unwrap();
+        assert_eq!(shown, stored, "{source}");
+    }
 }
 
 const VALUES: &[(&str, &str)] = &[
