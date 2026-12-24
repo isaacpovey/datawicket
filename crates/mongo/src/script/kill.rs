@@ -14,7 +14,7 @@ use tokio::{
 use super::run::Run;
 
 const TIME_TO_END: Duration = Duration::from_secs(5);
-const TIME_TO_ANSWER: Duration = Duration::from_secs(2);
+pub(super) const TIME_TO_ANSWER: Duration = Duration::from_secs(2);
 const PAUSE: Duration = Duration::from_millis(100);
 
 impl Run {
@@ -41,11 +41,16 @@ impl Run {
         }
     }
 
-    async fn kill(&self) {
-        // Writes run on the primary, and reads where the connection says
+    /// Where commands of this run go: reads where the connection says, and writes to the primary.
+    pub(super) fn servers(&self) -> impl Iterator<Item = SelectionCriteria> {
         let primary = SelectionCriteria::ReadPreference(ReadPreference::Primary);
         let reads = self.client.selection_criteria().cloned();
-        for servers in reads.into_iter().chain([primary]) {
+        let reads = reads.filter(|reads| *reads != primary);
+        reads.into_iter().chain([primary])
+    }
+
+    async fn kill(&self) {
+        for servers in self.servers() {
             let killed = kill_by_comment(&self.client, &self.id, servers);
             // Some servers do not let everyone do this. The next look, or dropping the
             // connection, has to do then.

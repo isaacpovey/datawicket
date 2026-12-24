@@ -30,6 +30,7 @@ use super::{
     arguments::wrong,
     label::{Label, label},
     operations::Operations,
+    raw_cursors::RawCursors,
 };
 use crate::{
     catalog::{Call, javascript_in_any},
@@ -58,6 +59,7 @@ pub(super) struct Run {
     /// Scripts share the client's few connections with everything else.
     pub turns: Arc<Semaphore>,
     pub cursors: Arc<Semaphore>,
+    pub raw_cursors: RawCursors,
     /// Commands on their way. They outlive the script, which can stop at any time.
     pub sent: TaskTracker,
     /// Cancelled when the server did not end them in time.

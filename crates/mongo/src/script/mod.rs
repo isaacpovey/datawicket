@@ -14,6 +14,7 @@ mod methods;
 mod operations;
 mod perform;
 mod prepare;
+mod raw_cursors;
 mod results;
 mod run;
 mod schema;
@@ -46,6 +47,7 @@ use crate::error::Failures;
 use database::Database;
 use events::Events;
 use operations::Operations;
+use raw_cursors::RawCursors;
 use results::Results;
 use run::{Run, open_cursors, run_id};
 use types::Types;
@@ -85,6 +87,7 @@ impl Scripts {
         let (sender, receiver) = mpsc::channel(EVENT_BUFFER);
         let cancel = request.cancel.child_token();
         let events = Arc::new(Events::to(sender.clone(), cancel.clone()));
+        let cursors = open_cursors();
         let run = Run {
             client: connected.client,
             failures: connected.failures,
@@ -96,7 +99,8 @@ impl Scripts {
             deadline: Instant::now() + request.limits.time,
             operations: Operations::reporting_to(Arc::clone(&events)),
             turns: Arc::clone(&self.turns),
-            cursors: open_cursors(),
+            raw_cursors: RawCursors::sharing(Arc::clone(&cursors)),
+            cursors,
             sent: TaskTracker::new(),
             given_up: CancellationToken::new(),
             truncated: false.into(),
@@ -146,6 +150,7 @@ impl Script {
             never = self.watch(&sender) => never,
         };
         self.run.end_on_server().await;
+        self.run.close_raw_cursors().await;
         self.run.operations.close_all().await;
         let outcome = match outcome {
             Ok(()) if self.events.is_incomplete() => Err(ScriptError::Cancelled),

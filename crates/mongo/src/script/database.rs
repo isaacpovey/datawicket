@@ -15,6 +15,7 @@ use super::{
     label::is_database_name,
     methods::{method, unsupported},
     perform::{Answer, count, script_value},
+    raw_cursors::ReadsOn,
     run::{OnError, Request, Run, stop},
     schema::ok,
     target::{Call, Target, document},
@@ -26,6 +27,7 @@ use crate::{
 };
 
 const MEMBER: &str = "member";
+const TOO_MANY_CURSORS: &str = "runCommand opens too many cursors at once. Close some first";
 const OF_COLLECTION: [&str; 17] = [
     "capped",
     "changeStreamPreAndPostImages",
@@ -204,16 +206,23 @@ impl Database {
                 .wrong(&format!("cannot send the field {name}")));
         }
         let writes = Writes::by(&command);
+        let reads_on = ReadsOn::of(&command);
+        let run = Arc::clone(&self.run);
         let mut request = self.request(&call, vec![command]);
         database.clone_into(&mut request.database);
-        self.run
-            .ask(request, move |reply| {
-                Ok(Answer {
-                    affected: writes.count(reply)?,
-                    ..Answer::plain(script_value(reply.into())?)
-                })
+        let answer = self.run.ask(request, move |reply| {
+            let has_place = run.raw_cursors.follow(reads_on, reply);
+            Ok(Answer {
+                affected: writes.count(reply)?,
+                failure: (!has_place).then(|| TOO_MANY_CURSORS.to_owned()),
+                ..Answer::plain(script_value(reply.into())?)
             })
-            .await
+        });
+        let answer = answer.await;
+        if answer.is_err() {
+            self.run.close_extra_cursors().await;
+        }
+        answer
     }
 
     async fn create_collection(&self, mut call: Call) -> Result<Reply, HostError> {

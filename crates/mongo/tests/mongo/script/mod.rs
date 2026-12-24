@@ -1,6 +1,7 @@
 //! What a script would send, seen from the gate. The server here only knows which collections are
 //! views.
 
+mod cursors;
 mod ending;
 mod risk;
 mod shown;
