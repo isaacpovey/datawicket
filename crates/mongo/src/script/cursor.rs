@@ -1,4 +1,7 @@
-use std::{collections::VecDeque, sync::Arc};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+};
 
 use async_trait::async_trait;
 use datawicket_core::{engine::EngineError, value::Value};
@@ -8,10 +11,7 @@ use mongodb::{
     bson::{RawDocumentBuf, doc},
     raw_batch_cursor::{RawBatch, RawBatchCursor},
 };
-use tokio::{
-    sync::{Mutex, OwnedSemaphorePermit},
-    time::Instant,
-};
+use tokio::{sync::OwnedSemaphorePermit, time::Instant};
 
 use super::{
     arguments::wrong,
@@ -71,6 +71,9 @@ pub(super) struct Cursor {
 enum State {
     Waiting(Query),
     Reading(Box<Reading>),
+    /// Somebody waits for the server. A script waits for each call before it makes the next, so
+    /// a second reader never comes, and is refused if it does.
+    InUse,
     /// Read to the end, closed, or failed.
     Finished,
 }
@@ -91,13 +94,24 @@ impl Cursor {
         }
     }
 
-    async fn configure(&self, mut call: Call) -> Result<Reply, HostError> {
-        match &mut *self.state.lock().await {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Gives the state that was there.
+    fn replace(&self, state: State) -> State {
+        std::mem::replace(&mut *self.state(), state)
+    }
+
+    fn configure(&self, mut call: Call) -> Result<Reply, HostError> {
+        match &mut *self.state() {
             State::Waiting(query) => {
                 query.room.merge(self.run.room_for(&call)?);
                 query.set(&mut call)?;
             }
-            State::Reading(_) | State::Finished => return Err(already_read(call.method)),
+            State::Reading(_) | State::InUse | State::Finished => {
+                return Err(already_read(call.method));
+            }
         }
         Ok(self.itself())
     }
@@ -107,49 +121,57 @@ impl Cursor {
     }
 
     pub(super) async fn next(&self) -> Result<Option<Value>, HostError> {
-        let mut state = self.state.lock().await;
-        self.fill(&mut state).await?;
-        let State::Reading(reading) = &mut *state else {
+        let Some(mut reading) = self.filled().await? else {
             return Ok(None);
         };
-        let Some(document) = reading.documents.pop_front() else {
+        let index = reading.index;
+        let document = reading.documents.pop_front();
+        self.replace(State::Reading(reading));
+        let Some(document) = document else {
             return Ok(None);
         };
         let value = script_value((&*document).into())?;
-        self.run.operations.returned(reading.index, &value);
+        self.run.operations.returned(index, &value);
         Ok(Some(value))
     }
 
     /// Whether there is another document. Asks the server when none is left here.
     pub(super) async fn has_next(&self) -> Result<bool, HostError> {
-        let mut state = self.state.lock().await;
-        self.fill(&mut state).await?;
-        Ok(matches!(&*state, State::Reading(_)))
+        let reading = self.filled().await?;
+        let has_next = reading.is_some();
+        self.replace(reading.map_or(State::Finished, State::Reading));
+        Ok(has_next)
     }
 
-    /// Leaves the cursor reading with at least one document, or finished. A script that is
-    /// stopped meanwhile leaves it finished too.
-    async fn fill(&self, state: &mut State) -> Result<(), HostError> {
-        let mut reading = match std::mem::replace(state, State::Finished) {
-            State::Waiting(query) => self.open(query).await?,
-            State::Reading(reading) => Some(reading),
-            State::Finished => None,
+    /// Takes the cursor out with at least one document. Without one it is finished, and it is
+    /// after an error too.
+    async fn filled(&self) -> Result<Option<Box<Reading>>, HostError> {
+        let filled = match self.replace(State::InUse) {
+            State::Waiting(query) => self.open(query).await,
+            State::Reading(reading) => Ok(Some(reading)),
+            State::Finished => Ok(None),
+            State::InUse => return Err(wrong("a cursor", "is being read")),
         };
-        while let Some(current) = reading {
-            if !current.documents.is_empty() {
-                *state = State::Reading(current);
-                return Ok(());
-            }
+        let filled = match filled {
+            Ok(Some(reading)) => self.read_on(reading).await,
+            finished => finished,
+        };
+        if !matches!(filled, Ok(Some(_))) {
+            self.replace(State::Finished);
+        }
+        filled
+    }
+
+    async fn read_on(&self, reading: Box<Reading>) -> Result<Option<Box<Reading>>, HostError> {
+        let mut next = Some(reading);
+        while let Some(reading) = next.take_if(|reading| reading.documents.is_empty()) {
             let turn = self.run.turn().await?;
             let run = Arc::clone(&self.run);
-            let read = self.run.sent.spawn(async move {
-                let next = current.next_batch(&run).await;
-                drop(turn);
-                next
-            });
-            reading = read.await.unwrap_or(Err(stop(EngineError::Lost)))?;
+            let read = async move { reading.next_batch(&run, turn).await };
+            let read = self.run.sent.spawn(read).await;
+            next = read.unwrap_or(Err(stop(EngineError::Lost)))?;
         }
-        Ok(())
+        Ok(next)
     }
 
     /// `None` when there is nothing to read.
@@ -165,9 +187,18 @@ impl Cursor {
         let admitted = self.run.admit(request).await?;
         let run = Arc::clone(&self.run);
         let opened = self.run.sent.spawn(async move {
-            let index = admitted.index;
+            let Admitted {
+                index,
+                commands,
+                route,
+                turn,
+                ..
+            } = admitted;
             let started = Instant::now();
-            let opened = open_on_server(&run, admitted).await;
+            let opened = match commands.into_iter().next() {
+                Some(command) => run.open(&route, command).await,
+                None => Err(stop(malformed_answer())),
+            };
             run.operations.took(index, started.elapsed());
             let batches = opened.inspect_err(|_| run.operations.failed(index))?;
             let reading = Box::new(Reading {
@@ -177,7 +208,7 @@ impl Cursor {
                 _open: open,
             });
             // The first batch came with the answer
-            reading.next_batch(&run).await
+            reading.next_batch(&run, turn).await
         });
         opened.await.unwrap_or(Err(stop(EngineError::Lost)))
     }
@@ -204,7 +235,7 @@ impl Cursor {
         let bytes = limits.bytes.map_or(ARRAY_BYTES, |bytes| {
             usize::try_from(bytes.get()).unwrap_or(ARRAY_BYTES)
         });
-        if let State::Waiting(query) = &mut *self.state.lock().await {
+        if let State::Waiting(query) = &mut *self.state() {
             query.ask_for_no_more_than(rows);
         }
         let mut documents: Vec<Value> = Vec::new();
@@ -229,8 +260,7 @@ impl Cursor {
     }
 
     async fn close(&self) {
-        let state = std::mem::replace(&mut *self.state.lock().await, State::Finished);
-        if let State::Reading(reading) = state {
+        if let State::Reading(reading) = self.replace(State::Finished) {
             self.run.operations.done(reading.index).await;
         }
     }
@@ -240,7 +270,7 @@ impl Cursor {
         call.arguments.end()?;
         let request =
             {
-                let state = self.state.lock().await;
+                let state = self.state();
                 let State::Waiting(query) = &*state else {
                     return Err(already_read(call.method));
                 };
@@ -274,7 +304,7 @@ impl Cursor {
         let verbosity = arguments.optional()?;
         arguments.end()?;
         let request = {
-            let state = self.state.lock().await;
+            let state = self.state();
             let State::Waiting(query) = &*state else {
                 return Err(already_read(call.method));
             };
@@ -293,27 +323,19 @@ impl Cursor {
     }
 }
 
-async fn open_on_server(run: &Run, admitted: Admitted) -> Result<RawBatchCursor, HostError> {
-    let Admitted {
-        commands,
-        route,
-        turn: _turn,
-        ..
-    } = admitted;
-    match commands.into_iter().next() {
-        Some(command) => run.open(&route, command).await,
-        None => Err(stop(malformed_answer())),
-    }
-}
-
 impl Reading {
     /// `None` at the end, which is also the end of the operation.
-    async fn next_batch(mut self: Box<Self>, run: &Run) -> Result<Option<Box<Self>>, HostError> {
+    async fn next_batch(
+        mut self: Box<Self>,
+        run: &Run,
+        turn: OwnedSemaphorePermit,
+    ) -> Result<Option<Box<Self>>, HostError> {
         let started = Instant::now();
         let batches = &mut self.batches;
         let batch = run
             .unless_given_up(async { batches.next().await.transpose() })
             .await;
+        drop(turn);
         run.operations.took(self.index, started.elapsed());
         let batch = batch.inspect_err(|_| run.operations.failed(self.index))?;
         let Some(batch) = batch else {
@@ -355,7 +377,7 @@ impl HostObject for Cursor {
         let call = Call::of(call)?;
         match call.method {
             "sort" | "limit" | "skip" | "project" | "projection" | "hint" | "collation"
-            | "maxTimeMS" | "batchSize" => self.configure(call).await,
+            | "maxTimeMS" | "batchSize" => self.configure(call),
             "count" => self.count(call).await,
             "explain" => self.explain(call).await,
             "toArray" | "next" | "hasNext" | "close" | "pretty" => {
