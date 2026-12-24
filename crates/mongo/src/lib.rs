@@ -11,4 +11,4 @@ mod url;
 mod value;
 
 pub use engine::MongoEngine;
-pub use value::{ValueError, to_bson, to_shell_text, to_value};
+pub use value::{ValueError, field_name_text, to_bson, to_extended_json, to_shell_text, to_value};

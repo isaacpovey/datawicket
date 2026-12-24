@@ -157,7 +157,7 @@ impl Palette {
             Shown::Commands(_) => vec!["↵ run".to_owned()],
             Shown::Found(found) => {
                 let selected = found.get(self.cursor.position());
-                let ways = selected.map(|found| self.ways(&found.target, cx));
+                let ways = selected.map(|found| self.ways(&found.target));
                 let hint = |way: Way| match way.open_as {
                     OpenAs::Usual => format!("↵ {}", way.label),
                     OpenAs::Console => format!("⌘↵ {}", way.label),

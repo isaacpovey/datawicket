@@ -3,25 +3,19 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use datawicket_core::{
-    engine::{Column, EngineError, RunEvent, RunSummary},
-    value::Value,
-};
+use datawicket_core::engine::{EngineError, RunEvent};
 use tokio::{
     fs::{self, File, OpenOptions},
-    io::AsyncWriteExt,
     sync::{mpsc, watch},
 };
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    results::{as_rows, document_column},
+    file_text::{FileText, MIB_FOR_COLUMNS},
     run_error::RunError,
 };
-use crate::grid::{RowFormat, RowOf};
+use crate::{grid::RowFormat, playground::Name};
 
-/// Text collected before it is written to the file.
-const CHUNK_BYTES: usize = 64 * 1024;
 /// The mode of a file that nobody else can open.
 const OWNER_ONLY: u32 = 0o600;
 
@@ -33,14 +27,34 @@ pub enum ExportError {
     File(#[from] io::Error),
     #[error("the statement returned no rows")]
     NoRows,
+    /// The first line of the file names the columns, and is written by then.
+    #[error(
+        "a later document has a field that the first {MIB_FOR_COLUMNS} MiB do not have. Export as \
+         JSON, or name the fields in a projection"
+    )]
+    NoColumn,
+    /// A row has one place for each name.
+    #[error("a document has two fields of the same name. Export as JSON to keep both")]
+    RepeatedField,
     /// Without a last event nobody knows whether every row came.
     #[error("the database stopped before the last row")]
     Incomplete,
 }
 
+/// What to write of everything a run gives back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Subject {
+    EveryRow,
+    /// One value of a script, with each document as a whole.
+    Documents(Name),
+    /// One value of a script, with a column for each top-level field.
+    Fields(Name),
+}
+
 pub struct Target {
     pub path: PathBuf,
     pub format: &'static dyn RowFormat,
+    pub subject: Subject,
 }
 
 type Source<'a> = (&'a mut mpsc::Receiver<RunEvent>, &'a watch::Sender<u64>);
@@ -107,107 +121,30 @@ impl Target {
         file: File,
         (events, progress): Source<'_>,
     ) -> Result<(u64, File), ExportError> {
-        let mut file = FileText {
-            file,
-            format: self.format,
-            text: String::new(),
-            labels: None,
-            rows: 0,
-        };
+        let mut file = FileText::new(file, (self.format, self.subject.clone()));
         while let Some(event) = events.recv().await {
             if let Some(summary) = file.take(event).await? {
                 return file.finish(summary).await;
             }
-            progress.send_replace(row_count(file.rows));
+            progress.send_replace(file.row_count());
         }
         Err(ExportError::Incomplete)
     }
-}
-
-struct FileText {
-    file: File,
-    format: &'static dyn RowFormat,
-    text: String,
-    labels: Option<Vec<String>>,
-    rows: usize,
-}
-
-impl FileText {
-    /// Gives the summary once the last row is in.
-    async fn take(&mut self, event: RunEvent) -> Result<Option<RunSummary>, ExportError> {
-        match event {
-            RunEvent::Columns(columns) => self.start(&columns),
-            RunEvent::Rows(rows) => self.add(&rows).await?,
-            RunEvent::Result { value, .. } => {
-                if self.labels.is_none() {
-                    self.start(&document_column());
-                }
-                self.add(&as_rows(value)).await?;
-            }
-            RunEvent::Finished(finished) => {
-                return Ok(Some(finished.map_err(RunError::from)?));
-            }
-            RunEvent::Started { .. }
-            | RunEvent::Print(_)
-            | RunEvent::Notice(_)
-            | RunEvent::OperationDone { .. } => {}
-        }
-        Ok(None)
-    }
-
-    fn start(&mut self, columns: &[Column]) {
-        let labels = self.format.labels(columns);
-        self.text.push_str(&self.format.start(&labels));
-        self.labels = Some(labels);
-    }
-
-    async fn add(&mut self, rows: &[Vec<Value>]) -> Result<(), ExportError> {
-        let labels = self.labels.as_deref().ok_or(ExportError::NoRows)?;
-        for values in rows {
-            let row = RowOf {
-                labels,
-                values,
-                position: self.rows,
-            };
-            self.format.write_row(&mut self.text, row);
-            self.rows += 1;
-            if self.text.len() >= CHUNK_BYTES {
-                self.file.write_all(self.text.as_bytes()).await?;
-                self.text.clear();
-            }
-        }
-        Ok(())
-    }
-
-    async fn finish(mut self, summary: RunSummary) -> Result<(u64, File), ExportError> {
-        if self.labels.is_none() {
-            return Err(ExportError::NoRows);
-        }
-        if summary.truncated {
-            return Err(ExportError::Incomplete);
-        }
-        self.text.push_str(self.format.end());
-        self.file.write_all(self.text.as_bytes()).await?;
-        // `sync_all` alone does not report a last write that failed.
-        self.file.flush().await?;
-        self.file.sync_all().await?;
-        Ok((row_count(self.rows), self.file))
-    }
-}
-
-fn row_count(rows: usize) -> u64 {
-    u64::try_from(rows).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]
 mod tests {
     use std::{fs::Permissions, os::unix::fs::PermissionsExt, time::Duration};
 
+    use datawicket_core::{
+        engine::{Column, RunSummary},
+        value::Value,
+    };
     use tempfile::TempDir;
     use tokio::runtime::Runtime;
 
     use super::*;
-    use crate::grid::Csv;
+    use crate::{grid::Csv, playground::ExtendedJson};
 
     fn columns() -> RunEvent {
         RunEvent::Columns(vec![Column {
@@ -241,7 +178,11 @@ mod tests {
     }
 
     fn target(path: PathBuf) -> Target {
-        Target { path, format: &Csv }
+        Target {
+            path,
+            format: &Csv,
+            subject: Subject::EveryRow,
+        }
     }
 
     /// Everything the database will say, and nothing after that.
@@ -365,27 +306,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "before");
     }
 
-    #[tokio::test]
-    async fn a_last_write_that_failed_is_an_error() {
-        let folder = TempDir::new().unwrap();
-        let path = folder.path().join("orders.csv");
-        std::fs::write(&path, "").unwrap();
-        let mut file = FileText {
-            // Refuses every write, as a full disk does.
-            file: File::open(&path).await.unwrap(),
-            format: &Csv,
-            text: String::new(),
-            labels: None,
-            rows: 0,
-        };
-        file.take(columns()).await.unwrap();
-        let summary = file.take(finished()).await.unwrap().unwrap();
-        assert!(matches!(
-            file.finish(summary).await,
-            Err(ExportError::File(_))
-        ));
-    }
-
     fn mode(path: &Path) -> u32 {
         std::fs::metadata(path).unwrap().permissions().mode() & 0o777
     }
@@ -428,6 +348,57 @@ mod tests {
         std::fs::set_permissions(folder.path(), Permissions::from_mode(0o700)).unwrap();
         assert!(placed.is_err());
         assert_eq!(mode(&partial), 0o600);
+    }
+
+    #[tokio::test]
+    async fn an_export_of_a_script_holds_the_value_that_was_on_screen() {
+        let order = |id, extra: &[(&str, Value)]| {
+            let id = ("_id".to_owned(), Value::Int32(id));
+            let extra = extra
+                .iter()
+                .map(|(name, it)| ((*name).to_owned(), it.clone()));
+            Value::Document([id].into_iter().chain(extra).collect())
+        };
+        let nested = Value::Array(vec![Value::Int32(1), Value::Int32(2)]);
+        let orders = Value::Array(vec![order(1, &[]), order(2, &[("sizes", nested)])]);
+        let name = |label: &str, place| Name {
+            label: label.to_owned(),
+            place,
+        };
+        let cases: [(Subject, &'static dyn RowFormat, &str); 3] = [
+            (
+                Subject::Documents(name("orders", 1)),
+                &ExtendedJson,
+                "[\n  {\"_id\": 1},\n  {\"_id\": 2, \"sizes\": [1, 2]}\n]\n",
+            ),
+            (
+                Subject::Fields(name("orders", 1)),
+                &Csv,
+                "_id,sizes\n1,\n2,\"[1, 2]\"\n",
+            ),
+            (Subject::Fields(name("total", 0)), &Csv, "value\n7\n"),
+        ];
+        for (subject, format, expected) in cases {
+            let folder = TempDir::new().unwrap();
+            let path = folder.path().join("orders");
+            let target = Target {
+                path: path.clone(),
+                format,
+                subject,
+            };
+            let result = |label: &str, value| RunEvent::Result {
+                label: label.to_owned(),
+                value,
+            };
+            let mut events = said(vec![
+                result("orders", Value::Null),
+                result("total", Value::Int32(7)),
+                result("orders", orders.clone()),
+                finished(),
+            ]);
+            write(&target, &mut events).await.unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+        }
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use std::{ops::Range, rc::Rc, sync::Arc, time::Duration};
 
-use datawicket_core::catalog::ObjectRef;
+use datawicket_core::{catalog::ObjectRef, engine::Language};
 use gpui::{
     App, AppContext, AsyncApp, Context, Entity, EventEmitter, Pixels, Point, ScrollStrategy,
     Subscription, Task, UniformListScrollHandle, WeakEntity, Window, px,
@@ -27,6 +27,7 @@ const NEAR: Pixels = px(8.);
 /// The suggestions in one editor, and what it says about the name under the pointer.
 pub struct Completion {
     pub(super) editor: Entity<EditorState>,
+    language: Language,
     names: Option<Entity<Names>>,
     seen: Seen,
     list: Option<List>,
@@ -70,6 +71,7 @@ impl Completion {
         Self {
             seen: seen(&editor, cx),
             editor,
+            language: Language::Sql,
             names: None,
             list: None,
             asking: None,
@@ -79,6 +81,10 @@ impl Completion {
             _editor_changes: [edits, moves],
             _names_changes: None,
         }
+    }
+
+    pub fn set_language(&mut self, language: Language) {
+        self.language = language;
     }
 
     /// Without names there are only keywords, and what the text itself names.
@@ -141,6 +147,11 @@ impl Completion {
     }
 
     pub fn ask(&mut self, reason: Reason, cx: &mut Context<Self>) {
+        match self.language {
+            Language::Sql => {}
+            // Its suggestions are ticket 19.
+            Language::JavaScript => return self.close(cx),
+        }
         let editor = self.editor.read(cx);
         let (text, cursor) = (editor.text().clone(), editor.cursor());
         if text.len() > SEARCHED_BYTES {

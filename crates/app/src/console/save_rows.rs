@@ -7,7 +7,7 @@ use tokio::sync::{oneshot::error::RecvError, watch};
 use super::{
     Console, Page,
     access::{Run, is_same_place},
-    export::{ExportError, Target},
+    export::{ExportError, Subject, Target},
     problem::Problem,
     run::TIME_LIMIT,
     runner::Export,
@@ -23,22 +23,22 @@ const EVERY_ROW: Limits = Limits {
 };
 
 /// The tab can move to another connection while somebody looks for a folder.
-struct Chosen {
-    target: Target,
+struct Origin {
     source: Arc<String>,
+    database: Option<String>,
     connection: Connection,
 }
 
 type Written = Result<Result<u64, ExportError>, RecvError>;
 
 impl Console {
-    /// Asks where to, then runs the statement on screen again and writes all of its rows.
+    /// Asks where to, then runs what is on screen again and writes everything it gives back.
     pub(super) fn export(
         &mut self,
-        format: &'static dyn RowFormat,
+        (format, subject): (&'static dyn RowFormat, Subject),
         (window, cx): (&mut Window, &mut Context<Self>),
     ) {
-        let Some((source, connection)) = self.source_on_screen() else {
+        let Some(origin) = self.origin_on_screen() else {
             return;
         };
         let title = title_of(self.text(cx)).replace(['/', ':'], "-");
@@ -50,36 +50,40 @@ impl Console {
             let Ok(Ok(Some(path))) = chosen.await else {
                 return;
             };
-            let chosen = Chosen {
-                target: Target { path, format },
-                source,
-                connection,
+            let target = Target {
+                path,
+                format,
+                subject,
             };
             // The tab was closed.
             console
-                .update(cx, |console, cx| console.write_file(chosen, cx))
+                .update(cx, |console, cx| console.write_file((target, origin), cx))
                 .unwrap_or(());
         })
         .detach();
     }
 
-    fn source_on_screen(&self) -> Option<(Arc<String>, Connection)> {
-        self.grid()?;
+    fn origin_on_screen(&self) -> Option<Origin> {
         let shown = self.shown.as_ref()?;
-        let Page::Statement(position) = shown.page else {
-            return None;
+        let source = match shown.page {
+            Page::Statement(position) => &shown.results.statements.get(position)?.source,
+            Page::Value(_) => &shown.source,
+            Page::Notices | Page::Errors => return None,
         };
-        let statement = shown.results.statements.get(position)?;
-        Some((Arc::clone(&statement.source), shown.connection.clone()?))
+        Some(Origin {
+            source: Arc::clone(source),
+            database: shown.database.clone(),
+            connection: shown.connection.clone()?,
+        })
     }
 
-    fn write_file(&mut self, chosen: Chosen, cx: &mut Context<Self>) {
-        let Chosen {
-            target,
+    fn write_file(&mut self, (target, origin): (Target, Origin), cx: &mut Context<Self>) {
+        let Origin {
             source,
+            database,
             connection,
-        } = chosen;
-        self.end_work();
+        } = origin;
+        self.end_work(cx);
         let link = self.link.as_ref();
         let Some(link) = link.filter(|link| is_same_place(&link.connection, &connection)) else {
             self.problem = Some(Problem::other_connection());
@@ -87,10 +91,15 @@ impl Console {
         };
         let cancel = link.runner.cancellation();
         let path = target.path.clone();
+        let noun = match target.subject {
+            Subject::EveryRow => "row",
+            Subject::Documents(_) | Subject::Fields(_) => "document",
+        };
         let (progress, rows) = watch::channel(0);
         let written = link.runner.export(Export {
             run: Run {
                 source,
+                database,
                 limits: EVERY_ROW,
                 cancel: cancel.clone(),
             },
@@ -98,7 +107,7 @@ impl Console {
             progress,
         });
         let steps = cx.spawn(async move |console, cx| {
-            let ended = (path, written.await);
+            let ended = (path, noun, written.await);
             // The tab was closed.
             console
                 .update(cx, |console, cx| console.end_export(ended, cx))
@@ -113,12 +122,16 @@ impl Console {
         cx.notify();
     }
 
-    fn end_export(&mut self, (path, written): (PathBuf, Written), cx: &mut Context<Self>) {
+    fn end_export(
+        &mut self,
+        (path, noun, written): (PathBuf, &str, Written),
+        cx: &mut Context<Self>,
+    ) {
         let was_cancelled = self.work.take().is_some_and(|work| work.is_cancelling());
         match written {
             Ok(Ok(rows)) => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
-                self.exported = Some(format!("Exported {} to {name}", count(rows, "row")));
+                self.exported = Some(format!("Exported {} to {name}", count(rows, noun)));
             }
             Ok(Err(_)) if was_cancelled => {}
             Ok(Err(error)) => self.problem = Some(Problem::of_export(&error)),

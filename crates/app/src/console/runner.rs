@@ -12,7 +12,7 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 use super::{
     access::{Access, Run, Writes, is_same_place},
     export::{ExportError, Target},
-    question::{Danger, dangers},
+    question::{Dangers, dangers},
     run_error::RunError,
 };
 use crate::services::Services;
@@ -50,11 +50,10 @@ pub struct Prepare {
     pub cancel: CancellationToken,
 }
 
-type Dangers = Option<Vec<Danger>>;
 type Answer<T> = oneshot::Sender<T>;
 
 enum Job {
-    Prepare(Prepare, Answer<Result<Dangers, RunError>>),
+    Prepare(Prepare, Answer<Result<Option<Dangers>, RunError>>),
     Run(Access, Run, mpsc::Sender<Update>),
     Export(Export, Answer<Result<u64, ExportError>>),
 }
@@ -93,7 +92,10 @@ impl Runner {
     }
 
     /// What a person should know before this runs. The answer is an error when the worker is gone.
-    pub fn dangers(&self, prepare: Prepare) -> oneshot::Receiver<Result<Dangers, RunError>> {
+    pub fn dangers(
+        &self,
+        prepare: Prepare,
+    ) -> oneshot::Receiver<Result<Option<Dangers>, RunError>> {
         let (answer, prepared) = oneshot::channel();
         self.queue(Job::Prepare(prepare, answer));
         prepared
@@ -189,7 +191,7 @@ impl Worker {
         }
     }
 
-    async fn dangers(&mut self, prepare: &Prepare) -> Result<Dangers, RunError> {
+    async fn dangers(&mut self, prepare: &Prepare) -> Result<Option<Dangers>, RunError> {
         let session = self.session(&prepare.cancel).await?;
         let prepared = prepare
             .cancel

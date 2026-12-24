@@ -230,11 +230,7 @@ impl Palette {
     }
 
     fn open(&self, (target, open_as): (&Target, OpenAs), cx: &mut Context<Self>) {
-        if !self
-            .ways(target, cx)
-            .iter()
-            .any(|way| way.open_as == open_as)
-        {
+        if !self.ways(target).iter().any(|way| way.open_as == open_as) {
             return;
         }
         cx.emit(match (&self.look_for, target) {

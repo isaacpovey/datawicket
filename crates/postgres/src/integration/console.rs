@@ -152,6 +152,7 @@ impl Console {
         RunRequest {
             tab: self.tab,
             source: source.to_owned(),
+            database: None,
             limits: Limits {
                 rows: NonZeroU64::new(1_000).unwrap(),
                 bytes: None,
@@ -217,7 +218,9 @@ impl Outcome {
                     assert!(handle.events.recv().await.is_none());
                     return Self { result, ..outcome };
                 }
-                RunEvent::Result { .. } | RunEvent::Print(_) => panic!("Postgres has neither"),
+                RunEvent::Result { .. } | RunEvent::MoreItems(_) | RunEvent::Print(_) => {
+                    panic!("Postgres has none of them")
+                }
             }
         }
     }

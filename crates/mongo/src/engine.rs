@@ -4,12 +4,16 @@ use async_trait::async_trait;
 use datawicket_core::{
     connection::{Connection, EngineId, RouteKind, SignInKind},
     engine::{
-        ConnectRequest, Engine, EngineDescriptor, EngineError, IamRegion, Language, ParsedUrl,
-        Session, SpecError,
+        ConnectRequest, DatabaseChoice, Engine, EngineDescriptor, EngineError, IamRegion, Language,
+        ParsedUrl, Returns, Session, SpecError,
     },
 };
 
-use crate::{session::MongoSession, settings::settings, url};
+use crate::{
+    session::{DEFAULT_DATABASE, MongoSession},
+    settings::settings,
+    url,
+};
 
 pub struct MongoEngine {
     descriptor: EngineDescriptor,
@@ -28,6 +32,10 @@ impl Default for MongoEngine {
                 sign_ins: &[SignInKind::None, SignInKind::Password, SignInKind::AwsIam],
                 routes: &[RouteKind::Direct, RouteKind::Ssh],
                 iam_region: IamRegion::Unused,
+                returns: Returns::Documents,
+                databases: DatabaseChoice::OnePerRun {
+                    default: DEFAULT_DATABASE,
+                },
             },
         }
     }

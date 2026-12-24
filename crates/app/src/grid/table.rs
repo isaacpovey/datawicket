@@ -10,9 +10,10 @@ use gpui::{
 use gpui_component::table::{Column as TableColumn, TableDelegate, TableState};
 
 use super::{
+    Nested,
     format::{Cells, Row},
     selection::{CellAt, GridSize, Reach, Selection, Span},
-    text::{Alignment, alignment, cell_text},
+    text::{Alignment, alignment, nested_text, one_line},
     widths::{CELL_PADDING, NARROWEST, fitted_widths, has_enough_rows, row_number_width},
 };
 
@@ -24,6 +25,7 @@ pub struct Rows {
     pub columns: Arc<Vec<Column>>,
     pub rows: Arc<Vec<Row>>,
     pub selection: Option<Selection>,
+    nested: Nested,
     widths: Vec<Pixels>,
     /// `None` until a column has a value that is not null.
     alignments: Vec<Option<Alignment>>,
@@ -52,9 +54,10 @@ pub enum Widths {
 }
 
 impl Rows {
-    pub fn new(columns: Vec<Column>, background: BackgroundExecutor) -> Self {
+    pub fn new((columns, nested): (Vec<Column>, Nested), background: BackgroundExecutor) -> Self {
         Self {
-            widths: fitted_widths(&columns, &[]),
+            nested,
+            widths: fitted_widths(&columns, (&[], nested)),
             alignments: vec![None; columns.len()],
             columns: Arc::new(columns),
             rows: Arc::default(),
@@ -78,7 +81,7 @@ impl Rows {
         }
         match self.sizing {
             Sizing::FollowsRows => {
-                self.widths = fitted_widths(&self.columns, &self.rows);
+                self.widths = fitted_widths(&self.columns, (&self.rows, self.nested));
                 if has_enough_rows(&self.rows) {
                     self.sizing = Sizing::Settled;
                 }
@@ -265,7 +268,7 @@ impl TableDelegate for Rows {
                     .min_w_0()
                     .truncate()
                     .font_weight(FontWeight::MEDIUM)
-                    .child(name.clone()),
+                    .child(one_line(name)),
             )
             .child(
                 code_text(type_name.clone())
@@ -315,7 +318,7 @@ impl TableDelegate for Rows {
         let tokens = cx.tokens();
         let cell = CellAt { row, column };
         let value = self.rows[row].get(column).unwrap_or(&Value::Null);
-        let text = code_text(cell_text(value));
+        let text = code_text(nested_text(value, self.nested));
         let text = match value_look(value) {
             Look::Null => text.italic().text_color(tokens.dim),
             Look::Plain => text,

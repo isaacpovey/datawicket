@@ -45,7 +45,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Closing says goodbye to the server, which may no longer answer.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 /// What the shell and the drivers use when a connection names no database.
-const DEFAULT_DATABASE: &str = "test";
+pub(crate) const DEFAULT_DATABASE: &str = "test";
 
 pub(crate) struct MongoSession {
     /// `None` once the session is closed.
@@ -287,7 +287,7 @@ impl Session for MongoSession {
     }
 
     async fn run(&self, request: RunRequest) -> Result<RunHandle, EngineError> {
-        Ok(self.scripts.run(self.connected()?, request))
+        self.scripts.run(self.connected()?, request)
     }
 
     async fn preview(&self, request: PreviewRequest) -> Result<Preview, EngineError> {

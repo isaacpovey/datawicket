@@ -74,7 +74,11 @@ fn evaluate(ctx: &Ctx<'_>, source: &str, _isolated: Isolated) -> Result<(), Fail
         return Err(Failure::OutOfMemory);
     }
     let results = find_results(source);
-    let reported = report_variables(ctx, source, &results.variables)
+    let last = match (&results.last_expression, &ended) {
+        (Some(last), Ok(Some(value))) => Some((&source[last.clone()], value)),
+        (None, _) | (_, Ok(None) | Err(_)) => None,
+    };
+    let reported = report_variables(ctx, (source, &results.variables), last)
         .map_err(|error| script_error(ctx, &error, source));
     let last_value = ended?;
     reported?;

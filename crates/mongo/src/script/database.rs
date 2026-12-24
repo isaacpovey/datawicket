@@ -279,8 +279,13 @@ impl Writes {
     }
 }
 
+/// Whether `db` can mean the database with this name.
+pub(super) fn can_be_chosen(name: &str) -> bool {
+    is_database_name(name) && can_be_a_database(name)
+}
+
 fn checked_database(name: String) -> Result<String, HostError> {
-    match is_database_name(&name) && can_be_a_database(&name) {
+    match can_be_chosen(&name) {
         true => Ok(name),
         false => Err(On("a database").wrong("cannot have this name")),
     }

@@ -14,6 +14,7 @@ on_each_version!(
     byte_limit,
     limits_do_not_hide_errors,
     gate,
+    another_database_is_refused,
     transactions,
     a_setting_is_not_a_transaction,
 );
@@ -130,6 +131,16 @@ async fn gate(server: Server) {
         console.value("select count(*) from orders").await,
         Value::Int64(2)
     );
+}
+
+async fn another_database_is_refused(server: Server) {
+    let console = Console::open(&server).await;
+    let request = RunRequest {
+        database: Some("other".to_owned()),
+        ..console.request("select 1")
+    };
+    let refused = console.session.run(request).await.err();
+    assert!(matches!(refused, Some(EngineError::Unsupported(_))));
 }
 
 async fn transactions(server: Server) {

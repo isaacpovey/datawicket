@@ -70,9 +70,11 @@ fn event_bytes(event: &RunEvent) -> usize {
     match event {
         RunEvent::Rows(rows) => rows.iter().map(|row| row_bytes(row)).sum(),
         RunEvent::Print(text) | RunEvent::Notice(text) => text.capacity(),
+        // Only scripts leave results
         RunEvent::Started { .. }
         | RunEvent::Columns(_)
         | RunEvent::Result { .. }
+        | RunEvent::MoreItems(_)
         | RunEvent::OperationDone { .. }
         | RunEvent::Finished(_) => 0,
     }

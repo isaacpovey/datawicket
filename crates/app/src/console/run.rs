@@ -5,13 +5,13 @@ use std::{
 };
 
 use datawicket_core::{
-    engine::{Engine, EngineError, Limits, RunEvent},
+    engine::{Engine, EngineError, Limits, Returns, RunEvent},
     operation::{Operation, Risk, Trait},
 };
 use datawicket_runtime::ConnectionError;
 use gpui::{
-    AppContext, AsyncWindowContext, Context, ListAlignment, ListState, SharedString, WeakEntity,
-    Window, px,
+    App, AppContext, AsyncWindowContext, Context, ListAlignment, ListState, SharedString,
+    WeakEntity, Window, px,
 };
 use gpui_component::{
     highlighter::{Diagnostic, DiagnosticSeverity},
@@ -27,12 +27,13 @@ use super::{
     results::{Ending, Results},
     run_error::RunError,
     runner::{Prepare, Runner, Update},
-    statement::{NoSource, Source, Wanted, find_source, word_at},
+    statement::{NoSource, Source, Wanted, find_source, line_at, word_at},
     work::{Start, Work, WorkKind},
 };
 use crate::{
     complete::Stale,
-    grid::{Grid, GridSetup},
+    grid::{Grid, GridSetup, Nested},
+    playground::Script,
 };
 
 pub const ROW_LIMIT: NonZeroU64 = NonZeroU64::new(1_000).unwrap();
@@ -47,6 +48,13 @@ const FOR_THE_GRID: Limits = Limits {
     time: TIME_LIMIT,
 };
 
+/// A script can loop for ever, and all it leaves is kept in memory.
+pub const FOR_DOCUMENTS: Limits = Limits {
+    rows: NonZeroU64::new(10_000).unwrap(),
+    bytes: Some(BYTE_LIMIT),
+    time: Duration::from_secs(30),
+};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
     /// What is selected, or else the statement under the cursor.
@@ -57,6 +65,7 @@ pub enum Scope {
 /// Everything that was decided when somebody pressed Run.
 struct Plan {
     engine: Arc<dyn Engine>,
+    database: Option<String>,
     wanted: Wanted,
     access: Access,
     question: Question,
@@ -64,8 +73,11 @@ struct Plan {
     cancel: CancellationToken,
 }
 
-/// Enough about the text that ran to find a position in it.
+/// What was sent, and enough about its text to find a position in it.
 struct Ran {
+    source: Arc<String>,
+    database: Option<String>,
+    returns: Returns,
     start: usize,
     revision: u64,
 }
@@ -100,7 +112,7 @@ impl Console {
         let Some(plan) = self.plan(scope, cx) else {
             return;
         };
-        self.end_work();
+        self.end_work(cx);
         let (access, cancel) = (plan.access, plan.cancel.clone());
         let steps = cx.spawn_in(window, async move |console, cx| {
             let ended = follow(&console, plan, cx).await;
@@ -130,6 +142,7 @@ impl Console {
         };
         Some(Plan {
             engine: Arc::clone(&self.connection(cx)?.engine),
+            database: link.database.clone(),
             wanted,
             access: link.access,
             question: Question::about((link.access, link.connection.environment)),
@@ -146,7 +159,7 @@ impl Console {
     }
 
     /// Makes room for other work, and leaves the results it gave on screen.
-    pub(super) fn end_work(&mut self) {
+    pub(super) fn end_work(&mut self, cx: &mut App) {
         self.work = None;
         self.problem = None;
         self.exported = None;
@@ -155,27 +168,49 @@ impl Console {
         {
             shown.finished = Some(Instant::now());
             shown.results.ending.get_or_insert(Ending::Cancelled);
+            if let Some(script) = &shown.script {
+                script.end(cx);
+                shown.page = shown.page_at_end();
+            }
         }
     }
 
-    fn take(&mut self, update: Update, (window, cx): (&mut Window, &mut Context<Self>)) {
+    fn take(
+        &mut self,
+        (update, ran): (Update, &Ran),
+        (window, cx): (&mut Window, &mut Context<Self>),
+    ) {
         match update {
-            Update::Event(event) => self.take_event(event, (window, cx)),
-            Update::Failed(error) => self.shown_run().results.ending = Some(error.into()),
+            Update::Event(event) => self.take_event((event, ran), (window, cx)),
+            Update::Failed(error) => self.shown_run(ran, cx).results.ending = Some(error.into()),
         }
         cx.notify();
     }
 
-    fn take_event(&mut self, event: RunEvent, (window, cx): (&mut Window, &mut Context<Self>)) {
+    fn take_event(
+        &mut self,
+        (event, ran): (RunEvent, &Ran),
+        (window, cx): (&mut Window, &mut Context<Self>),
+    ) {
         if let RunEvent::Started { operation, .. } = &event
-            && may_change_names(operation)
+            && may_change_names((operation, ran.returns))
         {
             self.stale = Stale::Everything;
         }
-        let layout = self.layout;
-        let shown = self.shown_run();
+        let (layout, documents_as) = (self.layout, self.documents_as);
+        let shown = self.shown_run(ran, cx);
+        let event = match &mut shown.script {
+            Some(script) => script.take(event, (documents_as, cx)),
+            None => Some(event),
+        };
+        let Some(event) = event else {
+            return;
+        };
         let new = shown.results.take(event);
         shown.list_new_notices();
+        if shown.page == Page::Value(0) && shown.has_only_printed() {
+            shown.page = Page::Notices;
+        }
         let Some(new) = new else {
             return;
         };
@@ -186,6 +221,7 @@ impl Console {
                 columns,
                 formats: FORMATS,
                 layout,
+                nested: Nested::Written,
             };
             *grid = Some(cx.new(|cx| Grid::new(setup, window, cx)));
         }
@@ -195,30 +231,33 @@ impl Console {
     }
 
     /// The results on screen stay there until a new run has something to show.
-    fn shown_run(&mut self) -> &mut Shown {
-        if let Some(Shown {
-            finished: Some(_), ..
-        }) = self.shown
-        {
-            self.shown = None;
-        }
-        let connection = self.link.as_ref().map(|link| link.connection.clone());
-        self.shown.get_or_insert_with(|| Shown {
-            connection,
-            results: Results::default(),
-            grids: vec![],
-            notices: ListState::new(0, ListAlignment::Top, px(200.)),
-            page: Page::Statement(0),
-            finished: None,
+    fn shown_run(&mut self, ran: &Ran, cx: &mut App) -> &mut Shown {
+        let before = self.shown.take_if(|shown| shown.finished.is_some());
+        let link = self.link.as_ref();
+        self.shown.get_or_insert_with(|| {
+            let (script, page) = match ran.returns {
+                Returns::Rows => (None, Page::Statement(0)),
+                Returns::Documents => (Some(Script::new(cx)), Page::Value(0)),
+            };
+            Shown {
+                connection: link.map(|link| link.connection.clone()),
+                database: ran.database.clone(),
+                source: Arc::clone(&ran.source),
+                script,
+                results: Results::default(),
+                grids: vec![],
+                notices: ListState::new(0, ListAlignment::Top, px(200.)),
+                page,
+                picked: before.and_then(|before| before.picked),
+                failure: None,
+                finished: None,
+            }
         })
     }
 
     fn end_run(&mut self, ended: Result<Ran, NotRun>, cx: &mut Context<Self>) {
         self.work = None;
-        if let Some(link) = &self.link {
-            let stale = std::mem::replace(&mut self.stale, Stale::Usage);
-            link.names.update(cx, |names, cx| names.refresh(stale, cx));
-        }
+        self.refresh_names(cx);
         match ended {
             Ok(ran) => self.show_ending(&ran, cx),
             Err(NotRun::Declined) => {}
@@ -227,22 +266,41 @@ impl Console {
         cx.notify();
     }
 
-    fn show_ending(&mut self, ran: &Ran, cx: &mut Context<Self>) {
-        let shown = self.shown_run();
-        shown.finished = Some(Instant::now());
-        let ending = shown.results.end();
-        let has_only_notices =
-            shown.grids.iter().all(Option::is_none) && !shown.results.notices.is_empty();
-        if has_only_notices {
-            shown.page = Page::Notices;
-        }
-        match ending {
-            Ending::Finished(_) | Ending::Cancelled => {}
-            Ending::Failed(error) => {
-                let problem = Problem::of_run(&error);
-                self.underline((&error, ran, &problem.message), cx);
-                self.problem = Some(problem);
+    pub(super) fn refresh_names(&mut self, cx: &mut Context<Self>) {
+        let stale = std::mem::replace(&mut self.stale, Stale::Usage);
+        let Some(link) = &self.link else {
+            return;
+        };
+        match &link.names {
+            Some(names) => names.update(cx, |names, cx| names.refresh(stale, cx)),
+            None if stale == Stale::Everything => {
+                self.services.names.read(cx).fetch_again(link.connection.id);
             }
+            None => {}
+        }
+    }
+
+    fn show_ending(&mut self, ran: &Ran, cx: &mut Context<Self>) {
+        let shown = self.shown_run(ran, cx);
+        shown.finished = Some(Instant::now());
+        let error = match shown.results.end() {
+            Ending::Finished(_) | Ending::Cancelled => None,
+            Ending::Failed(error) => Some(error),
+        };
+        let problem = error.as_ref().map(Problem::of_run);
+        match &shown.script {
+            Some(script) => {
+                script.end(cx);
+                shown.failure.clone_from(&problem);
+                shown.page = shown.page_at_end();
+            }
+            None => {
+                shown.page = shown.page_at_end();
+                self.problem.clone_from(&problem);
+            }
+        }
+        if let (Some(error), Some(problem)) = (error, problem) {
+            self.underline((&error, ran, &problem.message), cx);
         }
         self.redraw_in_a_minute(cx);
     }
@@ -277,10 +335,14 @@ impl Console {
         }
         self.editor.update(cx, |editor, cx| {
             let text = editor.text().clone();
-            let Some(word) = word_at(&text, ran.start + position) else {
+            let part = match ran.returns {
+                Returns::Rows => word_at(&text, ran.start + position),
+                Returns::Documents => line_at(&text, ran.start + position),
+            };
+            let Some(part) = part else {
                 return;
             };
-            let range = text.offset_to_position(word.start)..text.offset_to_position(word.end);
+            let range = text.offset_to_position(part.start)..text.offset_to_position(part.end);
             if let Some(diagnostics) = editor.diagnostics_mut() {
                 diagnostics.reset(&text);
                 diagnostics.push(
@@ -294,11 +356,18 @@ impl Console {
 }
 
 /// Whether other tables, columns or functions may be there after this ran.
-fn may_change_names(operation: &Operation) -> bool {
+fn may_change_names((operation, returns): (&Operation, Returns)) -> bool {
     let has = |it: Trait| operation.traits.contains(&it);
-    operation.risk == Risk::High
-        || has(Trait::ChangesSchema)
-        || operation.risk > Risk::Read && has(Trait::HiddenEffects)
+    let changes = operation.risk > Risk::Read;
+    match returns {
+        Returns::Rows => {
+            operation.risk == Risk::High
+                || has(Trait::ChangesSchema)
+                || changes && has(Trait::HiddenEffects)
+        }
+        // The first document that is written makes a collection.
+        Returns::Documents => changes,
+    }
 }
 
 async fn follow(
@@ -311,14 +380,22 @@ async fn follow(
         .run_until_cancelled(agree_on_source((console, &plan), cx))
         .await
         .ok_or(NotRun::Declined)??;
+    let returns = plan.engine.descriptor().returns;
     let ran = Ran {
+        source: Arc::clone(&source.text),
+        database: plan.database.clone(),
+        returns,
         start: source.start,
         revision: plan.revision,
     };
     let mut updates = with_runner(console, cx, |runner| {
         let run = Run {
             source: source.text,
-            limits: FOR_THE_GRID,
+            database: plan.database,
+            limits: match returns {
+                Returns::Rows => FOR_THE_GRID,
+                Returns::Documents => FOR_DOCUMENTS,
+            },
             cancel: plan.cancel,
         };
         runner.run(plan.access, run)
@@ -326,7 +403,7 @@ async fn follow(
     while let Some(update) = updates.recv().await {
         console
             .update_in(cx, |console, window, cx| {
-                console.take(update, (window, cx));
+                console.take((update, &ran), (window, cx));
             })
             .or(Err(NotRun::Declined))?;
     }

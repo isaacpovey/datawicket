@@ -4,8 +4,8 @@ use async_trait::async_trait;
 use datawicket_core::{
     connection::{Connection, EngineId, Route, RouteKind, SignIn, SignInKind, Tls},
     engine::{
-        ConnectRequest, Engine, EngineDescriptor, EngineError, IamRegion, Language, ParsedUrl,
-        Session, SpecError,
+        ConnectRequest, DatabaseChoice, Engine, EngineDescriptor, EngineError, IamRegion, Language,
+        ParsedUrl, Returns, Session, SpecError,
     },
 };
 
@@ -33,6 +33,8 @@ impl Default for PostgresEngine {
                 sign_ins: &[SignInKind::None, SignInKind::Password, SignInKind::AwsIam],
                 routes: &[RouteKind::Direct, RouteKind::Ssh, RouteKind::AwsSsm],
                 iam_region: IamRegion::Used,
+                returns: Returns::Rows,
+                databases: DatabaseChoice::OnePerConnection,
             },
         }
     }

@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use datawicket_core::{connection::Environment, engine::Language};
+use datawicket_core::{connection::Environment, engine::Returns};
 use datawicket_runtime::{ConnectionState, Step};
 use datawicket_ui::{
     ActiveTokens, Availability, Button, ButtonKind, ConnectionLabel, Icon, IconName, PickerChip,
@@ -20,8 +20,9 @@ use gpui_component::{
 use super::{
     Console,
     access::Access,
-    run::{ROW_LIMIT, Scope},
-    words::{count, time_ago, title_of},
+    results::Ending,
+    run::{FOR_DOCUMENTS, ROW_LIMIT, Scope},
+    words::{count, time_ago, time_taken, title_of},
     work::Work,
 };
 use crate::{
@@ -58,6 +59,7 @@ impl View for Entity<Console> {
         let console = self.read(cx);
         Content {
             connection: console.connection(cx).map(|connection| connection.id),
+            database: console.link.as_ref().and_then(|it| it.database.clone()),
             text: console.text(cx).clone(),
             saved_query: console.being_added.or(console.saved_query),
         }
@@ -86,6 +88,20 @@ impl View for Entity<Console> {
         let has_rows = console
             .grid()
             .is_some_and(|grid| grid.read(cx).row_count(cx) > 0);
+        let (limits, opens) = match console.returns(cx) {
+            Returns::Rows => (
+                format!("Limit {}", count(ROW_LIMIT.get(), "row")),
+                has_rows.then_some("Space open row"),
+            ),
+            Returns::Documents => (
+                format!(
+                    "Stops after {}s or {}",
+                    FOR_DOCUMENTS.time.as_secs(),
+                    count(FOR_DOCUMENTS.rows.get(), "document")
+                ),
+                console.documents().map(|_| "Space open document"),
+            ),
+        };
         let status = div().flex_1().min_w_0().truncate();
         Some(
             div()
@@ -94,14 +110,19 @@ impl View for Entity<Console> {
                 .items_center()
                 .gap(px(14.))
                 .child(status.child(console.status(cx)))
-                .child(format!("Limit {}", count(ROW_LIMIT.get(), "row")))
-                .children(has_rows.then_some("Space open row"))
+                .child(limits)
+                .children(opens)
                 .into_any_element(),
         )
     }
 
-    fn details(&self, _: &mut Window, cx: &mut App) -> Option<AnyElement> {
-        self.read(cx).grid()?.read(cx).details(cx)
+    fn details(&self, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+        let console = self.read(cx);
+        let script = console.shown.as_ref()?.script.as_ref();
+        match script {
+            Some(script) => script.details(console.documents(), (window, cx)),
+            None => console.grid()?.read(cx).details(cx),
+        }
     }
 }
 
@@ -156,7 +177,12 @@ impl Console {
             .as_ref()
             .and_then(|link| link.runner.user.borrow().clone());
         let words = match finished {
-            Some(at) => format!("Ran {}", time_ago(at.elapsed())),
+            Some(at) => {
+                let took = self
+                    .script_took()
+                    .map(|took| format!(" in {}", time_taken(took)));
+                format!("Ran {}{}", time_ago(at.elapsed()), took.unwrap_or_default())
+            }
             None => "Connected".to_owned(),
         };
         let user = user.into_iter().flat_map(|user| {
@@ -167,7 +193,8 @@ impl Console {
         let problem = self
             .link
             .as_ref()
-            .and_then(|link| Some(format!("· {}", link.names.read(cx).problem.as_ref()?)));
+            .and_then(|link| link.names.as_ref()?.read(cx).problem.as_ref())
+            .map(|problem| format!("· {problem}"));
         div()
             .flex()
             .gap(px(4.))
@@ -175,6 +202,16 @@ impl Console {
             .children(user)
             .children(problem)
             .into_any_element()
+    }
+
+    /// Statements say it beside their rows.
+    fn script_took(&self) -> Option<Duration> {
+        let shown = self.shown.as_ref()?;
+        shown.script.as_ref()?;
+        match shown.results.ending.as_ref()? {
+            Ending::Finished(summary) => Some(summary.took),
+            Ending::Cancelled | Ending::Failed(_) => None,
+        }
     }
 
     fn toolbar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -193,6 +230,7 @@ impl Console {
                     .items_center()
                     .gap(px(8.))
                     .child(self.connection_picker(cx))
+                    .children(self.database_picker(cx))
                     .children(self.access_pill(cx)),
             )
             .child(self.run_button(window, cx))
@@ -204,15 +242,13 @@ impl Console {
             Some(connection) => ConnectionLabel::new("chosen", connection.face.clone())
                 .gap(px(5.))
                 .into_any_element(),
-            None if known.read(cx).using(Language::Sql).next().is_none() => {
-                "No connections yet".into_any_element()
-            }
+            None if known.read(cx).all().is_empty() => "No connections yet".into_any_element(),
             None => "Choose a connection".into_any_element(),
         };
         let console = cx.weak_entity();
         let known = known.clone();
         PickerChip::new("Connection", label).dropdown_menu(move |menu, _, cx| {
-            let connections = known.read(cx).using(Language::Sql);
+            let connections = known.read(cx).all().iter();
             let items = connections.map(|connection| connection_item(connection, console.clone()));
             items.fold(menu, PopupMenu::item)
         })

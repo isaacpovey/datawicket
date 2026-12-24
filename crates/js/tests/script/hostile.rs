@@ -9,7 +9,7 @@ const USE_VALUES: &str = "
     const back = shop.echo(sent);
     print(back);
     const ids = [...shop.orders.find({}).map(row => row._id)];
-    sent";
+    (sent)";
 
 #[tokio::test]
 async fn patching_built_ins_changes_neither_the_call_nor_what_is_shown() {
@@ -74,7 +74,7 @@ async fn showing_a_value_runs_none_of_the_scripts_code() {
         Error.prepareStackTrace = () => shop.echo(1);
         const fakes = [Object.create(Date.prototype), Object.create(RegExp.prototype)];
         print(trap, lazy, pattern);
-        lazy";
+        (lazy)";
     let shop = Default::default();
     let ended = run_with(source, &shop).await;
 

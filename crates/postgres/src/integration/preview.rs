@@ -58,7 +58,11 @@ impl Console {
 
     pub async fn preview_of(&self, operation: Operation) -> Result<Preview, EngineError> {
         let gate = Arc::new(AllowEverything);
-        let request = PreviewRequest { operation, gate };
+        let request = PreviewRequest {
+            operation,
+            database: None,
+            gate,
+        };
         self.session.preview(request).await
     }
 
@@ -68,7 +72,11 @@ impl Console {
         gate: Arc<Admits>,
     ) -> Result<Preview, EngineError> {
         let operation = self.operation(source).await;
-        let request = PreviewRequest { operation, gate };
+        let request = PreviewRequest {
+            operation,
+            database: None,
+            gate,
+        };
         self.session.preview(request).await
     }
 

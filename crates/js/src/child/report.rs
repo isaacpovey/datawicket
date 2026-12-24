@@ -11,13 +11,19 @@ use super::{
     read::{display_text, read_for_display},
 };
 
-/// Leaves out a variable the script ended before setting.
-pub(crate) fn report_variables(ctx: &Ctx<'_>, source: &str, names: &[Range<usize>]) -> Result<()> {
+/// Leaves out a variable the script ended before setting, and one that the last expression names
+/// and shows, because a large value would not fit twice.
+pub(crate) fn report_variables<'js>(
+    ctx: &Ctx<'js>,
+    (source, names): (&str, &[Range<usize>]),
+    last: Option<(&str, &JsValue<'js>)>,
+) -> Result<()> {
     for name in names {
-        let Some(value) = read_variable(ctx, &source[name.clone()])? else {
+        let label = &source[name.clone()];
+        let Some(value) = read_variable(ctx, label)? else {
             continue;
         };
-        if !value.is_undefined() {
+        if !value.is_undefined() && last != Some((label, &value)) {
             show(ctx, name.clone(), &value)?;
         }
     }

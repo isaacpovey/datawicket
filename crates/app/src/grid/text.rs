@@ -3,7 +3,8 @@ use std::fmt::{self, Write};
 use datawicket_core::value::Value;
 use gpui::SharedString;
 
-use super::json::write_json;
+use super::{Nested, json::write_json};
+use crate::tree::summary;
 
 /// Laying out a line costs its whole length, so a long value is cut before that.
 pub const LINE_CHARACTERS: usize = 300;
@@ -50,11 +51,26 @@ pub fn cell_text(value: &Value) -> SharedString {
     let mut line = Cut::at(LINE_CHARACTERS);
     // It only fails when the line is full.
     write_text(&mut line, value).unwrap_or(());
-    let mut text: String = line.text.chars().map(on_one_line).collect();
-    if line.is_cut {
-        text.push('…');
+    line.on_one_line()
+}
+
+pub fn nested_text(value: &Value, nested: Nested) -> SharedString {
+    match (nested, summary(value)) {
+        (Nested::Summarised, Some(summary)) => summary.into(),
+        (Nested::Summarised, None) | (Nested::Written, _) => cell_text(value),
     }
-    text.into()
+}
+
+/// As much of a text as a line can hold.
+pub fn one_line(text: &str) -> SharedString {
+    let mut line = Cut::at(LINE_CHARACTERS);
+    // It only fails when the line is full.
+    line.write_str(text).unwrap_or(());
+    line.on_one_line()
+}
+
+pub fn visible(text: &str) -> SharedString {
+    text.chars().map(on_one_line).collect::<String>().into()
 }
 
 /// Marks what would break the line, and characters that could make the text read as another.
@@ -81,6 +97,13 @@ impl Cut {
             is_cut: false,
             left: characters,
         }
+    }
+
+    fn on_one_line(mut self) -> SharedString {
+        if self.is_cut {
+            self.text.push('…');
+        }
+        visible(&self.text)
     }
 }
 

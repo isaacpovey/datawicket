@@ -46,8 +46,8 @@
 Folders are `crates/<name without datawicket->`. The programs are `crates/app`, `crates/mcp-bridge` and `crates/js/src/main.rs`.
 
 Rules:
-- Only the `datawicket` binary names specific engines, in one registry function.
-- UI code never branches on an engine id. It asks `EngineDescriptor` (language, logo, sign-ins, routes, whether AWS IAM needs a region) or the data (`Rows` or `Documents`).
+- Only the `datawicket` binary names specific engines, in one registry function. The views of documents also use the text functions of `datawicket-mongo`, because mongosh syntax and extended JSON are how we write a document of any engine.
+- UI code never branches on an engine id. It asks `EngineDescriptor` (language, logo, sign-ins, routes, whether AWS IAM needs a region, whether a run gives rows or documents, whether a run can choose its database) or the data (`Rows` or `Documents`).
 - `Engine::statements` reads the whole source, so the UI calls it away from its own thread.
 - The engines know nothing about agents. They call `gate.admit`.
 
@@ -63,7 +63,7 @@ They live in [`crates/core`](../../crates/core) and [`crates/access`](../../crat
 | `AgentIdentity` | Who an agent is, as proved by macOS |
 | `Operation` | One thing the database will do, with a `Risk` and facts about it |
 | `Gate` | Asked before each operation is sent |
-| `RunEvent` | Stream of columns, rows, documents, output, named results and timings. For an operation of a MongoDB script, `OperationDone` also holds how many values the script got, and the values themselves until the run has kept 64 MiB |
+| `RunEvent` | Stream of columns, rows, documents, output, named results and timings. A large result comes in parts. For an operation of a MongoDB script, `OperationDone` also holds how many values the script got, and the values themselves until the run has kept 64 MiB |
 | `Value` | One cell or field, with no loss of precision |
 | `Access` | Chain of rules that decides for agents |
 
@@ -157,7 +157,7 @@ The UI holds entities that receive runtime events through a channel and a `cx.sp
 | `history` | id, connection_id, agent_id (null for you), source, started_at, took_ms, rows, outcome |
 | `approvals` | id, agent_id, connection_id, source, reason, risk, asked_at, decided_at, decision |
 | `saved_queries` | id, connection_id (nullable), name, source, updated_at |
-| `tabs` | id, position, connection_id (nullable), kind, text, state (JSON: the saved query it belongs to) |
+| `tabs` | id, position, connection_id (nullable), kind, text, state (JSON: the saved query it belongs to, and the database that was picked) |
 | `catalogs` | connection_id, objects (JSON, names and types only), fetched_at |
 | `settings` | key, value (JSON) |
 

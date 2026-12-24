@@ -2,7 +2,7 @@ use std::{
     future::pending,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicI32, AtomicUsize, Ordering},
     },
     thread,
     time::Duration,
@@ -71,6 +71,7 @@ static SHOP: HostClass = HostClass {
         method("integer", &["digits"]),
         method("deep", &["levels"]),
         method("broken", &[]),
+        method("stream", &["parts"]),
     ],
     member: Some("table"),
     next_item: None,
@@ -129,6 +130,10 @@ impl HostObject for ShopObject {
                 Ok(Reply::Value(Value::Int64(digits.parse().unwrap())))
             }
             ("deep", [Value::Int32(levels)]) => Ok(Reply::Object(Arc::new(Deep(*levels)))),
+            ("stream", [Value::Int32(parts)]) => Ok(Reply::Object(Arc::new(Stream {
+                shop: Arc::clone(&self.0),
+                left: AtomicI32::new(*parts),
+            }))),
             ("broken", _) => Ok(Reply::Object(Arc::new(Broken))),
             ("fail", _) => Err(HostError::Throw("the shop is shut".to_owned())),
             ("lose", _) => Err(HostError::Stop(EngineError::Lost)),
@@ -189,6 +194,35 @@ impl HostObject for Deep {
 
     async fn call(&self, _call: HostCall) -> Result<Reply, HostError> {
         Ok(Reply::Value(nested(self.0)))
+    }
+}
+
+static STREAM: HostClass = HostClass {
+    name: "Stream",
+    methods: &[],
+    member: None,
+    next_item: None,
+    result: Some("part"),
+};
+
+/// Gives its result in parts of 8 MiB, each with one item.
+struct Stream {
+    shop: Arc<Shop>,
+    left: AtomicI32,
+}
+
+#[async_trait]
+impl HostObject for Stream {
+    fn class(&self) -> &'static HostClass {
+        &STREAM
+    }
+
+    async fn call(&self, call: HostCall) -> Result<Reply, HostError> {
+        self.shop.calls.lock().unwrap().push(call);
+        Ok(match self.left.fetch_sub(1, Ordering::SeqCst) {
+            1.. => Reply::Part(vec![Value::Text("x".repeat(8 * 1024 * 1024))]),
+            _ => Reply::Undefined,
+        })
     }
 }
 
@@ -292,6 +326,12 @@ pub async fn collect(mut events: Receiver<ScriptEvent>) -> Ended {
         match event {
             ScriptEvent::Print(text) => prints.push(text),
             ScriptEvent::Result { label, value } => results.push((label, value)),
+            ScriptEvent::MoreItems(more) => {
+                let Some((_, Value::Array(items))) = results.last_mut() else {
+                    panic!("there is no list to add to");
+                };
+                items.extend(more);
+            }
             ScriptEvent::Finished(result) => outcome = Some(result),
         }
     }

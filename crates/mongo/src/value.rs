@@ -1,11 +1,13 @@
 mod decode;
 mod encode;
+mod extended;
 mod shell;
 mod tag;
 #[cfg(test)]
 mod tests;
 
-pub use shell::to_shell_text;
+pub use extended::to_extended_json;
+pub use shell::{field_name_text, to_shell_text};
 pub(crate) use shell::{is_listed_first, quoted, shown};
 pub(crate) use tag::DOUBLE;
 

@@ -18,6 +18,7 @@ pub enum Access {
 
 pub struct Run {
     pub source: Arc<String>,
+    pub database: Option<String>,
     pub limits: Limits,
     pub cancel: CancellationToken,
 }
@@ -46,6 +47,7 @@ impl Access {
         RunRequest {
             tab,
             source: Arc::unwrap_or_clone(run.source),
+            database: run.database,
             limits: run.limits,
             read_only,
             gate: Arc::new(gate),

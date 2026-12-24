@@ -241,17 +241,15 @@ async fn results_stay_within_limits(version: &str) {
     assert_eq!(rows(&ran), (500, 500, false));
     let ran = playground.run("db.small.find().toArray()").await;
     assert_eq!(rows(&ran), (500, 500, true));
-    let limits = Limits {
-        bytes: NonZeroU64::new(5_000_000),
-        ..request("").limits
-    };
-    let ran = playground
-        .run_with(RunRequest {
-            limits,
-            ..request("db.large.find()")
-        })
-        .await;
-    assert_eq!(rows(&ran), (4, 4, true));
+    // Without a limit on bytes, as an export asks for it
+    for (bytes, expected) in [
+        (NonZeroU64::new(5_000_000), (4, 4, true)),
+        (None, (160, 160, false)),
+    ] {
+        let mut large = request("db.large.find()");
+        large.limits.bytes = bytes;
+        assert_eq!(rows(&playground.run_with(large).await), expected);
+    }
     cursors_are_limited(&playground).await;
 }
 

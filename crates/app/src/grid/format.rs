@@ -14,6 +14,20 @@ use super::{
 /// Shared, because a grid that gets more rows during a copy needs a list of its own.
 pub type Row = Arc<[Value]>;
 
+const NO_VALUE: &str = "missing";
+
+/// For a field that a document does not have, which is not the same as one that is null.
+pub fn no_value() -> Value {
+    Value::Tagged {
+        type_name: NO_VALUE.to_owned(),
+        text: String::new(),
+    }
+}
+
+pub fn is_no_value(value: &Value) -> bool {
+    matches!(value, Value::Tagged { type_name, .. } if type_name == NO_VALUE)
+}
+
 /// A way to write rows as text. The same one serves the clipboard and files, and the owner of a
 /// grid can add its own.
 pub trait RowFormat: Send + Sync {
@@ -177,7 +191,7 @@ fn write_fields(out: &mut String, values: &[Value], separators: Separators) {
         if position > 0 {
             out.push(separators.between);
         }
-        if *value != Value::Null {
+        if *value != Value::Null && !is_no_value(value) {
             out.push_str(&quoted_field(&full_text(value), separators.need_quotes));
         }
     }

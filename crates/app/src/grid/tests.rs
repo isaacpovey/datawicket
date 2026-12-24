@@ -65,6 +65,7 @@ fn setup(columns: Vec<Column>) -> GridSetup {
         columns,
         formats: FORMATS,
         layout: Layout::Table,
+        nested: super::Nested::Written,
     }
 }
 
@@ -298,7 +299,7 @@ fn only_the_details_on_screen_are_built_and_they_stay_in_place(cx: &mut TestAppC
         grid.push(vec![row("short"), row("two\nlines")], cx);
     });
     open.cx.simulate_keystrokes("down");
-    let details = grid.read_with(open.cx, |grid, _| grid.details.clone());
+    let details = grid.read_with(open.cx, |grid, _| grid.details.list.clone());
     let (_, cx) = TestAppContext::add_window_view(open.cx, |_, _| ShowsDetails(grid.clone()));
     let height = |position| details.bounds_for_item(position).map(|it| it.size.height);
     let short = height(0).unwrap();
@@ -332,7 +333,7 @@ fn details_stay_at_the_same_column_when_its_value_is_shorter_in_the_next_row(
         grid.push(vec![row(&"line\n".repeat(100)), row("short")], cx);
     });
     open.cx.simulate_keystrokes("down");
-    let details = grid.read_with(open.cx, |grid, _| grid.details.clone());
+    let details = grid.read_with(open.cx, |grid, _| grid.details.list.clone());
     let (_, cx) = TestAppContext::add_window_view(open.cx, |_, _| ShowsDetails(grid.clone()));
     details.scroll_to(ListOffset {
         item_ix: 100,

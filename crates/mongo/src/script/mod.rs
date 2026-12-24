@@ -46,15 +46,14 @@ pub(crate) use run::is_unanswered;
 pub(crate) use statements::Reach;
 
 use crate::error::Failures;
-use database::Database;
-use events::Events;
+use database::{Database, can_be_chosen};
+use events::{EVENT_BUFFER, Events};
 use operations::Operations;
 use raw_cursors::RawCursors;
 use results::Results;
 use run::{Run, open_cursors, run_id, waiting_bytes};
 use types::Types;
 
-const EVENT_BUFFER: usize = 64;
 /// How many of the client's connections scripts may use at once. The rest are for the catalog,
 /// pages, and ending scripts.
 const TURNS: usize = 3;
@@ -85,7 +84,23 @@ impl Scripts {
         }
     }
 
-    pub(crate) fn run(&self, connected: Connected, request: RunRequest) -> RunHandle {
+    /// The database a request starts out in.
+    pub(crate) fn database_of(&self, chosen: Option<String>) -> Result<Arc<str>, EngineError> {
+        match chosen {
+            None => Ok(Arc::clone(&self.default_database)),
+            Some(name) if can_be_chosen(&name) => Ok(name.into()),
+            Some(_) => Err(EngineError::Unsupported(
+                "a database with this name".to_owned(),
+            )),
+        }
+    }
+
+    pub(crate) fn run(
+        &self,
+        connected: Connected,
+        request: RunRequest,
+    ) -> Result<RunHandle, EngineError> {
+        let default_database = self.database_of(request.database)?;
         let (sender, receiver) = mpsc::channel(EVENT_BUFFER);
         let cancel = request.cancel.child_token();
         let events = Arc::new(Events::to(sender.clone(), cancel.clone()));
@@ -94,12 +109,12 @@ impl Scripts {
             client: connected.client,
             failures: connected.failures,
             id: run_id(),
-            default_database: Arc::clone(&self.default_database),
+            default_database,
             gate: request.gate,
             read_only: request.read_only,
             limits: request.limits,
             deadline: Instant::now() + request.limits.time,
-            operations: Operations::reporting_to(Arc::clone(&events)),
+            operations: Operations::reporting_to(Arc::clone(&events), request.limits),
             turns: Arc::clone(&self.turns),
             raw_cursors: RawCursors::sharing(Arc::clone(&cursors)),
             cursors,
@@ -116,7 +131,7 @@ impl Scripts {
             events,
         };
         tokio::spawn(script.conduct(sender));
-        RunHandle { events: receiver }
+        Ok(RunHandle { events: receiver })
     }
 }
 
@@ -235,6 +250,11 @@ impl Relay<'_> {
             let shown = match event {
                 ScriptEvent::Print(text) => self.results.print(text),
                 ScriptEvent::Result { label, value } => self.results.result(label, value),
+                ScriptEvent::MoreItems(items) => {
+                    let more = self.results.more(items);
+                    self.events.tell_alone(more).await;
+                    continue;
+                }
                 ScriptEvent::Finished(outcome) => return outcome,
             };
             if let Some(shown) = shown {

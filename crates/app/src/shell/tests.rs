@@ -1,6 +1,7 @@
 mod connections;
 mod pages;
 mod saved_queries;
+mod scripts;
 mod search;
 
 use std::{cell::Cell, rc::Rc};
@@ -106,6 +107,7 @@ impl CountsDetails {
             }],
             formats: &[],
             layout: Layout::Table,
+            nested: crate::grid::Nested::Written,
         };
         let grid = cx.new(|cx| Grid::new(setup, window, cx));
         let rows = (0..9).map(|row| vec![Value::Int32(row)]).collect();

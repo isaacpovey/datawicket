@@ -13,6 +13,7 @@ mod launch;
 mod main_window;
 mod menu_bar;
 mod palette;
+mod playground;
 mod quitting;
 mod saved;
 mod saved_tabs;
@@ -27,6 +28,7 @@ mod single_copy;
 mod store_changes;
 #[cfg(test)]
 mod test_world;
+mod tree;
 
 use std::{env, path::PathBuf, sync::Arc};
 

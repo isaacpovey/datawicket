@@ -7,8 +7,9 @@ use gpui::{
 use gpui_component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 
 use crate::{
-    complete, connection_form, grid, search_list,
+    complete, connection_form, grid, playground, search_list,
     sidebar::{self, Direction},
+    tree,
 };
 
 actions!(
@@ -109,6 +110,8 @@ fn shortcuts() -> Vec<KeyBinding> {
         .chain(tab_shortcuts())
         .chain(grid::shortcuts())
         .chain(complete::shortcuts())
+        .chain(tree::shortcuts())
+        .chain(playground::shortcuts())
         .chain(sidebar::shortcuts())
         .chain(connection_form::shortcuts())
         .chain(search_list::shortcuts())

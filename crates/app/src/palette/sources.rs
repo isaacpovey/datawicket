@@ -1,6 +1,6 @@
 use std::{collections::HashSet, sync::Arc};
 
-use datawicket_core::{connection::ConnectionId, engine::Language};
+use datawicket_core::connection::ConnectionId;
 use datawicket_store::{ListedRun, SavedQuery};
 use datawicket_ui::IconName;
 use gpui::{App, SharedString};
@@ -69,7 +69,7 @@ impl Collected<'_> {
         let known = self.services.known.read(cx);
         match self.look_for {
             LookFor::Everything { tabs, current } => {
-                let connections = known.tree.connections.iter();
+                let connections = known.all().iter();
                 let queries = &self.services.queries.read(cx).all;
                 let queries = queries.iter().map(|query| query_item(query));
                 Sources {
@@ -85,7 +85,8 @@ impl Collected<'_> {
             }
             LookFor::ConnectionFor(_) => Sources {
                 connections: known
-                    .using(Language::Sql)
+                    .all()
+                    .iter()
                     .map(|it| self.searched(it, None))
                     .collect(),
                 ..Sources::default()

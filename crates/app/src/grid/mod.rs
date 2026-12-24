@@ -12,14 +12,12 @@ mod tests;
 mod text;
 mod widths;
 
-use std::cell::Cell;
-
 use datawicket_core::{engine::Column, value::Value};
 use datawicket_ui::ActiveTokens;
 use gpui::{
     AnyElement, App, AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, Global,
-    InteractiveElement, IntoElement, ListAlignment, ListState, ParentElement, Render,
-    ScrollStrategy, Styled, Subscription, Task, UniformListScrollHandle, Window, div, px,
+    InteractiveElement, IntoElement, ParentElement, Render, ScrollStrategy, Styled, Subscription,
+    Task, UniformListScrollHandle, Window, div, px,
 };
 use gpui_component::{
     FocusableExt, Sizable, Size,
@@ -27,16 +25,17 @@ use gpui_component::{
     table::{DataTable, TableEvent, TableState},
 };
 
+pub use self::{
+    details::{Details, field},
+    format::{Csv, Formats, Json, RowFormat, RowOf, TabSeparated, is_no_value, no_value},
+    keys::{SelectEverything, shortcuts},
+    text::{cell_text, one_line, visible, write_text},
+};
 use self::{
     format::Cells,
     keys::{CopyIn, StepSelection, copy_menu},
     selection::{CellAt, Selection, Span},
     table::{ROW_NUMBERS, Rows, Widths},
-};
-pub use self::{
-    format::{Csv, Formats, Json, RowFormat, RowOf, TabSeparated},
-    keys::{SelectEverything, shortcuts},
-    text::write_text,
 };
 use crate::actions::{CopyCells, CopyCellsAs, OpenRow, ShowDetails};
 
@@ -46,9 +45,9 @@ pub enum Layout {
     Json,
 }
 
-/// Replacing it gives up an older copy, from whichever grid, that is not ready yet.
-struct LatestCopy {
-    _task: Task<()>,
+/// Replacing it gives up an older copy, from whichever view, that is not ready yet.
+pub struct LatestCopy {
+    pub _task: Task<()>,
 }
 
 impl Global for LatestCopy {}
@@ -60,9 +59,7 @@ pub struct Grid {
     json_keys: Vec<String>,
     json_scroll: UniformListScrollHandle,
     json_focus: FocusHandle,
-    details: ListState,
-    /// The row `details` was measured for.
-    details_row: Cell<Option<usize>>,
+    details: Details,
     _dragged: Subscription,
 }
 
@@ -70,12 +67,24 @@ pub struct GridSetup {
     pub columns: Vec<Column>,
     pub formats: Formats,
     pub layout: Layout,
+    pub nested: Nested,
+}
+
+/// What a cell shows of a list or a document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Nested {
+    Written,
+    /// Only how much there is in it.
+    Summarised,
 }
 
 impl Grid {
     pub fn new(setup: GridSetup, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let json_keys = Json.labels(&setup.columns);
-        let rows = Rows::new(setup.columns, cx.background_executor().clone());
+        let rows = Rows::new(
+            (setup.columns, setup.nested),
+            cx.background_executor().clone(),
+        );
         let table = cx.new(|cx| {
             TableState::new(rows, window, cx)
                 .sortable(false)
@@ -96,8 +105,7 @@ impl Grid {
             json_keys,
             json_scroll: UniformListScrollHandle::new(),
             json_focus: cx.focus_handle().tab_stop(true),
-            details: ListState::new(0, ListAlignment::Top, px(200.)),
-            details_row: Cell::new(None),
+            details: Details::default(),
             _dragged: dragged,
         }
     }

@@ -33,13 +33,16 @@ pub struct ScriptRequest {
 pub enum ScriptEvent {
     Print(String),
     /// What a top-level variable or the last expression holds once the script has run. The
-    /// last expression comes last, and one that is `undefined` is left out. Anything that is
+    /// last expression comes last, also when it is only the name of a variable. What is
+    /// `undefined` is left out. Anything that is
     /// not data, such as a function, is a [`Value::Tagged`] whose two fields both say what
     /// it is.
     Result {
         label: String,
         value: Value,
     },
+    /// The next items of the list in the last result.
+    MoreItems(Vec<Value>),
     /// Always the last event.
     Finished(Result<(), ScriptError>),
 }
@@ -49,6 +52,7 @@ impl ScriptEvent {
         let content = match self {
             Self::Print(text) => text.len(),
             Self::Result { label, value } => label.len() + value.size(),
+            Self::MoreItems(items) => items.iter().map(Value::size).sum(),
             Self::Finished(_) => 0,
         };
         size_of::<Self>() + content

@@ -1,9 +1,16 @@
 //! What a run shows, next to its limits.
 
-use std::{num::NonZeroU64, sync::Arc};
+use std::{
+    num::NonZeroU64,
+    sync::{
+        Arc,
+        atomic::{AtomicI32, Ordering},
+    },
+    time::Duration,
+};
 
 use datawicket_core::{
-    engine::{Limits, RunEvent},
+    engine::{Limits, RunEvent, RunHandle, RunRequest},
     value::Value,
 };
 
@@ -43,6 +50,8 @@ async fn show(source: &str, (rows, bytes): (u64, Option<u64>)) -> Shown {
                 panic!("{label}: {value:?}");
             };
             shown.results.push(rows);
+        } else if let RunEvent::MoreItems(more) = event {
+            shown.results.last_mut().unwrap().extend(more);
         } else if let RunEvent::Finished(outcome) = event {
             let summary = outcome.unwrap();
             shown.returned = summary.returned;
@@ -94,6 +103,93 @@ async fn everything_shown_together_has_a_number_of_bytes() {
     assert_eq!((shown.returned, shown.truncated), (0, true));
 }
 
+/// Only an export has no limit on the size.
+#[tokio::test]
+async fn a_cursor_at_the_end_can_give_more_than_fits_into_memory() {
+    const DOCUMENTS: i32 = 70;
+    let sent = Arc::new(AtomicI32::new(0));
+    let counted = Arc::clone(&sent);
+    let session = on_server(move |command: &RawDocument| {
+        let large = |id: i32| doc! { "_id": id, "text": "x".repeat(1_000_000) };
+        let next = || {
+            let id = counted.fetch_add(1, Ordering::SeqCst);
+            let cursor = i64::from(id + 1 < DOCUMENTS);
+            (cursor, large(id))
+        };
+        match name_of(command) {
+            "find" => {
+                let (cursor, document) = next();
+                doc! { "ok": 1, "cursor": {
+                    "id": cursor, "ns": "shop.carts", "firstBatch": [document],
+                } }
+            }
+            "getMore" => {
+                let (cursor, document) = next();
+                doc! { "ok": 1, "cursor": {
+                    "id": cursor, "ns": "shop.carts", "nextBatch": [document],
+                } }
+            }
+            _ => documents(vec![]),
+        }
+    })
+    .await;
+    let request = request("db.carts.find()", Arc::new(Allowing::default()));
+    let request = RunRequest {
+        limits: Limits {
+            rows: NonZeroU64::MAX,
+            time: Duration::from_secs(60),
+            ..request.limits
+        },
+        ..request
+    };
+    let mut run = session.run(request).await.unwrap();
+    let mut rows = 0;
+    let mut most_ahead = 0;
+    while let Some(event) = run.events.recv().await {
+        rows += i32::try_from(event.rows()).unwrap();
+        most_ahead = most_ahead.max(sent.load(Ordering::SeqCst) - rows);
+        if let RunEvent::Finished(outcome) = &event {
+            assert!(!outcome.as_ref().unwrap().truncated);
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(rows, DOCUMENTS);
+    assert!(most_ahead < 20, "{most_ahead} documents were read ahead");
+}
+
+#[tokio::test]
+async fn a_cursor_keeps_to_the_rows_also_without_a_limit_on_bytes() {
+    let session = on_server(|command: &RawDocument| match name_of(command) {
+        "find" => documents((0..5).map(|id| doc! { "_id": id }).collect()),
+        _ => documents(vec![]),
+    })
+    .await;
+    for (source, limit, expected, truncated) in [
+        ("db.carts.find()", 3, 3, true),
+        ("db.carts.find()", 5, 5, false),
+        ("const it = db.carts.find(); it.next(); it", 5, 4, false),
+        ("const it = db.carts.find(); it.toArray(); it", 5, 0, false),
+    ] {
+        let mut request = request(source, Arc::new(Allowing::default()));
+        request.limits.rows = NonZeroU64::new(limit).unwrap();
+        let mut run = session.run(request).await.unwrap();
+        let mut events = vec![];
+        while let Some(event) = run.events.recv().await {
+            events.push(event);
+        }
+        let is_result = |event: &RunEvent| matches!(event, RunEvent::Result { .. });
+        assert!(events.iter().any(is_result), "{source}");
+        let Some(RunEvent::Finished(Ok(ended))) = events.last() else {
+            panic!("{source}");
+        };
+        assert_eq!(
+            (ended.returned, ended.truncated),
+            (expected, truncated),
+            "{source}"
+        );
+    }
+}
+
 /// The last document would fit where the one before it did not.
 #[tokio::test]
 async fn the_first_documents_of_an_operation_are_kept() {
@@ -105,21 +201,31 @@ async fn the_first_documents_of_an_operation_are_kept() {
         }
         _ => documents(vec![]),
     });
-    let source = "for (const _ of db.carts.find()) {}";
-    let request = request(source, Arc::new(Allowing::default()));
-    let mut run = session.await.run(request).await.unwrap();
-    let mut done = None;
-    let mut outcome = None;
+    let session = session.await;
+    // Without a limit on bytes it is for a file, and nobody looks at the operations
+    for (bytes, expected) in [(Some(NonZeroU64::MAX), (6, 4)), (None, (6, 0))] {
+        let mut request = request(
+            "for (const _ of db.carts.find()) {}",
+            Arc::new(Allowing::default()),
+        );
+        request.limits.bytes = bytes;
+        let run = session.run(request).await.unwrap();
+        assert_eq!(counted_and_kept(run).await, expected);
+    }
+}
+
+/// Of what the last operation returned.
+async fn counted_and_kept(mut run: RunHandle) -> (u64, usize) {
+    let mut last = None;
     while let Some(event) = run.events.recv().await {
         if let RunEvent::OperationDone { returned, .. } = event {
-            done = returned;
-        } else if let RunEvent::Finished(result) = event {
-            outcome = Some(result.map(|_| ()));
+            last = returned;
+        } else if let RunEvent::Finished(outcome) = event {
+            outcome.unwrap();
         }
     }
-    assert_eq!(outcome, Some(Ok(())));
-    let done = done.unwrap();
-    assert_eq!((done.count, done.values.len()), (6, 4));
+    let last = last.unwrap();
+    (last.count, last.values.len())
 }
 
 /// Deeper than a script can read.

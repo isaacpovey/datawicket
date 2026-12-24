@@ -10,13 +10,14 @@
 - `⌘K` searches tables, collections, columns, saved queries, history, connections and open tabs together. `>` limits it to commands.
 - Every app action is a command and shows its shortcut. The list holds what the menu bar offers and what acts on a selection, as far as it applies to what had the keyboard.
 - How well the name fits comes first. Among equals: results from the current connection, then recent, then the rest. A table is worth more than its columns.
-- Connections that are closed are searched from the last saved catalog, without connecting. The names are saved each time a connection opens and after a run in the app that may have changed the schema, up to 32 MB for each connection. Suggestions (T17) use the same answer, so the server is asked once. When that fails, the last names stay. When the connection is edited to lead to another server or database, they are forgotten. Fields of collections are not among them, because finding those takes a sample of every collection.
-- `↵` opens data, `⌘↵` opens a console, `⌥↵` opens structure. Until T20, `↵` selects the table in the sidebar. When the table is gone, a message says so. `⌥↵` comes with T21, and `⌘↵` on a collection with T18. `Shell::open_object` and `Palette::ways` are the places to change.
+- Connections that are closed are searched from the last saved catalog, without connecting. The names are saved each time a connection opens and after a run in the app that may have changed the schema, which on MongoDB is every write, up to 32 MB for each connection. Suggestions (T17) use the same answer, so the server is asked once. When that fails, the last names stay. When the connection is edited to lead to another server or database, they are forgotten. Fields of collections are not among them, because finding those takes a sample of every collection.
+- `↵` opens data, `⌘↵` opens a console, `⌥↵` opens structure. Until T20, `↵` selects the table in the sidebar. When the table is gone, a message says so. `⌥↵` comes with T21. `Shell::open_object` and `Palette::ways` are the places to change. On a collection, `⌘↵` opens a console on its database.
 - History in the palette holds only your own runs, each text once for each connection. Only the first 200 characters of a run are searched here. The history page searches the whole text, and also what agents ran.
 
 **Pages.** One tab each, opened from the sidebar or the palette, and not restored after a restart.
 - History: search, filter by connection, agent or you, and outcome. Open puts the text in a new tab and does not run it.
 - Saved queries: name, optional connection, rename, delete. They work with folders of connections: a query saved with no connection asks which one to use when more than one fits. When only one fits, it opens there. Opening runs nothing.
+- The database that a script ran on is not saved with a run or a query yet ([#57](https://github.com/isaacpovey/datawicket/issues/57)). They open on the connection's own, and the picker shows it.
 - `⌘S` in a console asks for a name the first time and saves over the query afterwards. The tab has the name of the query, also after a restart, and closing it asks only when its text differs from what is saved.
 - Settings (`⌘,`): one page with Theme: System, Light or Dark. Saved in the store's `Settings`.
 

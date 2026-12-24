@@ -23,7 +23,7 @@ pub enum ScriptError {
     /// Nothing ran.
     #[error("too many scripts are running")]
     TooManyScripts,
-    #[error("the script printed or returned too much")]
+    #[error("the script printed or left more than 64 MiB")]
     TooMuchOutput,
     #[error("cancelled")]
     Cancelled,
@@ -32,7 +32,9 @@ pub enum ScriptError {
     #[error(transparent)]
     StoppedByHost(EngineError),
     /// The script's program crashed, or said something it never says while it works.
-    #[error("the script engine failed")]
+    #[error(
+        "the program that ran the script crashed. What the script did before that is not undone"
+    )]
     EngineFailed,
     #[error(transparent)]
     NotStarted(#[from] StartError),

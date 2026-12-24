@@ -13,18 +13,19 @@ mongosh-style JavaScript that runs real operations, each one labelled and checke
 - Collection methods in the table in `02-security.md`, with mongosh's argument order and return shapes (`acknowledged`, `insertedId`, `matchedCount`).
 - Cursors run when first read: `sort`, `limit`, `skip`, `project`, `hint`, `collation`, `maxTimeMS`, `toArray`, `forEach`, `map`, `next`, `hasNext`, `count`, `explain`, `for … of`. An `aggregate` that ends in `$out` or `$merge` runs at once, as in mongosh.
 - `print`, `printjson`, and the BSON types. A script can make every type except the two that mongosh cannot make either, `undefined` and `DBPointer`.
-- `db` is the connection's database, or `test`.
+- `db` is the database chosen for the run, or the connection's, or `test`.
 - An option we do not know throws. It is never ignored.
 - Methods we do not support throw an error naming the method, and what to use instead when there is one.
 
 **Run**
 - For each call that reaches the server: build an `Operation` from the actual arguments, `gate.admit`, send, then `OperationDone` with count and time.
 - Keep what each operation returned, so that the Operations panel can show it. All of a run's operations share one memory limit. Past it, keep the count and say that the values were not kept.
-- A cursor left as the last expression returns up to the row limit.
-- `prepare` uses the static scan. `ProvenSafe` gives one Read operation and `complete: false`. `MayExceed` gives the highest risk of the methods it names, or High if a method name is computed.
+- A cursor left as the last expression returns up to the row limit. Without a limit on bytes its documents come in parts of 1 MiB, each once the reader took the one before.
+- A last expression that only names a variable is reported once, unless a job that ran after it gave the variable another value.
+- `prepare` uses the static scan. `ProvenSafe` gives one Read operation and `complete: false`. `MayExceed` gives the highest risk of the methods it names, or High if a method name is computed. After it come the changes that the script names, once each, for the question before a run.
 - Read-only refuses anything above Read before sending it.
 - `Limits::time` sets `maxTimeMS`, with a second to spare. Cancel stops the script and kills the operation on the server by its comment, which is a unique run id. `Finished` comes after that.
-- `Limits::rows` is for each result, and `Limits::bytes` for all results and printed text together. What operations returned has its own limit of 64 MiB for the run, whatever `Limits` says.
+- `Limits::rows` is for each result, and `Limits::bytes` for all results and printed text together. What operations returned has its own limit of 64 MiB for the run. Without `Limits::bytes` it is only counted, because the run is for a file.
 - A script has at most 20 cursors open, with those that its own commands opened, and those are closed before `Finished`. Cursors that nobody read yet hold no more than 64 MiB together, where each counts as its arguments, its source and 4 KiB for the rest. Names longer than the server takes (64 bytes for a database, 255 for a full collection name) are refused.
 - The scripts of a session use at most 3 of its 5 connections.
 - An operation that failed or was stopped has no `OperationDone`, and may have written. The exception is one that is known to have written something, such as the first of an `insertMany`'s commands: it has one, with that number. A cursor that was still open has one before `Finished`, with what was read.

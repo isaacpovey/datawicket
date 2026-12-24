@@ -18,6 +18,9 @@ struct State {
     /// Missing in tabs from before queries could be saved.
     #[serde(default)]
     saved_query: Option<SavedQueryId>,
+    /// Missing in tabs from before a run could choose one.
+    #[serde(default)]
+    database: Option<String>,
 }
 
 pub struct Restored {
@@ -36,6 +39,7 @@ pub async fn load(tabs: &Tabs) -> Result<Restored, StoreError> {
                 id: tab.id,
                 kind: TabKind::find(&tab.kind)?,
                 connection: tab.connection,
+                database: tab.state.database,
                 text: tab.text.as_str().into(),
                 saved_query: tab.state.saved_query,
             })
@@ -100,6 +104,7 @@ fn row(position: i64, tab: &SavedTab) -> Tab<State> {
         text: tab.text.to_string(),
         state: State {
             saved_query: tab.saved_query,
+            database: tab.database.clone(),
         },
     }
 }
@@ -200,6 +205,7 @@ mod tests {
             let first = tab("select 1");
             let last = SavedTab {
                 text: "select 'é'\n".into(),
+                database: Some("activity".to_owned()),
                 ..first.clone()
             };
             show(&first);

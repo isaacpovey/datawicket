@@ -22,6 +22,11 @@ pub fn to_shell_text(value: &Value) -> Result<String, ValueError> {
     Ok(Shell(&bson).to_string())
 }
 
+/// A field's name as it would be typed before a colon: `total`, or `"shipping.method"`.
+pub fn field_name_text(name: &str) -> String {
+    FieldName(name).to_string()
+}
+
 /// To look at, not to run: the shell would put some fields in another order.
 pub(crate) fn shown(document: &RawDocument) -> Result<String, ValueError> {
     let bson = to_bson(&to_value(RawBsonRef::Document(document))?)?;

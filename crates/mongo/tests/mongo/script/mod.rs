@@ -2,6 +2,7 @@
 //! views.
 
 mod cursors;
+mod database;
 mod ending;
 mod results;
 mod risk;
@@ -94,6 +95,7 @@ fn request(source: &str, gate: Arc<dyn Gate>) -> RunRequest {
     RunRequest {
         tab: TabId::generate(),
         source: source.to_owned(),
+        database: None,
         limits: Limits {
             rows: NonZeroU64::new(500).unwrap(),
             bytes: None,
@@ -354,9 +356,7 @@ async fn a_script_gets_a_guess_before_it_runs() {
     for (source, risk, traits) in cases {
         let guess = session.prepare(source).await.unwrap();
         assert!(!guess.complete);
-        let [operation] = guess.operations.as_slice() else {
-            panic!("{source}");
-        };
+        let operation = &guess.operations[0];
         assert_eq!(
             (operation.risk, &operation.traits),
             (risk, &traits),
@@ -364,6 +364,30 @@ async fn a_script_gets_a_guess_before_it_runs() {
         );
         assert_eq!(operation.source, source);
     }
+}
+
+#[tokio::test]
+async fn a_guess_names_the_changes_that_are_written_out() {
+    let session = on_server(only_plain_collections).await;
+    let source = "
+        const old = db.carts.find({ stale: true }).toArray();
+        for (const cart of old) db.getCollection('carts').updateOne({ _id: cart._id }, {});
+        db.carts.updateOne({}, {});
+        db.getSiblingDB('shop')['old carts'].drop();
+        old.deleteMany({});
+        db.dropDatabase()";
+    let guess = session.prepare(source).await.unwrap();
+    let named = guess.operations[1..].iter();
+    let named: Vec<_> = named.map(|it| (it.summary.as_str(), it.risk)).collect();
+    assert_eq!(
+        named,
+        [
+            ("updateOne carts", Change),
+            ("drop shop.old carts", High),
+            ("deleteMany", Change),
+            ("dropDatabase", High),
+        ]
+    );
 }
 
 #[tokio::test]

@@ -36,6 +36,12 @@ impl Results {
         Some(result)
     }
 
+    /// The cursor they come from keeps to the number of rows, and there is no limit on bytes.
+    pub(super) fn more(&mut self, items: Vec<Value>) -> RunEvent {
+        self.returned += u64::try_from(items.len()).unwrap_or(u64::MAX);
+        RunEvent::MoreItems(items)
+    }
+
     fn first_of(&mut self, items: Vec<Value>) -> Value {
         let most = self.rows;
         self.truncated |= items.len() > most;

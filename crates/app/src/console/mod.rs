@@ -1,9 +1,12 @@
-//! A tab with a SQL editor and what the last run gave back.
+//! A tab with an editor and what the last run gave back.
 
 mod access;
+mod database;
 mod export;
+mod file_text;
 mod insert;
 mod open_table;
+mod pages;
 mod problem;
 mod question;
 mod result_view;
@@ -12,6 +15,7 @@ mod run;
 mod run_error;
 mod runner;
 mod save_rows;
+mod script_view;
 mod statement;
 #[cfg(test)]
 mod tests;
@@ -20,11 +24,11 @@ mod words;
 mod work;
 mod workers;
 
-use std::time::Instant;
+use std::{sync::Arc, time::Instant};
 
 use datawicket_core::{
     connection::{Connection, ConnectionId},
-    engine::Language,
+    engine::{Language, Returns},
 };
 use datawicket_runtime::ConnectionState;
 use datawicket_store::{QueryName, SavedQueries, SavedQuery, SavedQueryId};
@@ -46,7 +50,7 @@ pub use self::{
     open_table::OpenQuery,
     problem::sentence,
     statement::SEARCHED_BYTES,
-    words::{count, one_line, time_since, time_taken},
+    words::{count, grouped, one_line, time_since, time_taken},
     work::SHOWN_AFTER,
     workers::Workers,
 };
@@ -62,6 +66,7 @@ use crate::{
     complete::{Completion, Names, OpenTable, Stale},
     error::AppError,
     grid::{Csv, Formats, Grid, Json, Layout, TabSeparated},
+    playground::{Layout as DocumentsAs, Script},
     saved::{KnownQueries, Reason, ask_for_name},
     services::{KnownConnection, KnownConnections, Services},
     shell::SavedTab,
@@ -89,6 +94,8 @@ pub struct Console {
     /// Said beside the result until the next run.
     exported: Option<String>,
     layout: Layout,
+    /// Of what scripts leave.
+    documents_as: DocumentsAs,
     split: Entity<ResizableState>,
     /// What the runs since the last look at the names may have changed.
     stale: Stale,
@@ -100,10 +107,15 @@ pub struct Console {
 struct Link {
     /// As it was when the tab came to it. Another place gets another link.
     connection: Connection,
+    /// Where a run starts out. `None` leaves it to the connection.
+    database: Option<String>,
+    /// The names on the server, as far as they were read.
+    databases: Vec<String>,
     access: Access,
     runner: Runner,
     state: watch::Receiver<ConnectionState>,
-    names: Entity<Names>,
+    /// Only for languages with suggestions.
+    names: Option<Entity<Names>>,
     _changes: [Task<()>; 2],
 }
 
@@ -111,11 +123,19 @@ struct Link {
 struct Shown {
     /// Where they came from.
     connection: Option<Connection>,
+    database: Option<String>,
+    source: Arc<String>,
+    /// Only when a script ran.
+    script: Option<Script>,
     results: Results,
     /// One for each statement. `None` when it returned no rows.
     grids: Vec<Option<Entity<Grid>>>,
     notices: ListState,
     page: Page,
+    /// The page of a script that somebody picked, which the next run opens again.
+    picked: Option<Picked>,
+    /// Why a script stopped.
+    failure: Option<Problem>,
     /// Set once the run has ended.
     finished: Option<Instant>,
 }
@@ -123,6 +143,16 @@ struct Shown {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Page {
     Statement(usize),
+    /// What a script left under one name.
+    Value(usize),
+    Notices,
+    Errors,
+}
+
+/// A run can leave its values in another order than the one before.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Picked {
+    Value(String),
     Notices,
 }
 
@@ -137,14 +167,7 @@ impl Console {
         services: Services,
         (window, cx): (&mut Window, &mut Context<Self>),
     ) -> Self {
-        let editor = cx.new(|cx| {
-            EditorState::new(window, cx)
-                .language("sql")
-                .folding(false)
-                .indent_guides(false)
-                .soft_wrap(false)
-                .default_value(saved.text.to_string())
-        });
+        let editor = cx.new(|cx| editor_with(&saved.text, (window, cx)));
         let edits = cx.subscribe(&editor, |console, _, event: &InputEvent, cx| match event {
             InputEvent::Change => console.text_changed(cx),
             InputEvent::PressEnter { .. } | InputEvent::Focus | InputEvent::Blur => {}
@@ -177,11 +200,15 @@ impl Console {
             problem: None,
             exported: None,
             layout: Layout::Table,
+            documents_as: DocumentsAs::Tree,
             split: cx.new(|_| ResizableState::default()),
             _subscriptions: [edits, known, queries, suggestions, tables],
         };
         if let Some(connection) = saved.connection {
             console.connect_to(connection, cx);
+            if let Some(link) = &mut console.link {
+                link.database = saved.database.clone();
+            }
         }
         console
     }
@@ -282,15 +309,16 @@ impl Console {
             Some(now) if is_same_place(&link.connection, &now.saved) => {}
             Some(_) => {
                 let was_working = self.work.is_some();
-                self.end_work();
+                self.clear();
                 self.connect_to(id, cx);
+                cx.emit(ContentChanged);
                 self.problem = was_working.then(Problem::connection_changed);
             }
             None => {
                 self.link = None;
                 self.completion
                     .update(cx, |completion, cx| completion.suggest_from(None, cx));
-                self.end_work();
+                self.clear();
                 cx.emit(ContentChanged);
             }
         }
@@ -305,13 +333,18 @@ impl Console {
         {
             return;
         }
+        self.clear();
+        self.connect_to(connection, cx);
+        cx.emit(ContentChanged);
+        cx.notify();
+    }
+
+    /// Nothing from one server may stand below the name of another.
+    fn clear(&mut self) {
         self.work = None;
         self.shown = None;
         self.problem = None;
         self.exported = None;
-        self.connect_to(connection, cx);
-        cx.emit(ContentChanged);
-        cx.notify();
     }
 
     /// Nothing is opened before the first run.
@@ -320,17 +353,27 @@ impl Console {
             return;
         };
         let connection = known.saved.clone();
+        let language = known.engine.descriptor().language;
+        self.editor.update(cx, |editor, cx| {
+            editor.set_highlighter(highlighter(language), cx)
+        });
         let runner = Runner::start(&self.services, connection.clone(), self.writes.clone());
         let state = self.services.connections.state(session_key(&connection));
         let suggested = &self.services.suggested;
-        let names = suggested.update(cx, |all, cx| all.on(&connection, cx));
+        let names = match language {
+            Language::Sql => Some(suggested.update(cx, |all, cx| all.on(&connection, cx))),
+            Language::JavaScript => None,
+        };
         self.stale = Stale::Usage;
         self.completion.update(cx, |completion, cx| {
-            completion.suggest_from(Some(names.clone()), cx);
+            completion.set_language(language);
+            completion.suggest_from(names.clone(), cx);
         });
         self.link = Some(Link {
             access: Access::at_first(connection.environment),
             connection,
+            database: None,
+            databases: vec![],
             _changes: [
                 redraw_on_change(state.clone(), cx),
                 redraw_on_change(runner.user.clone(), cx),
@@ -339,6 +382,11 @@ impl Console {
             state,
             names,
         });
+    }
+
+    fn returns(&self, cx: &App) -> Returns {
+        self.connection(cx)
+            .map_or(Returns::Rows, |it| it.engine.descriptor().returns)
     }
 
     fn access(&self) -> Option<Access> {
@@ -368,7 +416,7 @@ impl Console {
         let shown = self.shown.as_ref()?;
         match shown.page {
             Page::Statement(position) => shown.grids.get(position)?.as_ref(),
-            Page::Notices => None,
+            Page::Value(_) | Page::Notices | Page::Errors => None,
         }
     }
 
@@ -384,8 +432,26 @@ impl Console {
     fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
         if let Some(shown) = &mut self.shown {
             shown.page = page;
+            shown.picked = shown.pick();
             cx.notify();
         }
+    }
+}
+
+fn editor_with(text: &Rope, (window, cx): (&mut Window, &mut Context<EditorState>)) -> EditorState {
+    EditorState::new(window, cx)
+        .language(highlighter(Language::Sql))
+        .folding(false)
+        .indent_guides(false)
+        .soft_wrap(false)
+        .default_value(text.to_string())
+}
+
+/// The name of a grammar in the editor.
+fn highlighter(language: Language) -> &'static str {
+    match language {
+        Language::Sql => "sql",
+        Language::JavaScript => "javascript",
     }
 }
 
@@ -397,9 +463,10 @@ fn redraw_on_change<T: 'static>(mut value: watch::Receiver<T>, cx: &Context<Cons
 
 /// The connection a new tab starts on when there is nothing to choose.
 pub fn only_connection(known: &KnownConnections) -> Option<ConnectionId> {
-    let mut connections = known.using(Language::Sql);
-    let first = connections.next()?;
-    connections.next().is_none().then_some(first.id)
+    match known.all() {
+        [only] => Some(only.id),
+        _ => None,
+    }
 }
 
 impl Focusable for Console {

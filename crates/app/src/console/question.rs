@@ -12,6 +12,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use super::{Console, access::Access};
+use crate::grid::one_line;
 
 const DANGERS_SHOWN: usize = 5;
 const SUMMARY_CHARACTERS: usize = 200;
@@ -34,12 +35,38 @@ impl Question {
     }
 }
 
+/// What a person should know before something runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dangers {
+    extent: Extent,
+    /// Why a script is more than an everyday change.
+    reasons: Vec<&'static str>,
+    changes: Vec<Danger>,
+    /// Of the changes that are not listed.
+    hidden: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Extent {
+    /// Exactly these changes.
+    Listed,
+    /// Whatever the script comes to.
+    UntilItRuns,
+}
+
 /// Something that is about to run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Danger {
     summary: String,
     /// Why it is more than an everyday change.
     reasons: Vec<&'static str>,
+}
+
+#[cfg(test)]
+impl Dangers {
+    pub fn changes(self) -> Vec<Danger> {
+        self.changes
+    }
 }
 
 impl Danger {
@@ -58,13 +85,6 @@ impl Danger {
             reasons: facts.iter().copied().map(reason).collect(),
         }
     }
-
-    fn unnamed(summary: impl Into<String>) -> Self {
-        Self {
-            summary: summary.into(),
-            reasons: vec![],
-        }
-    }
 }
 
 fn reason(fact: Trait) -> &'static str {
@@ -77,45 +97,51 @@ fn reason(fact: Trait) -> &'static str {
     }
 }
 
-/// What a person should know before this runs, or `None` when nothing needs asking.
-pub fn dangers(prepared: &Prepared) -> Option<Vec<Danger>> {
-    let mut dangers: Vec<_> = prepared
-        .operations
-        .iter()
-        .filter(|operation| operation.risk > Risk::Read)
-        .map(Danger::of)
-        .collect();
-    if dangers.is_empty() && prepared.complete {
+/// `None` when nothing needs asking.
+pub fn dangers(prepared: &Prepared) -> Option<Dangers> {
+    let (extent, script, named) = match prepared.operations.as_slice() {
+        operations if prepared.complete => (Extent::Listed, None, operations),
+        [script, named @ ..] => (Extent::UntilItRuns, Some(script), named),
+        [] => (Extent::UntilItRuns, None, [].as_slice()),
+    };
+    let changes = named.iter().filter(|it| it.risk > Risk::Read);
+    let count = changes.clone().count();
+    if count == 0 && extent == Extent::Listed {
         return None;
     }
-    let more = dangers.len().saturating_sub(DANGERS_SHOWN);
-    dangers.truncate(DANGERS_SHOWN);
-    if more > 0 {
-        dangers.push(Danger::unnamed(format!("and {more} more")));
-    }
-    if !prepared.complete {
-        dangers.push(Danger::unnamed("more that cannot be known before it runs"));
-    }
-    Some(dangers)
+    let reasons = script.into_iter().flat_map(|script| &script.traits);
+    Some(Dangers {
+        extent,
+        reasons: reasons.copied().map(reason).collect(),
+        changes: changes.take(DANGERS_SHOWN).map(Danger::of).collect(),
+        hidden: count.saturating_sub(DANGERS_SHOWN),
+    })
 }
 
 impl Console {
+    /// Names the server and, where a run can start in any of its databases, that one as well.
+    pub(super) fn question(&self, cx: &App) -> String {
+        let name = self.connection(cx).map(|it| it.face.name.as_ref());
+        let name = name.unwrap_or_default();
+        match self.database(cx) {
+            Some(database) => format!("Run this in {} on {name}?", one_line(&database)),
+            None => format!("Run this on {name}?"),
+        }
+    }
+
     /// Gives one item for a yes, and ends without one for a no.
     pub(super) fn ask(
         &mut self,
-        dangers: Vec<Danger>,
+        dangers: Dangers,
         (window, cx): (&mut Window, &mut Context<Self>),
     ) -> mpsc::Receiver<()> {
-        let name = self
-            .connection(cx)
-            .map(|connection| connection.face.name.clone())
-            .unwrap_or_default();
+        let title = self.question(cx);
         let (agree, agreed) = mpsc::channel(1);
         let dangers = Rc::new(dangers);
         let question = window.open_alert_dialog(cx, move |alert, _, cx| {
             let agree = agree.clone();
             alert
-                .title(format!("Run this on {name}?"))
+                .title(title.clone())
                 .description(listed(&dangers, cx))
                 .show_cancel(true)
                 .ok_text("Run on production")
@@ -148,24 +174,33 @@ fn close_when_cancelled(
     .detach();
 }
 
-fn listed(dangers: &[Danger], cx: &App) -> Div {
+fn listed(dangers: &Dangers, cx: &App) -> Div {
+    let reason = |reason: &&'static str| {
+        div()
+            .text_size(px(12.))
+            .text_color(cx.tokens().amber)
+            .child(*reason)
+    };
     let line = |danger: &Danger| {
-        let reasons = danger.reasons.iter().map(|reason| {
-            div()
-                .text_size(px(12.))
-                .text_color(cx.tokens().amber)
-                .child(*reason)
-        });
         div()
             .child(code_text(danger.summary.clone()))
-            .children(reasons)
+            .children(danger.reasons.iter().map(reason))
     };
+    let has_changes = !dangers.changes.is_empty();
     div()
         .flex()
         .flex_col()
         .gap(px(8.))
-        .child("This can change or delete data for good:")
-        .children(dangers.iter().map(line))
+        .child(match dangers.extent {
+            Extent::Listed => "This can change or delete data for good:",
+            Extent::UntilItRuns => {
+                "This script can change data. What it changes is only known when it runs."
+            }
+        })
+        .children(dangers.reasons.iter().map(reason))
+        .children((has_changes && dangers.extent == Extent::UntilItRuns).then_some("It names:"))
+        .children(dangers.changes.iter().map(line))
+        .children((dangers.hidden > 0).then(|| format!("and {} more", dangers.hidden)))
 }
 
 #[cfg(test)]
@@ -218,19 +253,21 @@ mod tests {
         ]);
         let summaries: Vec<_> = dangers(&mixed)
             .unwrap()
+            .changes
             .into_iter()
             .map(|danger| danger.summary)
             .collect();
         assert_eq!(summaries, ["update orders", "drop orders"]);
         let many = prepared(&[("drop orders", Risk::High); 9]);
-        assert_eq!(dangers(&many).unwrap().len(), DANGERS_SHOWN + 1);
+        let many = dangers(&many).unwrap();
+        assert_eq!((many.changes.len(), many.hidden), (DANGERS_SHOWN, 4));
     }
 
     #[test]
     fn says_why_and_stays_short() {
         let mut everything = prepared(&[(&"é".repeat(100_000), Risk::High)]);
         everything.operations[0].traits = [Trait::ChangesSchema, Trait::NoFilter].into();
-        let [danger] = &dangers(&everything).unwrap()[..] else {
+        let [danger] = &dangers(&everything).unwrap().changes[..] else {
             panic!("there is one statement");
         };
         assert_eq!(danger.summary.chars().count(), SUMMARY_CHARACTERS);
@@ -241,11 +278,20 @@ mod tests {
     }
 
     #[test]
-    fn asks_when_it_cannot_know_everything_that_will_run() {
-        let script = Prepared {
+    fn a_script_is_asked_about_with_the_changes_that_it_names() {
+        let reads = Prepared {
             complete: false,
-            ..prepared(&[("select orders", Risk::Read)])
+            ..prepared(&[("script", Risk::Read)])
         };
-        assert_eq!(dangers(&script).unwrap().len(), 1);
+        assert_eq!(dangers(&reads).unwrap().changes, []);
+        let mut writes = Prepared {
+            complete: false,
+            ..prepared(&[("script", Risk::High), ("updateOne carts", Risk::Change)])
+        };
+        writes.operations[0].traits = [Trait::NotUnderstood].into();
+        let asked = dangers(&writes).unwrap();
+        assert_eq!(asked.changes, [Danger::new("updateOne carts", &[])]);
+        assert_eq!(asked.reasons, [reason(Trait::NotUnderstood)]);
+        assert_eq!(asked.extent, Extent::UntilItRuns);
     }
 }
