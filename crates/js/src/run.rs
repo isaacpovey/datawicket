@@ -7,7 +7,7 @@ use tokio::{
         Semaphore,
         mpsc::{self, Sender},
     },
-    time::sleep,
+    time::{Instant, sleep},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -15,7 +15,7 @@ use crate::{
     conversation::Conversation,
     error::{ScriptError, StartError},
     host::Global,
-    limits::{EVENT_BUFFER, LIVE_SCRIPT_LIMIT, SOURCE_LIMIT_BYTES},
+    limits::{EVENT_BUFFER, LIVE_SCRIPT_LIMIT, LONGEST_START, SOURCE_LIMIT_BYTES},
     program::{InstalledProgram, ScriptProgram, installed_program},
 };
 
@@ -95,11 +95,12 @@ async fn conduct(
         return Err(ScriptError::TooManyScripts);
     };
     let out_of_time = sleep(request.time_limit);
+    let start_by = Instant::now() + LONGEST_START;
     let InstalledProgram { path, sandbox } = program?;
     let (mut program, socket) = ScriptProgram::start(&path)?;
     let mut conversation = Conversation::over(socket, &request.source, events);
     let conversation = async {
-        conversation.expect_greeting(sandbox).await?;
+        conversation.expect_greeting(sandbox, start_by).await?;
         conversation.hold(request.globals).await
     };
     let outcome = select! {

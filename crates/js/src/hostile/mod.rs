@@ -21,7 +21,7 @@ use tokio::{
     net::UnixStream,
     sync::mpsc::{self, Receiver},
     task::JoinHandle,
-    time::timeout,
+    time::{Instant, timeout},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -137,7 +137,10 @@ impl Hijacked {
         let (sender, events) = mpsc::channel(1024);
         let outcome = tokio::spawn(async move {
             let mut conversation = Conversation::over(script, SOURCE, &sender);
-            conversation.expect_greeting(SandboxNeed::Optional).await?;
+            let start_by = Instant::now() + TEST_LIMIT;
+            conversation
+                .expect_greeting(SandboxNeed::Optional, start_by)
+                .await?;
             conversation.hold(globals).await
         });
         let mut hijacked = Self {

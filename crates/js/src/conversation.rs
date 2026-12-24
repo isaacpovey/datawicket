@@ -7,15 +7,15 @@ use tokio::{
         unix::{OwnedReadHalf, OwnedWriteHalf},
     },
     sync::mpsc::Sender,
-    time::timeout,
+    time::{Instant, timeout, timeout_at},
 };
 
 use crate::{
     error::{ScriptError, StartError},
     host::{Global, HostCall, HostError, Reply},
     limits::{
-        ARGUMENT_LIMIT_BYTES, BUILD, LONGEST_MESSAGE, LONGEST_START, MESSAGE_LIMIT_BYTES,
-        MESSAGE_LIMIT_CHARS, OUTPUT_LIMIT_BYTES, VALUE_DEPTH_LIMIT,
+        ARGUMENT_LIMIT_BYTES, BUILD, LONGEST_MESSAGE, MESSAGE_LIMIT_BYTES, MESSAGE_LIMIT_CHARS,
+        OUTPUT_LIMIT_BYTES, VALUE_DEPTH_LIMIT,
     },
     objects::HostObjects,
     position::Position,
@@ -103,8 +103,12 @@ impl<'a> Conversation<'a> {
 
     /// Comes before [`Self::hold`]. None of the script has run yet, so what the program says of
     /// itself can be trusted.
-    pub async fn expect_greeting(&mut self, need: SandboxNeed) -> Result<(), StartError> {
-        let greeting = timeout(LONGEST_START, self.next_message()).await;
+    pub async fn expect_greeting(
+        &mut self,
+        need: SandboxNeed,
+        start_by: Instant,
+    ) -> Result<(), StartError> {
+        let greeting = timeout_at(start_by, self.next_message()).await;
         let Ok(Ok(FromChild::Hello { build, sandbox })) = greeting else {
             return Err(StartError::Failed);
         };
