@@ -153,7 +153,7 @@ impl Render for Sidebar {
             .flex_col()
             .bg(tokens.sidebar)
             .child(drag_area().h(TITLE_BAR_HEIGHT))
-            .child(navigation::top(&self.shell))
+            .child(navigation::top(&self.shell, self.page))
             .child(
                 Self::with_actions(connections, cx).when(self.renaming.is_some(), |it| {
                     it.on_action(cx.listener(|sidebar, _: &Escape, window, cx| {
@@ -162,7 +162,7 @@ impl Render for Sidebar {
                 }),
             )
             .child(
-                navigation::bottom(&self.shell)
+                navigation::bottom(&self.shell, self.page)
                     .py(px(8.))
                     .border_t_1()
                     .border_color(tokens.line),

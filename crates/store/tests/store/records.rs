@@ -4,14 +4,15 @@ use datawicket_core::{
     operation::Risk,
 };
 use datawicket_store::{
-    Approval, ApprovalDecision, Catalog, Catalogs, Connections, History, HistoryEntry, RunOutcome,
-    SavedField, SavedObject, SavedQueries, SavedQuery, SavedQueryId, Setting, SettingKey, Settings,
-    StoreError, Tab, TabChange, TabKind, Tabs,
+    Agents, Approval, ApprovalDecision, Catalog, Catalogs, Connections, History, HistoryEntry,
+    HistoryFilter, QueryName, RanBy, RanByFilter, RunOutcome, SavedField, SavedObject,
+    SavedQueries, SavedQuery, SavedQueryId, Setting, SettingKey, Settings, StoreError, Tab,
+    TabChange, TabKind, Tabs,
 };
 use time::{Duration, OffsetDateTime, UtcOffset};
 use uuid::Uuid;
 
-use crate::support::{NOW, TestStore, agent_id, connection, connection_id};
+use crate::support::{NOW, TestStore, agent, agent_id, connection, connection_id};
 
 pub fn entry(source: &str) -> HistoryEntry {
     HistoryEntry {
@@ -98,6 +99,141 @@ async fn history_keeps_the_last_ten_thousand_entries() {
     assert!(entries.last() == Some(&entry("second")));
 }
 
+const EVERY_RUN: HistoryFilter = HistoryFilter {
+    words: vec![],
+    connection: None,
+    ran_by: RanByFilter::Anyone,
+    outcome: None,
+};
+
+/// Two of yours, one of an agent and one of an agent that is gone.
+async fn four_runs(test: &TestStore) -> History {
+    let history = History::new(test.store.clone());
+    let agents = Agents::new(test.store.clone());
+    agents.save(agent(1, &[])).await.unwrap();
+    let by = |number| Some(agent_id(number));
+    for run in [
+        entry("select * from Orders"),
+        HistoryEntry {
+            connection: connection_id(2),
+            outcome: RunOutcome::Failed,
+            ..entry("select 100%\nfrom orders")
+        },
+        HistoryEntry {
+            agent: by(1),
+            ..entry("select from carts")
+        },
+        HistoryEntry {
+            agent: by(2),
+            ..entry("select from users")
+        },
+    ] {
+        history.record(run).await.unwrap();
+    }
+    history
+}
+
+#[tokio::test]
+async fn runs_are_listed_by_text_place_person_and_outcome() {
+    let test = TestStore::new().await;
+    let history = four_runs(&test).await;
+    let words = |words: &[&str]| HistoryFilter {
+        words: words.iter().map(|word| (*word).to_owned()).collect(),
+        ..EVERY_RUN
+    };
+    let ran_by = |ran_by| HistoryFilter {
+        ran_by,
+        ..EVERY_RUN
+    };
+    for (filter, expected) in [
+        (EVERY_RUN, &["users", "carts", "100%", "Orders"][..]),
+        (words(&["ORDERS"]), &["100%", "Orders"]),
+        (words(&["orders", "select", "%"]), &["100%"]),
+        (words(&["orders", "carts"]), &[]),
+        (ran_by(RanByFilter::You), &["100%", "Orders"]),
+        (ran_by(RanByFilter::Agents), &["users", "carts"]),
+        (
+            HistoryFilter {
+                connection: Some(connection_id(2)),
+                ..EVERY_RUN
+            },
+            &["100%"],
+        ),
+        (
+            HistoryFilter {
+                outcome: Some(RunOutcome::Succeeded),
+                ..words(&["orders"])
+            },
+            &["Orders"],
+        ),
+    ] {
+        let listed = history.list(filter).await.unwrap();
+        assert_eq!(listed.len(), expected.len());
+        for (run, part) in listed.iter().zip(expected) {
+            assert!(run.excerpt.contains(part), "{part}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn your_runs_have_each_text_once_for_each_connection() {
+    let test = TestStore::new().await;
+    let history = four_runs(&test).await;
+    let long = |end| entry(&format!("select '{}' {end}", "a".repeat(500)));
+    let elsewhere = HistoryEntry {
+        connection: connection_id(2),
+        ..entry("select * from Orders")
+    };
+    let runs = [long("paid"), long("late"), elsewhere, long("paid")];
+    for run in runs.clone() {
+        history.record(run).await.unwrap();
+    }
+    let mut listed = Vec::new();
+    for run in history.list_yours().await.unwrap() {
+        assert_eq!(run.ran_by, RanBy::You);
+        listed.push(history.find(run.id).await.unwrap());
+    }
+    let [_, late, elsewhere, paid] = runs;
+    assert!(listed[..3] == [paid, elsewhere, late]);
+    assert_eq!(listed.len(), 5);
+    assert_eq!(listed[3].outcome, RunOutcome::Failed);
+    assert!(listed[4] == entry("select * from Orders"));
+}
+
+#[tokio::test]
+async fn a_listed_run_says_who_ran_it() {
+    let test = TestStore::new().await;
+    let runs = four_runs(&test).await.list(EVERY_RUN).await.unwrap();
+    let ran_by: Vec<_> = runs.into_iter().map(|run| run.ran_by).collect();
+    let claude = RanBy::Agent("Claude Code".to_owned());
+    assert_eq!(
+        ran_by,
+        [RanBy::DeletedAgent, claude, RanBy::You, RanBy::You]
+    );
+}
+
+#[tokio::test]
+async fn a_list_has_the_start_of_a_text_and_the_run_all_of_it() {
+    let test = TestStore::new().await;
+    let history = History::new(test.store.clone());
+    let source = format!("select '{}' from orders", "é".repeat(5_000));
+    history.record(entry(&source)).await.unwrap();
+    let filter = HistoryFilter {
+        words: vec!["orders".to_owned()],
+        ..EVERY_RUN
+    };
+    let [run] = &history.list(filter).await.unwrap()[..] else {
+        panic!("not one run");
+    };
+    assert!(run.excerpt.chars().count() < 1_000);
+    assert!(source.starts_with(&run.excerpt));
+    assert_eq!(history.find(run.id).await.unwrap().source, source);
+
+    test.execute("delete from history");
+    let gone = history.find(run.id).await;
+    assert!(matches!(gone, Err(StoreError::NotFound)));
+}
+
 #[tokio::test]
 async fn every_outcome_comes_back_as_it_was_saved() {
     let test = TestStore::new().await;
@@ -137,7 +273,7 @@ async fn deleting_a_connection_keeps_text_and_history() {
     tabs.apply(vec![TabChange::Save(tab(Some(id)))])
         .await
         .unwrap();
-    queries.save(query(Some(id))).await.unwrap();
+    queries.add(query(Some(id))).await.unwrap();
 
     connections.delete(id).await.unwrap();
     assert!(history.load().await.unwrap() == [by_agent]);
@@ -163,18 +299,7 @@ async fn approvals_load_from_an_exact_time_in_any_offset() {
 #[tokio::test]
 async fn saving_again_replaces() {
     let test = TestStore::new().await;
-    let (tabs, queries) = (
-        Tabs::new(test.store.clone()),
-        SavedQueries::new(test.store.clone()),
-    );
-    let renamed = SavedQuery {
-        name: "Revenue by country".into(),
-        ..query(None)
-    };
-    queries.save(query(None)).await.unwrap();
-    queries.save(renamed.clone()).await.unwrap();
-    assert!(queries.load().await.unwrap() == [renamed]);
-
+    let tabs = Tabs::new(test.store.clone());
     let typed = Tab {
         text: "select 2".into(),
         ..tab(None)
@@ -189,8 +314,52 @@ async fn saving_again_replaces() {
         .await
         .unwrap();
     assert!(tabs.load::<Vec<u32>>().await.unwrap().tabs.is_empty());
-    queries.delete(query(None).id).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_query_keeps_what_was_not_changed() {
+    let test = TestStore::new().await;
+    let connections = Connections::new(test.store.clone());
+    connections.create(connection(1)).await.unwrap();
+    let queries = SavedQueries::new(test.store.clone());
+    let id = query(None).id;
+    queries.add(query(None)).await.unwrap();
+    let name = QueryName {
+        name: "Revenue by country".to_owned(),
+        connection: Some(connection_id(1)),
+    };
+    queries.rename(id, name.clone()).await.unwrap();
+    let renamed = SavedQuery {
+        name: name.name.clone(),
+        connection: name.connection,
+        ..query(None)
+    };
+    assert!(queries.load().await.unwrap() == [renamed.clone()]);
+
+    let later = NOW + Duration::hours(1);
+    let source = "select 2".to_owned();
+    queries
+        .save_source(id, (source.clone(), later))
+        .await
+        .unwrap();
+    let saved = SavedQuery {
+        source: source.clone(),
+        updated_at: later,
+        ..renamed
+    };
+    assert!(queries.load().await.unwrap() == [saved]);
+
+    queries.delete(id).await.unwrap();
     assert!(queries.load().await.unwrap().is_empty());
+    let changes = [
+        queries.rename(id, name).await,
+        queries.save_source(id, (source, later)).await,
+    ];
+    assert!(
+        changes
+            .iter()
+            .all(|it| matches!(it, Err(StoreError::NotFound)))
+    );
 }
 
 #[tokio::test]
@@ -232,17 +401,18 @@ async fn each_connection_keeps_its_own_last_catalog() {
         Connections::new(test.store.clone()),
         Catalogs::new(test.store.clone()),
     );
-    for number in [1, 2] {
+    for number in [1, 2, 3] {
         connections.create(connection(number)).await.unwrap();
         catalogs.save(catalog(number, "orders")).await.unwrap();
     }
     catalogs.save(catalog(1, "customers")).await.unwrap();
-    let mut saved = catalogs.load().await.unwrap();
-    saved.sort_by_key(|catalog| catalog.connection);
-    assert_eq!(saved, [catalog(1, "customers"), catalog(2, "orders")]);
+    let of = async |number| catalogs.load(connection_id(number)).await.unwrap();
+    assert_eq!(of(1).await, Some(catalog(1, "customers")));
 
     connections.delete(connection_id(1)).await.unwrap();
-    assert_eq!(catalogs.load().await.unwrap(), [catalog(2, "orders")]);
+    catalogs.forget(connection_id(2)).await.unwrap();
+    let left = [of(1).await, of(2).await, of(3).await];
+    assert_eq!(left, [None, None, Some(catalog(3, "orders"))]);
 }
 
 #[tokio::test]

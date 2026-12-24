@@ -26,6 +26,7 @@ use datawicket_core::{
     engine::Language,
 };
 use datawicket_runtime::ConnectionState;
+use datawicket_store::{QueryName, SavedQueries, SavedQuery, SavedQueryId};
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, ListState,
     Subscription, Task, Window,
@@ -34,6 +35,7 @@ use gpui_component::{
     input::{EditorState, InputEvent, Rope},
     resizable::ResizableState,
 };
+use time::OffsetDateTime;
 use tokio::sync::watch;
 
 #[cfg(test)]
@@ -46,9 +48,16 @@ use self::{
     runner::{Runner, session_key},
     work::Work,
 };
-pub use self::{problem::sentence, words::time_taken, work::SHOWN_AFTER, workers::Workers};
+pub use self::{
+    problem::sentence,
+    words::{count, one_line, time_since, time_taken},
+    work::SHOWN_AFTER,
+    workers::Workers,
+};
 use crate::{
+    error::AppError,
     grid::{Csv, Formats, Grid, Json, Layout, TabSeparated},
+    saved::{KnownQueries, Reason, ask_for_name},
     services::{KnownConnection, KnownConnections, Services},
     shell::SavedTab,
 };
@@ -61,6 +70,10 @@ pub struct Console {
     editor: Entity<EditorState>,
     /// Goes up with every edit.
     revision: u64,
+    /// The one it is a copy of. Gone from the list once somebody deletes it.
+    saved_query: Option<SavedQueryId>,
+    /// Becomes the saved query once it is in the list.
+    being_added: Option<SavedQueryId>,
     link: Option<Link>,
     /// Outlives the link, because a write can still be stopping on the connection before.
     writes: Writes,
@@ -71,7 +84,7 @@ pub struct Console {
     exported: Option<String>,
     layout: Layout,
     split: Entity<ResizableState>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
     _writes_changed: Task<()>,
 }
 
@@ -104,7 +117,7 @@ enum Page {
     Notices,
 }
 
-/// The text or the connection is another one now.
+/// The text, the connection or the saved query is another one now.
 pub struct ContentChanged;
 
 impl EventEmitter<ContentChanged> for Console {}
@@ -130,11 +143,16 @@ impl Console {
         let known = cx.observe(&services.known, |console, known, cx| {
             console.follow_connections(&known, cx);
         });
+        let queries = cx.observe(&services.queries, |console, queries, cx| {
+            console.follow_queries(&queries, cx);
+        });
         let writes = Writes::default();
         let mut console = Self {
             services,
             editor,
             revision: 0,
+            saved_query: saved.saved_query,
+            being_added: None,
             link: None,
             _writes_changed: redraw_on_change(writes.changes(), cx),
             writes,
@@ -144,7 +162,7 @@ impl Console {
             exported: None,
             layout: Layout::Table,
             split: cx.new(|_| ResizableState::default()),
-            _subscriptions: [edits, known],
+            _subscriptions: [edits, known, queries],
         };
         if let Some(connection) = saved.connection {
             console.connect_to(connection, cx);
@@ -159,6 +177,72 @@ impl Console {
     pub fn connection<'a>(&self, cx: &'a App) -> Option<&'a KnownConnection> {
         let link = self.link.as_ref()?;
         self.services.known.read(cx).find(link.connection.id)
+    }
+
+    fn saved_query<'a>(&self, cx: &'a App) -> Option<&'a SavedQuery> {
+        self.services.queries.read(cx).find(self.saved_query?)
+    }
+
+    /// Asks for a name the first time.
+    fn save(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let saved = self.saved_query(cx).map(|query| query.id);
+        if let Some(id) = self.being_added.or(saved) {
+            return self.save_source(id, cx);
+        }
+        let name = QueryName {
+            name: String::new(),
+            connection: self.connection(cx).map(|it| it.id),
+        };
+        let console = cx.entity();
+        let add = move |name, cx: &mut App| console.update(cx, |it, cx| it.add_query(name, cx));
+        ask_for_name((name, Reason::New, add), &self.services, (window, cx));
+    }
+
+    fn save_source(&self, id: SavedQueryId, cx: &App) {
+        let queries = SavedQueries::new(self.services.store.clone());
+        let now = (self.text(cx).to_string(), OffsetDateTime::now_utc());
+        let work = async move {
+            let saved = queries.save_source(id, now).await;
+            saved.map_err(AppError::QueriesNotChanged)
+        };
+        self.services.change(work, cx);
+    }
+
+    fn add_query(&mut self, QueryName { name, connection }: QueryName, cx: &mut Context<Self>) {
+        let query = SavedQuery {
+            id: SavedQueryId::generate(),
+            connection,
+            name,
+            source: self.text(cx).to_string(),
+            updated_at: OffsetDateTime::now_utc(),
+        };
+        self.being_added = Some(query.id);
+        cx.emit(ContentChanged);
+        let queries = SavedQueries::new(self.services.store.clone());
+        let work = async move {
+            let added = queries.add(query).await;
+            added.map_err(AppError::QueriesNotChanged)
+        };
+        let console = cx.weak_entity();
+        let when_failed = move |cx: &mut App| {
+            // The tab may be closed by now.
+            console
+                .update(cx, |console, cx| {
+                    console.being_added = None;
+                    cx.emit(ContentChanged);
+                })
+                .unwrap_or(());
+        };
+        self.services.change_or((work, when_failed), cx);
+    }
+
+    fn follow_queries(&mut self, queries: &Entity<KnownQueries>, cx: &mut Context<Self>) {
+        let is_listed = |id: &mut SavedQueryId| queries.read(cx).find(*id).is_some();
+        if let Some(id) = self.being_added.take_if(is_listed) {
+            self.saved_query = Some(id);
+            cx.emit(ContentChanged);
+        }
+        cx.notify();
     }
 
     fn text_changed(&mut self, cx: &mut Context<Self>) {

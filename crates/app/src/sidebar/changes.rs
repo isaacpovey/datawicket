@@ -9,29 +9,11 @@ use super::{
     rows::RowKey,
     saved_connections::LAST,
 };
-use crate::{
-    alert::{self, Afterwards},
-    error::AppError,
-};
+use crate::error::AppError;
 
 const NEW_FOLDER: &str = "New folder";
-impl Sidebar {
-    pub(super) fn change(
-        &self,
-        work: impl Future<Output = Result<(), AppError>> + Send + 'static,
-        cx: &Context<Self>,
-    ) {
-        let work = self.services.saved.track(work);
-        let changing = self.services.bridge.run(work);
-        cx.spawn(async move |_, cx| {
-            let changed = changing.await.map_err(AppError::BackgroundWork).flatten();
-            if let Err(error) = changed {
-                cx.update(|cx| alert::show(error, Afterwards::KeepRunning, cx));
-            }
-        })
-        .detach();
-    }
 
+impl Sidebar {
     /// Named right where it appears.
     pub fn new_folder(&mut self, parent: Option<FolderId>, cx: &mut Context<Self>) {
         let folder = Folder {
@@ -46,7 +28,7 @@ impl Sidebar {
         self.filter.clear();
         self.just_made = Some(Item::Folder(folder.id));
         let store = self.services.saved.store.clone();
-        self.change(
+        self.services.change(
             async move {
                 let created = store.create_folder(folder).await;
                 created.map_err(AppError::ConnectionsNotChanged)
@@ -66,7 +48,7 @@ impl Sidebar {
                 Item::Connection(id) => saved.rename(id, name).await,
             }
         };
-        self.change(work, cx);
+        self.services.change(work, cx);
     }
 
     pub(super) fn move_to(&self, to: Option<MoveItem>, cx: &Context<Self>) {
@@ -78,7 +60,7 @@ impl Sidebar {
             let moved = store.move_to(to).await;
             moved.map_err(AppError::ConnectionsNotChanged)
         };
-        self.change(work, cx);
+        self.services.change(work, cx);
     }
 
     pub(super) fn move_into(&self, (item, folder): (Item, Option<FolderId>), cx: &Context<Self>) {
@@ -95,7 +77,7 @@ impl Sidebar {
     pub(super) fn duplicate(&self, cx: &Context<Self>) {
         if let Some(Item::Connection(id)) = self.selected_item() {
             let saved = self.services.saved.clone();
-            self.change(saved.duplicate(id), cx);
+            self.services.change(saved.duplicate(id), cx);
         }
     }
 
@@ -122,7 +104,7 @@ impl Sidebar {
             let deleted = store.delete_folder(id).await;
             deleted.map_err(AppError::ConnectionsNotChanged)
         };
-        self.change(work, cx);
+        self.services.change(work, cx);
     }
 }
 
@@ -141,7 +123,7 @@ fn ask_before_deleting(
             .on_ok(move |_, _, cx| {
                 sidebar.update(cx, |sidebar, cx| {
                     let saved = sidebar.services.saved.clone();
-                    sidebar.change(saved.delete(id), cx);
+                    sidebar.services.change(saved.delete(id), cx);
                 });
                 true
             })

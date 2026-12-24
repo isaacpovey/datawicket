@@ -113,7 +113,7 @@ async fn other_writes_announce_their_own_area() {
             history.record_approval(approval(1, NOW)).await,
             Area::History,
         ),
-        (queries.save(query(None)).await, Area::SavedQueries),
+        (queries.add(query(None)).await, Area::SavedQueries),
         (queries.delete(query(None).id).await, Area::SavedQueries),
         (
             tabs.apply(vec![TabChange::Save(tab(None))]).await,
@@ -127,6 +127,12 @@ async fn other_writes_announce_their_own_area() {
         (
             Catalogs::new(test.store.clone())
                 .save(catalog(1, "orders"))
+                .await,
+            Area::Catalogs,
+        ),
+        (
+            Catalogs::new(test.store.clone())
+                .forget(connection_id(1))
                 .await,
             Area::Catalogs,
         ),

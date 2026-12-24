@@ -1,4 +1,4 @@
-use std::{path::PathBuf, pin::Pin, sync::Arc};
+use std::{cell::RefCell, path::PathBuf, pin::Pin, rc::Rc, sync::Arc};
 
 use datawicket_aws::{AwsError, AwsProfiles};
 use datawicket_core::{
@@ -9,16 +9,19 @@ use datawicket_runtime::{Connections, EngineRegistry};
 use datawicket_store::{Area, Checked, Connections as ConnectionStore, Store, StoreError};
 use datawicket_tunnel::Tunnels;
 use datawicket_ui::{ConnectionFace, Logo};
-use gpui::{Context, Entity, SharedString, Task};
-use tokio::sync::{broadcast::error::RecvError, mpsc};
+use gpui::{App, Context, Entity, SharedString, Task};
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     alert::{self, Afterwards},
     bridge::Bridge,
     console::Workers,
     error::AppError,
+    palette::KnownNames,
+    saved::KnownQueries,
     saved_tree::SavedTree,
     sidebar::SavedConnections,
+    store_changes::{SavedPart, follow},
 };
 
 pub use crate::saved_tree::KnownConnection;
@@ -31,9 +34,12 @@ pub type SignInToAws =
 #[derive(Clone)]
 pub struct Services {
     pub bridge: Bridge,
+    pub store: Store,
     pub connections: Connections,
     pub workers: Workers,
     pub known: Entity<KnownConnections>,
+    pub names: Entity<KnownNames>,
+    pub queries: Entity<KnownQueries>,
     pub engines: EngineRegistry,
     pub saved: SavedConnections,
     /// The ones `connections` uses, so that a host trusted here is trusted there.
@@ -42,6 +48,56 @@ pub struct Services {
     pub sign_in_to_aws: SignInToAws,
     /// What `~` stands for.
     pub home: PathBuf,
+    pub last_change: LastChange,
+}
+
+/// Cancelled once the last change that was asked for is made.
+#[derive(Clone, Default)]
+pub struct LastChange(Rc<RefCell<Option<CancellationToken>>>);
+
+impl Services {
+    /// Changes what is saved, after every change that was asked for before. Shows an error when
+    /// that fails. Quitting waits for it.
+    pub fn change(
+        &self,
+        work: impl Future<Output = Result<(), AppError>> + Send + 'static,
+        cx: &App,
+    ) {
+        self.change_or((work, |_| {}), cx);
+    }
+
+    /// Also does something else when it fails.
+    pub fn change_or(
+        &self,
+        (work, when_failed): (
+            impl Future<Output = Result<(), AppError>> + Send + 'static,
+            impl FnOnce(&mut App) + 'static,
+        ),
+        cx: &App,
+    ) {
+        let made = CancellationToken::new();
+        let before = self.last_change.0.replace(Some(made.clone()));
+        // Also when the work fails, panics or never starts.
+        let made = made.drop_guard();
+        let changing = self.bridge.run(self.saved.track(async move {
+            let _made = made;
+            if let Some(before) = before {
+                before.cancelled().await;
+            }
+            work.await
+        }));
+        cx.spawn(async move |cx| {
+            let changed = changing.await.map_err(AppError::BackgroundWork).flatten();
+            let Err(error) = changed else {
+                return;
+            };
+            cx.update(|cx| {
+                when_failed(cx);
+                alert::show(error, Afterwards::KeepRunning, cx);
+            });
+        })
+        .detach();
+    }
 }
 
 /// The saved connections. Follows every change to them.
@@ -87,20 +143,6 @@ impl ConnectionList {
             saved: connection,
         })
     }
-
-    async fn send_changes(self, sender: mpsc::Sender<Result<SavedTree, StoreError>>) {
-        let mut changes = self.store.changes();
-        loop {
-            match changes.recv().await {
-                Ok(Area::Connections) | Err(RecvError::Lagged(_)) => {}
-                Ok(_) => continue,
-                Err(RecvError::Closed) => return,
-            }
-            if sender.send(self.load().await).await.is_err() {
-                return;
-            }
-        }
-    }
 }
 
 impl KnownConnections {
@@ -109,25 +151,18 @@ impl KnownConnections {
         (list, bridge): (ConnectionList, &Bridge),
         cx: &Context<Self>,
     ) -> Self {
-        let mut changes = bridge.stream(|sender| list.send_changes(sender));
-        let follow = cx.spawn(async move |known, cx| {
-            loop {
-                let error = match changes.next().await {
-                    Ok(Some(Ok(loaded))) => match known.update(cx, |it, cx| it.replace(loaded, cx))
-                    {
-                        Ok(()) => continue,
-                        Err(_) => return,
-                    },
-                    Ok(None) => return,
-                    Ok(Some(Err(error))) => AppError::Store(error),
-                    Err(panic) => AppError::BackgroundWork(panic),
-                };
-                cx.update(|cx| alert::show(error, Afterwards::KeepRunning, cx));
-            }
-        });
+        let store = list.store.clone();
+        let saved = SavedPart {
+            area: Area::Connections,
+            load: move || {
+                let list = list.clone();
+                async move { list.load().await }
+            },
+            failed: AppError::Store,
+        };
         Self {
             tree: loaded,
-            _changes: follow,
+            _changes: follow(saved, Self::replace, (&store, bridge, cx)),
         }
     }
 
@@ -145,5 +180,35 @@ impl KnownConnections {
             .connections
             .iter()
             .filter(move |connection| connection.engine.descriptor().language == language)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{sync::Mutex, time::Duration};
+
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::test_world::World;
+
+    #[gpui::test]
+    fn changes_are_made_in_the_order_they_were_asked_for(cx: &mut TestAppContext) {
+        let world = World::new(&[]);
+        let services = world.services(cx);
+        let made = Arc::new(Mutex::new(vec![]));
+        let slow_and_fails = (Duration::from_millis(20), Err(AppError::NoHomeFolder));
+        let quick = (Duration::ZERO, Ok(()));
+        for (number, (takes, outcome)) in [slow_and_fails, quick].into_iter().enumerate() {
+            let made = Arc::clone(&made);
+            let work = async move {
+                tokio::time::sleep(takes).await;
+                made.lock().unwrap().push(number);
+                outcome
+            };
+            cx.update(|cx| services.change(work, cx));
+        }
+        world.block_on(services.saved.finish());
+        assert_eq!(*made.lock().unwrap(), [0, 1]);
     }
 }

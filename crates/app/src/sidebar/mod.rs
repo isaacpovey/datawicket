@@ -2,6 +2,7 @@
 
 mod changes;
 mod drag;
+mod filter;
 mod keys;
 mod landing;
 mod link;
@@ -24,28 +25,34 @@ use std::{
 use datawicket_core::connection::{ConnectionId, FolderId};
 use datawicket_store::Item;
 use gpui::{
-    App, Context, EventEmitter, FocusHandle, Focusable, KeyDownEvent, ScrollStrategy, Subscription,
+    App, Context, EventEmitter, FocusHandle, Focusable, ScrollStrategy, Subscription,
     UniformListScrollHandle, Window,
 };
 
 pub use self::{
-    keys::shortcuts,
+    keys::{Delete, Duplicate, EditConnection, MoveOnePlace, Rename, shortcuts},
+    landing::Direction,
+    link::person,
+    objects::holds_rows,
     saved_connections::{
         EditedConnection, LAST, NewConnection, SavedConnections, has_same_destination,
     },
 };
 use self::{
     landing::Zone,
-    link::{Link, Listing, SignIn, Status, list, person},
+    link::{Link, Listing, SignIn, Status, list},
     objects::Contents,
     rename::Renaming,
     rows::{Fold, FolderRow, Note, Row, RowKey},
 };
 use crate::{
+    alert::{self, Afterwards},
     connection_form::Subject,
     console::{SHOWN_AFTER, sentence},
+    error::AppError,
     saved_tree::SavedTree,
     services::Services,
+    shell::Page,
 };
 
 pub struct Sidebar {
@@ -64,6 +71,10 @@ pub struct Sidebar {
     just_made: Option<Item>,
     /// Opened as soon as it is in the list.
     just_saved: Option<ConnectionId>,
+    /// An object that was asked for. Selected as soon as its connection has listed it.
+    asked_for: Option<RowKey>,
+    /// The page in front, whose row stands out.
+    page: Option<Page>,
     /// How often a row's menu was asked for.
     menus: usize,
     /// Where what is being dragged would go.
@@ -103,6 +114,8 @@ impl Sidebar {
             renaming: None,
             just_made: None,
             just_saved: None,
+            asked_for: None,
+            page: None,
             menus: 0,
             drop_at: None,
             _known: known,
@@ -158,6 +171,30 @@ impl Sidebar {
         self.open_just_saved(cx);
     }
 
+    /// Opens its connection if needed.
+    pub fn show_object(
+        &mut self,
+        (connection, path): (ConnectionId, &[String]),
+        cx: &mut Context<Self>,
+    ) {
+        self.open_when_listed(connection, cx);
+        self.asked_for = Some(RowKey::Object(connection, path.into()));
+        self.select_asked_for(cx);
+    }
+
+    fn select_asked_for(&mut self, cx: &mut Context<Self>) {
+        let rows = &self.rows;
+        let is_listed = |key: &mut RowKey| rows.iter().any(|row| row.key() == *key);
+        if let Some(key) = self.asked_for.take_if(is_listed) {
+            self.select(key, cx);
+        }
+    }
+
+    pub fn mark_page(&mut self, page: Option<Page>, cx: &mut Context<Self>) {
+        self.page = page;
+        cx.notify();
+    }
+
     fn open_just_saved(&mut self, cx: &mut Context<Self>) {
         let links = &self.links;
         let Some(id) = self.just_saved.take_if(|id| links.contains_key(id)) else {
@@ -185,6 +222,22 @@ impl Sidebar {
             link.work = None;
         }
         self.state_changed(cx);
+        self.select_asked_for(cx);
+        self.give_up_asked_for(id, cx);
+    }
+
+    /// What this connection did not list would otherwise take the selection some time later.
+    fn give_up_asked_for(&mut self, id: ConnectionId, cx: &App) {
+        let contents = self.links.get(&id).and_then(|link| link.contents.as_ref());
+        let Some(Contents::Listed(objects)) = contents else {
+            return;
+        };
+        if let Some(RowKey::Object(_, path)) = self.asked_for.take_if(is_object_on(id))
+            && !objects.iter().any(|it| it.path == path)
+        {
+            let name = path.last().cloned().unwrap_or_default();
+            alert::show(AppError::NotInDatabase(name), Afterwards::KeepRunning, cx);
+        }
     }
 
     /// In the browser. Opens the connection afterwards.
@@ -280,9 +333,15 @@ impl Sidebar {
         cx.notify();
     }
 
+    /// Somebody chose another row, which settles what they were waiting for.
+    fn choose(&mut self, key: RowKey, cx: &mut Context<Self>) {
+        self.asked_for = None;
+        self.select(key, cx);
+    }
+
     fn select_at(&mut self, position: usize, cx: &mut Context<Self>) {
         if let Some(row) = self.rows.get(position) {
-            self.select(row.key(), cx);
+            self.choose(row.key(), cx);
         }
     }
 
@@ -339,6 +398,7 @@ impl Sidebar {
             link.contents = None;
             link.work = None;
         }
+        self.asked_for.take_if(is_object_on(id));
         self.state_changed(cx);
     }
 
@@ -412,55 +472,6 @@ impl Sidebar {
             cx.emit(SidebarEvent::OpenForm(Subject::Saved(id)));
         }
     }
-
-    fn type_into_filter(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let keystroke = &event.keystroke;
-        let modifiers = keystroke.modifiers;
-        let typed = keystroke.key_char.as_ref().filter(|typed| {
-            !(modifiers.platform || modifiers.control || modifiers.function)
-                && !typed.chars().any(char::is_control)
-        });
-        if let Some(typed) = typed
-            && self.renaming.is_none()
-        {
-            let filter = format!("{}{typed}", self.filter);
-            self.filter_by(filter.trim_start().to_owned(), cx);
-            cx.stop_propagation();
-        }
-    }
-
-    /// Selects the first row with a name that matches, so that Return opens it.
-    fn filter_by(&mut self, filter: String, cx: &mut Context<Self>) {
-        self.filter = filter;
-        self.state_changed(cx);
-        let wanted = self.filter.to_lowercase();
-        let found = self
-            .rows
-            .iter()
-            .find(|row| self.name_of(row, cx).to_lowercase().contains(&wanted));
-        if let Some(found) = found.filter(|_| !self.filter.is_empty()) {
-            self.select(found.key(), cx);
-        }
-    }
-
-    fn name_of(&self, row: &Row, cx: &App) -> String {
-        match row {
-            Row::Folder(FolderRow { name, .. }) => name.to_string(),
-            Row::Connection { id, .. } => self
-                .saved(cx)
-                .connection(*id)
-                .map(|it| it.saved.name.clone())
-                .unwrap_or_default(),
-            Row::Object { object, .. } => object.name.to_string(),
-            Row::Note { .. } | Row::ChangedOutside(_) => String::new(),
-        }
-    }
-
-    fn shorten_filter(&mut self, cx: &mut Context<Self>) {
-        let mut filter = self.filter.clone();
-        filter.pop();
-        self.filter_by(filter, cx);
-    }
 }
 
 fn opposite(fold: Fold) -> Fold {
@@ -468,6 +479,10 @@ fn opposite(fold: Fold) -> Fold {
         Fold::Open => Fold::Collapsed,
         Fold::Collapsed => Fold::Open,
     }
+}
+
+fn is_object_on(id: ConnectionId) -> impl FnOnce(&mut RowKey) -> bool {
+    move |key| matches!(key, RowKey::Object(on, _) if *on == id)
 }
 
 impl Focusable for Sidebar {

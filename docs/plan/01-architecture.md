@@ -157,7 +157,7 @@ The UI holds entities that receive runtime events through a channel and a `cx.sp
 | `history` | id, connection_id, agent_id (null for you), source, started_at, took_ms, rows, outcome |
 | `approvals` | id, agent_id, connection_id, source, reason, risk, asked_at, decided_at, decision |
 | `saved_queries` | id, connection_id (nullable), name, source, updated_at |
-| `tabs` | id, position, connection_id (nullable), kind, text, state (JSON) |
+| `tabs` | id, position, connection_id (nullable), kind, text, state (JSON: the saved query it belongs to) |
 | `catalogs` | connection_id, objects (JSON, names and types only), fetched_at |
 | `settings` | key, value (JSON) |
 

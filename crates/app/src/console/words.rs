@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use gpui::SharedString;
 use gpui_component::input::{Rope, RopeExt};
+use time::OffsetDateTime;
 
 const TITLE_LINES: usize = 20;
 const TITLE_CHARACTERS: usize = 40;
@@ -62,8 +63,21 @@ pub fn time_ago(time: Duration) -> String {
     match time.as_secs() {
         0..=59 => "just now".to_owned(),
         60..=3599 => format!("{} min ago", time.as_secs() / 60),
-        seconds => format!("{} h ago", seconds / 3600),
+        seconds @ 3600..=86_399 => format!("{} h ago", seconds / 3600),
+        86_400..=172_799 => "1 day ago".to_owned(),
+        seconds => format!("{} days ago", seconds / 86_400),
     }
+}
+
+/// As [`time_ago`]. The clock may have been set back since.
+pub fn time_since(moment: OffsetDateTime) -> String {
+    let ago = OffsetDateTime::now_utc() - moment;
+    time_ago(ago.try_into().unwrap_or_default())
+}
+
+/// A query as a name in a list.
+pub fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]
@@ -114,5 +128,15 @@ mod tests {
         assert_eq!(time_ago(Duration::from_secs(5)), "just now");
         assert_eq!(time_ago(Duration::from_secs(130)), "2 min ago");
         assert_eq!(time_ago(Duration::from_secs(7_300)), "2 h ago");
+        assert_eq!(time_ago(Duration::from_hours(25)), "1 day ago");
+        assert_eq!(time_ago(Duration::from_hours(24 * 9)), "9 days ago");
+    }
+
+    #[test]
+    fn a_query_in_a_list_is_one_line() {
+        assert_eq!(
+            one_line("  select *\n\tfrom orders\n"),
+            "select * from orders"
+        );
     }
 }

@@ -81,7 +81,7 @@ impl Sidebar {
                     if event.button == MouseButton::Right {
                         sidebar.menus += 1;
                         sidebar.list.focus(window, cx);
-                        sidebar.select(on_press.clone(), cx);
+                        sidebar.choose(on_press.clone(), cx);
                     }
                 },
             ))
@@ -92,7 +92,7 @@ impl Sidebar {
                     .is_some_and(|it| RowKey::Item(it.item) == key);
                 if !is_renaming {
                     sidebar.list.focus(window, cx);
-                    sidebar.select(key.clone(), cx);
+                    sidebar.choose(key.clone(), cx);
                     sidebar.activate(cx);
                 }
             }))

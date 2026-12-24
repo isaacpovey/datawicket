@@ -15,7 +15,7 @@ use crate::{
 pub struct EnvironmentTag(pub Environment);
 
 impl EnvironmentTag {
-    fn word(self) -> &'static str {
+    pub fn word(self) -> &'static str {
         match self.0 {
             Environment::Production => "prod",
             Environment::Staging => "staging",

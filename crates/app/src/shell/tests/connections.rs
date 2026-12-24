@@ -30,23 +30,24 @@ activity
 ";
 
 /// A window with the keyboard in the list of connections, and what is behind it.
-struct Opened<'a> {
-    shell: Entity<Shell>,
-    layout: watch::Receiver<SavedLayout>,
-    database: Arc<FakeDatabase>,
-    saved: SavedConnections,
-    runtime: Runtime,
-    cx: &'a mut VisualTestContext,
+pub(super) struct Opened<'a> {
+    pub shell: Entity<Shell>,
+    pub layout: watch::Receiver<SavedLayout>,
+    pub database: Arc<FakeDatabase>,
+    pub store: Store,
+    pub saved: SavedConnections,
+    pub runtime: Runtime,
+    pub cx: &'a mut VisualTestContext,
 }
 
-fn open<'a>(saved: &str, cx: &'a mut TestAppContext) -> Opened<'a> {
+pub(super) fn open<'a>(saved: &str, cx: &'a mut TestAppContext) -> Opened<'a> {
     open_on(World::new(&[]), saved, cx)
 }
 
-fn open_on<'a>(world: World, saved: &str, cx: &'a mut TestAppContext) -> Opened<'a> {
+pub(super) fn open_on<'a>(world: World, saved: &str, cx: &'a mut TestAppContext) -> Opened<'a> {
     world.save_tree(&tree(saved));
     let database = Arc::clone(&world.database);
-    let saved = world.saved();
+    let (store, saved) = (world.store.clone(), world.saved());
     let (shell, layout, cx) = open_shell_on(world, SavedLayout::default(), cx);
     cx.update(|window, _| window.activate_window());
     cx.simulate_keystrokes("cmd-0");
@@ -54,6 +55,7 @@ fn open_on<'a>(world: World, saved: &str, cx: &'a mut TestAppContext) -> Opened<
         shell,
         layout,
         database,
+        store,
         saved,
         runtime: Runtime::new().unwrap(),
         cx,
@@ -66,11 +68,11 @@ impl Opened<'_> {
             .read_with(self.cx, |shell, cx| read(shell.connections.read(cx), cx))
     }
 
-    fn rows(&mut self) -> Vec<String> {
+    pub fn rows(&mut self) -> Vec<String> {
         self.sidebar(Sidebar::listed)
     }
 
-    fn statuses(&mut self) -> Vec<Status> {
+    pub fn statuses(&mut self) -> Vec<Status> {
         self.sidebar(|sidebar, _| sidebar.statuses())
     }
 
@@ -82,7 +84,7 @@ impl Opened<'_> {
     }
 
     #[track_caller]
-    fn wait_for<T: PartialEq + std::fmt::Debug>(
+    pub fn wait_for<T: PartialEq + std::fmt::Debug>(
         &mut self,
         mut read: impl FnMut(&mut Self) -> T,
         expected: &T,
@@ -99,17 +101,17 @@ impl Opened<'_> {
     }
 
     #[track_caller]
-    fn wait_for_rows(&mut self, expected: &[&str]) {
+    pub fn wait_for_rows(&mut self, expected: &[&str]) {
         let expected = expected.iter().map(|row| (*row).to_owned()).collect();
         self.wait_for(Self::rows, &expected);
     }
 
     #[track_caller]
-    fn wait_for_outline(&mut self, expected: &str) {
+    pub fn wait_for_outline(&mut self, expected: &str) {
         self.wait_for(Self::outline, &expected.to_owned());
     }
 
-    fn item(&mut self, name: &str) -> Item {
+    pub fn item(&mut self, name: &str) -> Item {
         self.shell.read_with(self.cx, |shell, cx| {
             named(&shell.services.known.read(cx).tree, name)
         })
@@ -123,7 +125,7 @@ impl Opened<'_> {
         }
     }
 
-    fn answer(&mut self, keys: &[&'static str]) {
+    pub fn answer(&mut self, keys: &[&'static str]) {
         let is_asked =
             |cx: &mut VisualTestContext| cx.update(|window, cx| window.has_active_dialog(cx));
         wait_until(self.cx, is_asked);
@@ -134,7 +136,7 @@ impl Opened<'_> {
     }
 }
 
-fn table(name: &str) -> CatalogObject {
+pub(super) fn table(name: &str) -> CatalogObject {
     CatalogObject {
         object: ObjectRef {
             kind: ObjectKind::Table,

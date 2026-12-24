@@ -1,13 +1,14 @@
 use std::{borrow::Cow, rc::Rc, sync::Arc};
 
 use gpui::{
-    AnyView, App, AppContext, Div, Entity, FontFeatures, FontWeight, Hsla, ParentElement,
+    AnyView, App, AppContext, Div, Entity, FontFeatures, FontWeight, Global, Hsla, ParentElement,
     SharedString, Styled, Window, div, px,
 };
 use gpui_component::{
     Colorize, Root, Theme, ThemeConfig, ThemeConfigColors, ThemeMode,
     highlighter::HighlightThemeStyle,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use thiserror::Error;
 
@@ -51,7 +52,7 @@ pub fn init(cx: &mut App) -> Result<(), UiError> {
     theme.light_theme = Rc::new(light);
     // A tinted border instead, as in the mock-ups. Lists would cut a ring off.
     theme.focus_ring = false;
-    Theme::sync_system_appearance(None, cx);
+    Appearance::default().choose(cx);
     Ok(())
 }
 
@@ -127,12 +128,45 @@ fn editor_colors(tokens: &Tokens) -> Result<HighlightThemeStyle, serde_json::Err
     }))
 }
 
-/// The first view of every window. Follows the system's dark or light setting, which may
-/// have changed while no window was open.
+/// The theme of every window.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Appearance {
+    /// Dark or light, as macOS is now.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Global for Appearance {}
+
+impl Appearance {
+    pub fn current(cx: &App) -> Self {
+        *cx.global::<Self>()
+    }
+
+    /// Changes every open window at once, and the ones that open later.
+    pub fn choose(self, cx: &mut App) {
+        cx.set_global(self);
+        self.show(None, cx);
+    }
+
+    fn show(self, window: Option<&mut Window>, cx: &mut App) {
+        match self {
+            Self::System => Theme::sync_system_appearance(window, cx),
+            Self::Light => Theme::change(ThemeMode::Light, window, cx),
+            Self::Dark => Theme::change(ThemeMode::Dark, window, cx),
+        }
+    }
+}
+
+/// The first view of every window. The system's dark or light setting may have changed while no
+/// window was open.
 pub fn window_root(view: impl Into<AnyView>, window: &mut Window, cx: &mut App) -> Entity<Root> {
-    Theme::sync_system_appearance(Some(window), cx);
+    Appearance::current(cx).show(Some(window), cx);
     window
-        .observe_window_appearance(|window, cx| Theme::sync_system_appearance(Some(window), cx))
+        .observe_window_appearance(|window, cx| Appearance::current(cx).show(Some(window), cx))
         .detach();
     cx.new(|cx| Root::new(view, window, cx))
 }

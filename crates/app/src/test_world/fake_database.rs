@@ -30,6 +30,10 @@ pub struct FakeDatabase {
     /// While it is set, no connection opens, and `linger` does not stop after it was cancelled.
     pub is_slow: watch::Sender<bool>,
     pub catalog: Mutex<Vec<CatalogObject>>,
+    /// What it answers about names. An error until there is something.
+    pub names: Mutex<Option<CompletionData>>,
+    /// While it is set, answers about names stay on their way.
+    pub holds_names: watch::Sender<bool>,
     /// Why connecting fails. Signing in to AWS puts it right.
     pub refuses: Mutex<Option<EngineError>>,
     /// AWS profiles.
@@ -240,7 +244,10 @@ impl Session for FakeSession {
         &self,
         _: Option<&[ObjectRef]>,
     ) -> Result<CompletionData, EngineError> {
-        unsupported()
+        let names = self.0.names.lock().unwrap().clone();
+        let mut holds_names = self.0.holds_names.subscribe();
+        holds_names.wait_for(|holds| !holds).await.unwrap();
+        names.map_or_else(unsupported, Ok)
     }
 
     async fn definition(&self, _: &ObjectRef) -> Result<Option<String>, EngineError> {

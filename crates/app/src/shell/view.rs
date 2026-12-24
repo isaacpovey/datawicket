@@ -1,4 +1,5 @@
 use datawicket_core::connection::{ConnectionId, Environment, TabId};
+use datawicket_store::SavedQueryId;
 use datawicket_ui::Icon;
 use gpui::{AnyElement, App, AppContext, Context, SharedString, Subscription, Window};
 use gpui_component::input::Rope;
@@ -31,10 +32,11 @@ pub trait View {
     fn details(&self, window: &mut Window, cx: &mut App) -> Option<AnyElement>;
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Content {
     pub connection: Option<ConnectionId>,
     pub text: Rope,
+    pub saved_query: Option<SavedQueryId>,
 }
 
 pub struct OpenView {

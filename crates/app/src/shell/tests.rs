@@ -1,4 +1,7 @@
 mod connections;
+mod pages;
+mod saved_queries;
+mod search;
 
 use std::{cell::Cell, rc::Rc};
 
@@ -6,7 +9,7 @@ use datawicket_core::{connection::Environment, engine::Column, value::Value};
 use datawicket_store::Tabs;
 use datawicket_ui::{Icon, IconName};
 use gpui::{Focusable, Modifiers, SharedString, TestAppContext, VisualTestContext, point, size};
-use gpui_component::{Root, input::Rope};
+use gpui_component::Root;
 
 use tokio::{runtime::Runtime, sync::mpsc};
 use tokio_util::sync::CancellationToken;
@@ -128,10 +131,7 @@ impl View for CountsDetails {
     }
 
     fn content(&self, _: &App) -> Content {
-        Content {
-            connection: None,
-            text: Rope::new(),
-        }
+        Content::default()
     }
 
     fn focus(&self, window: &mut Window, cx: &mut App) {

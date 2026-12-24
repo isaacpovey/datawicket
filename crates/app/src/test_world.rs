@@ -19,7 +19,7 @@ use datawicket_core::{
 };
 use datawicket_runtime::{ConnectionSetup, Connections, EngineRegistry, SystemClock};
 use datawicket_secrets::{KeychainSealer, MemorySecrets};
-use datawicket_store::{Connections as ConnectionStore, OpenStore, Store};
+use datawicket_store::{Catalogs, Connections as ConnectionStore, OpenStore, SavedQueries, Store};
 use datawicket_tunnel::{AwsTools, TunnelSettings, Tunnels};
 use gpui::{AppContext, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
 use tempfile::TempDir;
@@ -31,7 +31,9 @@ use crate::{
     bridge::Bridge,
     connections::Backend,
     console::Workers,
-    services::{ConnectionList, KnownConnections, Services},
+    palette::{KnownNames, NameSource},
+    saved::KnownQueries,
+    services::{ConnectionList, KnownConnections, LastChange, Services},
     sidebar::{EditedConnection, SavedConnections},
 };
 
@@ -127,8 +129,18 @@ impl World {
         let bridge = self.bridge();
         let loaded = self.runtime.block_on(self.list.load()).unwrap();
         let known = cx.new(|cx| KnownConnections::new(loaded, (self.list.clone(), &bridge), cx));
+        let names = NameSource::new(
+            self.manager.clone(),
+            Catalogs::new(self.store.clone()),
+            bridge.clone(),
+        );
+        let queries = SavedQueries::new(self.store.clone());
+        let queries = self.block_on(queries.load()).unwrap();
         let database = Arc::clone(&self.database);
         Services {
+            names: cx.new(|cx| KnownNames::new((names, &known), cx)),
+            queries: cx.new(|cx| KnownQueries::new(queries, (&self.store, &bridge), cx)),
+            store: self.store.clone(),
             bridge,
             connections: self.manager.clone(),
             workers: Workers::default(),
@@ -143,6 +155,7 @@ impl World {
                 Box::pin(async { Ok(()) })
             }),
             home: self.folder.path().to_owned(),
+            last_change: LastChange::default(),
         }
     }
 
@@ -159,13 +172,13 @@ impl World {
         });
     }
 
-    pub fn refuse_to_delete_connections(&self) {
+    /// Makes this fail from now on, such as `delete on connections`.
+    pub fn refuse(&self, change: &str) {
         rusqlite::Connection::open(self.folder.path().join("datawicket.db"))
             .unwrap()
-            .execute_batch(
-                "create trigger refuse before delete on connections
-                 begin select raise(abort, 'refused'); end",
-            )
+            .execute_batch(&format!(
+                "create trigger refuse before {change} begin select raise(abort, 'refused'); end"
+            ))
             .unwrap();
     }
 
@@ -227,6 +240,14 @@ pub fn wait_until(
         std::thread::sleep(Duration::from_millis(5));
     }
     panic!("it never happened");
+}
+
+/// Before anything that one key starts in the background can finish.
+pub fn press_at_once(cx: &mut VisualTestContext, keys: &'static str) {
+    for key in keys.split(' ') {
+        let keystroke = Keystroke::parse(key).unwrap();
+        cx.update(|window, cx| window.dispatch_keystroke(keystroke, cx));
+    }
 }
 
 /// Buttons act when the key goes up.

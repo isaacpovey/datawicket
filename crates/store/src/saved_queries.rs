@@ -35,6 +35,12 @@ pub struct SavedQuery {
     pub updated_at: OffsetDateTime,
 }
 
+#[derive(Clone)]
+pub struct QueryName {
+    pub name: String,
+    pub connection: Option<ConnectionId>,
+}
+
 impl SavedQueries {
     pub fn new(store: Store) -> Self {
         Self { store }
@@ -64,12 +70,11 @@ impl SavedQueries {
             .await
     }
 
-    /// Adds the query or replaces the one with the same id.
-    pub async fn save(&self, query: SavedQuery) -> Result<(), StoreError> {
+    pub async fn add(&self, query: SavedQuery) -> Result<(), StoreError> {
         self.store
             .write(&[Area::SavedQueries], move |scope| {
                 scope.sql.execute(
-                    "insert or replace into saved_queries
+                    "insert into saved_queries
                          (id, connection_id, name, source, updated_at)
                      values (?1, ?2, ?3, ?4, ?5)",
                     params![
@@ -81,6 +86,36 @@ impl SavedQueries {
                     ],
                 )?;
                 Ok(())
+            })
+            .await
+    }
+
+    /// The text stays as it is saved.
+    pub async fn rename(&self, id: SavedQueryId, now: QueryName) -> Result<(), StoreError> {
+        self.store
+            .write(&[Area::SavedQueries], move |scope| {
+                let renamed = scope.sql.execute(
+                    "update saved_queries set name = ?2, connection_id = ?3 where id = ?1",
+                    params![Text(id), now.name, now.connection.map(Text)],
+                )?;
+                require_row_changed(renamed)
+            })
+            .await
+    }
+
+    /// The name and the connection stay as they are saved.
+    pub async fn save_source(
+        &self,
+        id: SavedQueryId,
+        (source, updated_at): (String, OffsetDateTime),
+    ) -> Result<(), StoreError> {
+        self.store
+            .write(&[Area::SavedQueries], move |scope| {
+                let updated = scope.sql.execute(
+                    "update saved_queries set source = ?2, updated_at = ?3 where id = ?1",
+                    params![Text(id), source, Timestamp(updated_at)],
+                )?;
+                require_row_changed(updated)
             })
             .await
     }

@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use datawicket_store::{StoreError, Tab, TabChange, Tabs, UnreadableTab};
+use datawicket_store::{SavedQueryId, StoreError, Tab, TabChange, Tabs, UnreadableTab};
 use serde::{Deserialize, Serialize};
 use tokio::{
     sync::{mpsc, watch},
@@ -14,7 +14,11 @@ use crate::shell::{SavedLayout, SavedTab, TabKind};
 const PAUSE: Duration = Duration::from_millis(250);
 
 #[derive(Default, Serialize, Deserialize)]
-struct NoState {}
+struct State {
+    /// Missing in tabs from before queries could be saved.
+    #[serde(default)]
+    saved_query: Option<SavedQueryId>,
+}
 
 pub struct Restored {
     pub tabs: Vec<SavedTab>,
@@ -23,7 +27,7 @@ pub struct Restored {
 
 /// Leaves out the kinds of tab this version cannot show. They stay in the store.
 pub async fn load(tabs: &Tabs) -> Result<Restored, StoreError> {
-    let saved = tabs.load::<NoState>().await?;
+    let saved = tabs.load::<State>().await?;
     let tabs = saved
         .tabs
         .into_iter()
@@ -33,6 +37,7 @@ pub async fn load(tabs: &Tabs) -> Result<Restored, StoreError> {
                 kind: TabKind::find(&tab.kind)?,
                 connection: tab.connection,
                 text: tab.text.as_str().into(),
+                saved_query: tab.state.saved_query,
             })
         })
         .collect();
@@ -86,18 +91,20 @@ impl TabSaver {
     }
 }
 
-fn row(position: i64, tab: &SavedTab) -> Tab<NoState> {
+fn row(position: i64, tab: &SavedTab) -> Tab<State> {
     Tab {
         id: tab.id,
         position,
         connection: tab.connection,
         kind: tab.kind.id(),
         text: tab.text.to_string(),
-        state: NoState {},
+        state: State {
+            saved_query: tab.saved_query,
+        },
     }
 }
 
-fn changes(before: &[SavedTab], after: &[SavedTab]) -> Vec<TabChange<NoState>> {
+fn changes(before: &[SavedTab], after: &[SavedTab]) -> Vec<TabChange<State>> {
     let deleted = before
         .iter()
         .filter(|old| after.iter().all(|new| new.id != old.id))
@@ -143,7 +150,7 @@ mod tests {
     }
 
     /// The tab, and its new place and text unless it was deleted.
-    fn written(change: TabChange<NoState>) -> (TabId, Option<(i64, String)>) {
+    fn written(change: TabChange<State>) -> (TabId, Option<(i64, String)>) {
         match change {
             TabChange::Save(tab) => (tab.id, Some((tab.position, tab.text))),
             TabChange::Delete(id) => (id, None),

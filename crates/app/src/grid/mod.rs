@@ -29,13 +29,13 @@ use gpui_component::{
 
 use self::{
     format::Cells,
-    keys::{CopyIn, SelectEverything, StepSelection, copy_menu},
+    keys::{CopyIn, StepSelection, copy_menu},
     selection::{CellAt, Selection, Span},
     table::{ROW_NUMBERS, Rows, Widths},
 };
 pub use self::{
     format::{Csv, Formats, Json, RowFormat, RowOf, TabSeparated},
-    keys::shortcuts,
+    keys::{SelectEverything, shortcuts},
     text::write_text,
 };
 use crate::actions::{CopyCells, CopyCellsAs, OpenRow, ShowDetails};

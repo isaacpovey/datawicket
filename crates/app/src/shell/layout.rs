@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use datawicket_core::connection::{ConnectionId, FolderId, TabId};
-use datawicket_store::TabKind as SavedKind;
+use datawicket_store::{SavedQueryId, TabKind as SavedKind};
 use gpui::{Pixels, WindowBounds, px};
 use gpui_component::input::Rope;
 
@@ -43,6 +43,8 @@ pub struct SavedTab {
     pub kind: TabKind,
     pub connection: Option<ConnectionId>,
     pub text: Rope,
+    /// The one ⌘S writes to.
+    pub saved_query: Option<SavedQueryId>,
 }
 
 impl SavedTab {
@@ -52,6 +54,7 @@ impl SavedTab {
             kind,
             connection: None,
             text: Rope::new(),
+            saved_query: None,
         }
     }
 }

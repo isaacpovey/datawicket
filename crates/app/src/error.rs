@@ -37,6 +37,24 @@ pub enum AppError {
     ConnectionsNotChanged(#[source] StoreError),
     #[error("It was changed while this form was open. Close the form and edit it again.")]
     ConnectionChangedMeanwhile,
+    #[error("Your saved queries could not be read: {0}")]
+    QueriesNotRead(#[source] StoreError),
+    #[error("The change to your saved queries could not be saved: {0}")]
+    QueriesNotChanged(#[source] StoreError),
+    #[error("Your history could not be read: {0}")]
+    HistoryNotRead(#[source] StoreError),
+    #[error(
+        "The names in your databases could not be read, so search finds them once you connect: {0}"
+    )]
+    NamesNotRead(#[source] StoreError),
+    #[error("The names in a database could not be saved, so search may miss some: {0}")]
+    NamesNotSaved(#[source] StoreError),
+    #[error("\"{0}\" is not in the database any more.")]
+    NotInDatabase(String),
+    #[error("Your settings could not be read, so the theme follows macOS: {0}")]
+    SettingsNotRead(#[source] StoreError),
+    #[error("The change to your settings could not be saved: {0}")]
+    SettingsNotSaved(#[source] StoreError),
     #[error("The Keychain cannot be used: {0}")]
     Secrets(#[from] SecretsError),
     #[error("Your saved connections could not be opened: {0}")]
