@@ -32,9 +32,18 @@ pub struct HistoryPage {
     outcome: Option<RunOutcome>,
     runs: Runs,
     cursor: Cursor<HistoryId>,
-    loading: Task<()>,
+    loading: Option<Loading>,
     _new_runs: Task<()>,
-    _typing: Subscription,
+    _subscriptions: [Subscription; 2],
+}
+
+/// The one search that is running. It cannot be stopped, and it holds up everything else that
+/// needs the store, so the next one waits for it.
+struct Loading {
+    filter: HistoryFilter,
+    /// Something changed since it started.
+    is_outdated: bool,
+    _work: Task<()>,
 }
 
 enum Runs {
@@ -52,6 +61,12 @@ impl HistoryPage {
             InputEvent::Change => page.show_from_the_top(cx),
             InputEvent::PressEnter { .. } | InputEvent::Focus | InputEvent::Blur => {}
         });
+        let known = cx.observe(&services.known, |page, known, cx| {
+            let is_gone = |id: &mut ConnectionId| known.read(cx).find(*id).is_none();
+            if page.connection.take_if(is_gone).is_some() {
+                page.show_from_the_top(cx);
+            }
+        });
         let new_runs = SavedPart {
             area: Area::History,
             load: || async { Ok(()) },
@@ -63,7 +78,7 @@ impl HistoryPage {
                 |page: &mut Self, (), cx| page.load(cx),
                 (&services.store, &services.bridge, cx),
             ),
-            _typing: typing,
+            _subscriptions: [typing, known],
             services,
             search,
             connection: None,
@@ -71,7 +86,7 @@ impl HistoryPage {
             outcome: None,
             runs: Runs::Loading,
             cursor: Cursor::default(),
-            loading: Task::ready(()),
+            loading: None,
         };
         page.load(cx);
         page
@@ -89,21 +104,43 @@ impl HistoryPage {
 
     /// What is listed now stays until the answer is there.
     fn load(&mut self, cx: &mut Context<Self>) {
+        if let Some(loading) = &mut self.loading {
+            loading.is_outdated = true;
+            return;
+        }
         let history = History::new(self.services.store.clone());
         let filter = self.filter(cx);
+        let wanted = filter.clone();
         let listing = self
             .services
             .bridge
-            .run(async move { history.list(filter).await });
-        self.loading = cx.spawn(async move |page, cx| {
+            .run(async move { history.list(wanted).await });
+        let work = cx.spawn(async move |page, cx| {
             let runs = match listing.await {
                 Ok(Ok(runs)) => Runs::Listed(runs),
                 Ok(Err(error)) => Runs::Failed(sentence(&error.to_string()).into()),
                 Err(panic) => Runs::Failed(sentence(&panic.to_string()).into()),
             };
-            page.update(cx, |page, cx| page.show(runs, cx))
+            page.update(cx, |page, cx| page.finish_loading(runs, cx))
                 .unwrap_or(());
         });
+        self.loading = Some(Loading {
+            filter,
+            is_outdated: false,
+            _work: work,
+        });
+    }
+
+    fn finish_loading(&mut self, runs: Runs, cx: &mut Context<Self>) {
+        let Some(loading) = self.loading.take() else {
+            return;
+        };
+        if loading.filter == self.filter(cx) {
+            self.show(runs, cx);
+        }
+        if loading.is_outdated {
+            self.load(cx);
+        }
     }
 
     fn show(&mut self, runs: Runs, cx: &mut Context<Self>) {

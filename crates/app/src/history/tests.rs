@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use datawicket_core::connection::{AgentId, Connection, Environment};
 use datawicket_store::HistoryEntry;
@@ -71,13 +71,14 @@ fn open<'a>(
 }
 
 /// The number in every query, latest first.
+fn listed(page: &HistoryPage) -> String {
+    let runs = page.listed().iter();
+    runs.filter_map(|run| run.excerpt.chars().find(char::is_ascii_digit))
+        .collect()
+}
+
 #[track_caller]
 fn wait_for_runs(page: &Entity<HistoryPage>, expected: &str, cx: &mut VisualTestContext) {
-    let listed = |page: &HistoryPage| -> String {
-        let runs = page.listed().iter();
-        runs.filter_map(|run| run.excerpt.chars().find(char::is_ascii_digit))
-            .collect()
-    };
     wait_until(cx, |cx| {
         page.read_with(cx, |page, _| listed(page)) == expected
     });
@@ -178,4 +179,45 @@ fn return_never_opens_a_run_that_was_found_for_other_words(cx: &mut TestAppConte
     let expected = page.read_with(cx, |page, _| Target::Run(page.listed()[0].id));
     cx.simulate_keystrokes("enter");
     assert_eq!(opened.try_recv().unwrap().target, expected);
+}
+
+#[gpui::test]
+fn deleting_the_chosen_connection_lists_every_run_again(cx: &mut TestAppContext) {
+    let world = two_connections();
+    record(&world, runs(&world));
+    let (page, cx) = open(&world, cx);
+    wait_for_runs(&page, "4321", cx);
+    cx.simulate_keystrokes("tab");
+    press_and_release(cx, "enter");
+    cx.simulate_keystrokes("down down enter");
+    wait_for_runs(&page, "4", cx);
+    let activity = world.connections[1].id;
+    world.block_on(world.saved().delete(activity)).unwrap();
+    wait_for_runs(&page, "4321", cx);
+}
+
+#[gpui::test]
+fn one_search_runs_at_a_time_and_then_only_the_newest(cx: &mut TestAppContext) {
+    let world = two_connections();
+    record(&world, runs(&world));
+    let (page, cx) = open(&world, cx);
+    wait_for_runs(&page, "4321", cx);
+    let could_open = Rc::new(RefCell::new(vec![]));
+    let _notified = cx.update(|_, cx| {
+        let could_open = Rc::clone(&could_open);
+        cx.observe(&page, move |page, cx| {
+            let page = page.read(cx);
+            if page.cursor.selected().is_some() {
+                could_open.borrow_mut().push(listed(page));
+            }
+        })
+    });
+    press_at_once(cx, "c a r t s");
+    let searched = page.read_with(cx, |page, _| {
+        page.loading.as_ref().unwrap().filter.words.clone()
+    });
+    assert_eq!(searched, ["c"]);
+    wait_for_runs(&page, "4", cx);
+    assert!(page.read_with(cx, |page, _| page.loading.is_none()));
+    assert_eq!(*could_open.borrow(), ["4"]);
 }
