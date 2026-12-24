@@ -10,13 +10,15 @@ use std::{
 
 use async_trait::async_trait;
 use datawicket_core::{
-    engine::{EngineError, Gate, Refusal, RunEvent, RunHandle},
+    engine::{EngineError, Gate, Limits, Refusal, RunEvent, RunHandle, RunRequest},
     operation::Operation,
 };
 use futures_util::future::join_all;
 use mongodb::bson::{Bson, Document, RawDocument, doc};
-use tokio::time::{Instant, sleep, timeout};
-use tokio_util::sync::CancellationToken;
+use tokio::{
+    task::block_in_place,
+    time::{Instant, sleep, timeout},
+};
 
 use super::{Allowing, on_server, request};
 use crate::hostile_server::{documents, name_of};
@@ -165,43 +167,71 @@ async fn three_scripts_of_a_session_work_at_once() {
     assert_eq!(gate.most.load(Ordering::Relaxed), 3);
 }
 
+/// What a write of four commands came to, when it had to stop during the one with this number.
+struct Stopped {
+    inserts: usize,
+    affected: Option<u64>,
+    outcome: Result<(), EngineError>,
+}
+
 /// Fifteen documents of 1 MB fit in one command.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_write_that_is_stopped_tells_what_it_wrote() {
-    let cancel = CancellationToken::new();
-    let cancelling = cancel.clone();
+async fn stopped_in(
+    (number, stop): (usize, impl Fn() + Send + Sync + 'static),
+    run: RunRequest,
+) -> Stopped {
     let inserts = Arc::new(AtomicUsize::new(0));
     let inserted = Arc::clone(&inserts);
     let session = on_server(move |command: &RawDocument| {
         if name_of(command) != "insert" {
             return documents(vec![]);
         }
-        if inserted.fetch_add(1, Ordering::Relaxed) == 1 {
-            cancelling.cancel();
-            std::thread::sleep(Duration::from_millis(500));
+        if inserted.fetch_add(1, Ordering::Relaxed) + 1 == number {
+            stop();
         }
         let documents = command.get_array("documents").unwrap();
         doc! { "ok": 1, "n": i32::try_from(documents.into_iter().count()).unwrap() }
     });
+    let run = session.await.run(run).await.unwrap();
+    let mut events = timeout(PATIENCE, rest_of(run)).await.unwrap();
+    let Some(RunEvent::Finished(outcome)) = events.pop() else {
+        panic!("{events:?}");
+    };
+    let done = events.into_iter().find_map(|event| {
+        if let RunEvent::OperationDone { affected, .. } = event {
+            return affected;
+        }
+        None
+    });
+    Stopped {
+        inserts: inserts.load(Ordering::Relaxed),
+        affected: done,
+        outcome: outcome.map(|_| ()),
+    }
+}
+
+fn four_commands() -> RunRequest {
     let source = "const text = 'x'.repeat(1_000_000);
         db.carts.insertMany(Array.from({ length: 60 }, (_, _id) => ({ _id, text })))";
-    let mut request = request(source, Arc::new(Allowing::default()));
-    request.cancel = cancel;
-    let run = session.await.run(request).await.unwrap();
-    let events = timeout(PATIENCE, rest_of(run)).await.unwrap();
+    request(source, Arc::new(Allowing::default()))
+}
 
-    assert_eq!(inserts.load(Ordering::Relaxed), 2);
-    let wrote = |event: &RunEvent| {
-        matches!(
-            event,
-            RunEvent::OperationDone {
-                affected: Some(30),
-                ..
-            }
-        )
-    };
-    assert!(events.iter().any(wrote));
-    let last = events.last();
-    let cancelled = matches!(last, Some(RunEvent::Finished(Err(EngineError::Cancelled))));
-    assert!(cancelled, "{last:?}");
+#[tokio::test]
+async fn a_write_that_is_cancelled_sends_no_more_and_tells_what_it_wrote() {
+    let run = four_commands();
+    let cancel = run.cancel.clone();
+    let stopped = stopped_in((2, move || cancel.cancel()), run).await;
+    assert_eq!(stopped.inserts, 2);
+    assert_eq!(stopped.affected, Some(30));
+    assert_eq!(stopped.outcome, Err(EngineError::Cancelled));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_that_is_out_of_time_sends_no_more() {
+    let time = Duration::from_secs(2);
+    let run = four_commands();
+    let limits = Limits { time, ..run.limits };
+    let slow = || block_in_place(|| std::thread::sleep(Duration::from_secs(4)));
+    let stopped = stopped_in((2, slow), RunRequest { limits, ..run }).await;
+    assert_eq!(stopped.inserts, 2);
+    assert_eq!(stopped.outcome, Err(EngineError::TimedOut(time)));
 }

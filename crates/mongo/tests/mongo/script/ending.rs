@@ -1,7 +1,7 @@
 //! A run ends when it is told to, whatever its reader does.
 
 use std::{
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 
@@ -91,6 +91,43 @@ impl Gate for Cancelling {
     async fn admit(&self, _: &Operation) -> Result<(), Refusal> {
         self.0.get().unwrap().cancel();
         Ok(())
+    }
+}
+
+/// Notes every command that a script asked for.
+fn writing_down(sent: Arc<Mutex<Vec<String>>>) -> impl Fn(&RawDocument) -> Document {
+    move |command| {
+        let looks_for_views = name_of(command) == "listCollections";
+        let looks_for_work = command.get_i32("aggregate").is_ok();
+        if !looks_for_views && !looks_for_work {
+            sent.lock().unwrap().push(name_of(command).to_owned());
+        }
+        documents(vec![])
+    }
+}
+
+/// The gate lets the operation through, but the run is cancelled by then.
+#[tokio::test]
+async fn nothing_is_sent_after_a_cancel() {
+    for source in [
+        "db.carts.insertOne({ a: 1 })",
+        "db.carts.insertMany([{ a: 1 }])",
+        "db.carts.drop()",
+        "db.carts.aggregate([{ $out: 'copy' }])",
+        "db.carts.find().next()",
+        "db.runCommand({ drop: 'carts' })",
+    ] {
+        let sent = Arc::new(Mutex::new(vec![]));
+        let session = on_server(writing_down(Arc::clone(&sent)));
+        let gate = Arc::new(Cancelling::default());
+        let request = request(source, gate.clone());
+        gate.0.set(request.cancel.clone()).unwrap();
+        let events = rest_of(session.await.run(request).await.unwrap()).await;
+        assert_eq!(*sent.lock().unwrap(), Vec::<String>::new(), "{source}");
+        let [RunEvent::Finished(outcome)] = events.as_slice() else {
+            panic!("{source}: {events:?}");
+        };
+        assert_eq!(*outcome, Err(EngineError::Cancelled), "{source}");
     }
 }
 

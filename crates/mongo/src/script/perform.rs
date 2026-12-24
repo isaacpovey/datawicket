@@ -82,11 +82,6 @@ impl Run {
             failure: None,
         };
         for command in admitted.commands {
-            // Closed once the script has to end
-            if self.sent.is_closed() {
-                replies.failure = Some(stop(EngineError::Cancelled));
-                break;
-            }
             let reply = match self.send(&admitted.route, command).await {
                 Ok(reply) => reply,
                 Err(error) => {

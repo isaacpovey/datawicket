@@ -49,17 +49,25 @@ impl Operations {
         }
     }
 
-    /// An operation that nobody can be told about does not start.
+    /// An operation that nobody can be told about does not start, and neither does one whose run
+    /// was cancelled while the gate looked at it.
     pub(super) async fn start(&self, mut operation: Operation) -> Result<usize, HostError> {
         operation.source = shown(operation.source);
         let cancelled = || stop(EngineError::Cancelled);
-        let room = self.events.room().await.ok_or_else(cancelled)?;
+        let room = self.events.room().await;
+        let room = room
+            .filter(|_| !self.events.is_cancelled())
+            .ok_or_else(cancelled)?;
         let mut ledger = self.ledger();
         let index = ledger.next;
         ledger.next += 1;
         ledger.open.insert(index, OpenOperation::default());
         room.send(RunEvent::Started { index, operation });
         Ok(index)
+    }
+
+    pub(super) fn is_cancelled(&self) -> bool {
+        self.events.is_cancelled()
     }
 
     /// Counts a value that the script gets, and keeps it if there is room.

@@ -43,6 +43,10 @@ impl Events {
         room
     }
 
+    pub(super) fn is_cancelled(&self) -> bool {
+        self.cancelled.is_cancelled()
+    }
+
     /// Whether something was not told.
     pub(super) fn is_incomplete(&self) -> bool {
         self.is_incomplete.load(Ordering::Relaxed)

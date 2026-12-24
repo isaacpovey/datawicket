@@ -215,6 +215,7 @@ impl Run {
         route: &Route,
         command: Document,
     ) -> Result<RawDocumentBuf, HostError> {
+        self.may_send()?;
         let database = self.client.database(&route.database);
         let answer = database
             .run_command(command)
@@ -230,6 +231,7 @@ impl Run {
         route: &Route,
         command: Document,
     ) -> Result<RawBatchCursor, HostError> {
+        self.may_send()?;
         let database = self.client.database(&route.database);
         let cursor = database
             .run_cursor_command(command)
@@ -239,6 +241,15 @@ impl Run {
             })
             .batch();
         self.unless_given_up(cursor).await
+    }
+
+    /// To ask right before anything is sent. A run ends when it is cancelled, and also when its
+    /// script does.
+    fn may_send(&self) -> Result<(), HostError> {
+        match self.operations.is_cancelled() || self.sent.is_closed() {
+            true => Err(stop(EngineError::Cancelled)),
+            false => Ok(()),
+        }
     }
 
     pub(super) async fn unless_given_up<T>(
