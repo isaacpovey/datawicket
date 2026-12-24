@@ -4,7 +4,7 @@
 use datawicket_js::HostError;
 use mongodb::bson::{Bson, Document, doc};
 
-use super::arguments::Options;
+use super::arguments::{Given, Options};
 
 const OF_UPDATE: [&str; 5] = ["arrayFilters", "collation", "hint", "sort", "upsert"];
 const OF_REPLACEMENT: [&str; 4] = ["collation", "hint", "sort", "upsert"];

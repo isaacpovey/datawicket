@@ -4,7 +4,7 @@ use datawicket_js::{HostCall, HostClass, HostError, HostObject, Reply};
 use mongodb::bson::{Bson, DateTime, JavaScriptCodeWithScope, doc};
 
 use super::{
-    arguments::Arguments,
+    arguments::{Arguments, Given},
     methods::{On, method},
     writes::returned,
 };

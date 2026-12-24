@@ -6,6 +6,7 @@ use datawicket_js::{HostCall, HostClass, HostError, HostObject, Reply};
 use mongodb::bson::{Bson, Document, RawDocument, doc};
 
 use super::{
+    arguments::Given,
     collection::{
         Collection, aggregate_command, checked_name, first_batch, start_aggregate, text,
         whole_answer,

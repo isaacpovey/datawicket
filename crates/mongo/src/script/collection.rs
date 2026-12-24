@@ -6,7 +6,7 @@ use datawicket_js::{HostCall, HostClass, HostError, HostObject, Reply};
 use mongodb::bson::{Bson, Document, RawBsonRef, RawDocument, doc};
 
 use super::{
-    arguments::Options,
+    arguments::{Given, Options},
     cursor::Cursor,
     ids::add_ids,
     label::is_collection_name,

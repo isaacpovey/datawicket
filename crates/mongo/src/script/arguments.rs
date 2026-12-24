@@ -18,6 +18,49 @@ pub(super) struct Options {
     left: Document,
 }
 
+/// What a call was given, in order or by name.
+pub(super) trait Given {
+    fn method(&self) -> &'static str;
+
+    fn take_one(&mut self, name: &str) -> Result<Option<Bson>, HostError>;
+
+    fn required(&mut self, name: &str) -> Result<Bson, HostError> {
+        self.take_one(name)?
+            .ok_or_else(|| self.wrong(&format!("needs {name}")))
+    }
+
+    fn document(&mut self, name: &str) -> Result<Document, HostError> {
+        let Bson::Document(document) = self.required(name)? else {
+            return Err(self.wrong(&format!("needs an object as {name}")));
+        };
+        Ok(document)
+    }
+
+    fn wrong(&self, what: &str) -> HostError {
+        On(self.method()).wrong(what)
+    }
+}
+
+impl Given for Arguments {
+    fn method(&self) -> &'static str {
+        self.method
+    }
+
+    fn take_one(&mut self, _: &str) -> Result<Option<Bson>, HostError> {
+        self.optional()
+    }
+}
+
+impl Given for Options {
+    fn method(&self) -> &'static str {
+        self.method
+    }
+
+    fn take_one(&mut self, name: &str) -> Result<Option<Bson>, HostError> {
+        Ok(self.left.remove(name))
+    }
+}
+
 impl Arguments {
     pub(super) fn of(method: &'static str, values: Vec<Value>) -> Self {
         Self {
@@ -32,16 +75,6 @@ impl Arguments {
         value
             .map(|value| to_bson(&value).map_err(|error| self.unfit(&error)))
             .transpose()
-    }
-
-    pub(super) fn required(&mut self, name: &str) -> Result<Bson, HostError> {
-        self.optional()?
-            .ok_or_else(|| self.wrong(&format!("needs {name}")))
-    }
-
-    pub(super) fn document(&mut self, name: &str) -> Result<Document, HostError> {
-        let given = self.required(name)?;
-        On(self.method).object(name, given)
     }
 
     /// Only a filter that is left out matches everything. `null` is more often a mistake.
@@ -95,10 +128,6 @@ impl Arguments {
         }
     }
 
-    pub(super) fn wrong(&self, what: &str) -> HostError {
-        On(self.method).wrong(what)
-    }
-
     fn unfit(&self, error: &ValueError) -> HostError {
         self.wrong(&error.to_string())
     }
@@ -107,17 +136,6 @@ impl Arguments {
 impl Options {
     pub(super) fn of(method: &'static str, left: Document) -> Self {
         Self { method, left }
-    }
-
-    pub(super) fn required(&mut self, name: &str) -> Result<Bson, HostError> {
-        self.left
-            .remove(name)
-            .ok_or_else(|| self.wrong(&format!("needs {name}")))
-    }
-
-    pub(super) fn document(&mut self, name: &str) -> Result<Document, HostError> {
-        let given = self.required(name)?;
-        On(self.method).object(name, given)
     }
 
     /// The ones with these names, ready to go into a command.
@@ -136,10 +154,6 @@ impl Options {
             Some(flag) => Ok(Some(flag)),
             None => Err(self.wrong(&format!("needs true or false as {name}"))),
         }
-    }
-
-    pub(super) fn wrong(&self, what: &str) -> HostError {
-        On(self.method).wrong(what)
     }
 
     pub(super) fn end(self) -> Result<(), HostError> {

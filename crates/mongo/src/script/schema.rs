@@ -5,7 +5,7 @@ use datawicket_js::{HostError, Reply};
 use mongodb::bson::{Bson, Document, doc};
 
 use super::{
-    arguments::Options,
+    arguments::{Given, Options},
     collection::checked_name,
     methods::On,
     perform::Answer,

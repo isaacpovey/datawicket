@@ -6,7 +6,7 @@ use datawicket_js::{HostError, Reply};
 use mongodb::bson::{Bson, Document, RawDocument, doc};
 
 use super::{
-    arguments::{Arguments, Options},
+    arguments::{Arguments, Given, Options},
     ids::ID,
     perform::{Answer, count, script_value, write_error},
     run::stop,
