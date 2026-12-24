@@ -1,3 +1,4 @@
+mod catalog;
 mod classify;
 mod connection;
 mod decode;
@@ -11,6 +12,7 @@ mod reader;
 mod rows;
 mod run;
 mod session;
+mod shared;
 mod statements;
 mod tab;
 mod table;

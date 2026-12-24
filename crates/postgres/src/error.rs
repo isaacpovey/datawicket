@@ -23,6 +23,8 @@ pub(crate) enum PostgresError {
     NotRebuilt,
     #[error("{0}")]
     NotEditable(&'static str),
+    #[error("an answer that large")]
+    AnswerTooLarge,
     #[error("the row is not what it was")]
     Conflict,
     #[error(transparent)]
@@ -69,6 +71,7 @@ impl PostgresError {
             | Self::TimedOut
             | Self::OpenTransaction
             | Self::Parameters
+            | Self::AnswerTooLarge
             | Self::NotRebuilt
             | Self::NotEditable(_)
             | Self::Conflict
@@ -86,9 +89,11 @@ impl PostgresError {
             Self::Cancelled => EngineError::Cancelled,
             Self::TimedOut => EngineError::TimedOut(attempt.time_limit),
             Self::Unresponsive => EngineError::Lost,
-            Self::OpenTransaction | Self::Parameters | Self::NotRebuilt | Self::NotEditable(_) => {
-                EngineError::Unsupported(self.to_string())
-            }
+            Self::OpenTransaction
+            | Self::Parameters
+            | Self::AnswerTooLarge
+            | Self::NotRebuilt
+            | Self::NotEditable(_) => EngineError::Unsupported(self.to_string()),
             Self::Conflict => EngineError::EditConflict,
             Self::Refused(refusal) => EngineError::Refused(refusal.clone()),
             Self::MissingPortal => EngineError::Driver(self.to_string()),

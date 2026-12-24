@@ -32,6 +32,7 @@ pub struct CatalogObject {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ObjectDetail {
     pub object: ObjectRef,
+    pub comment: Option<String>,
     pub fields: Vec<Field>,
     pub indexes: Vec<Index>,
     pub relations: Vec<Relation>,
@@ -57,6 +58,7 @@ pub struct Field {
     pub range: Option<ValueRange>,
     /// Labels of a Postgres enum.
     pub allowed_values: Vec<String>,
+    pub comment: Option<String>,
 }
 
 /// In the order that the server sorts by.

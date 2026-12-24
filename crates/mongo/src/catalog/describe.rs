@@ -51,6 +51,7 @@ impl Catalog {
         .await?;
         Ok(ObjectDetail {
             object: namespace.object(kind.object()),
+            comment: None,
             fields: sample.fields.clone(),
             indexes,
             relations: sample.relations.clone(),

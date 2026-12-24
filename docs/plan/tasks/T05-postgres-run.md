@@ -16,7 +16,7 @@ Implement `Engine` and the connecting and running half of `Session`.
 - Call `credentials.password()` for every new server connection.
 
 **Sessions**
-- One server connection per `TabId`, made on first use, plus one shared by catalog and browse. Previews and edits need transactions, so they borrow a spare one.
+- One server connection per `TabId`, made on first use. The others are listed in [01-architecture.md](../01-architecture.md#postgres).
 - One time limit per statement from `Limits::time`, counting only the time spent waiting for the server. It is kept on our side and ends in a cancel request, because `statement_timeout` runs on while a slow reader blocks the server.
 
 **Run**

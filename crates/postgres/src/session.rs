@@ -23,12 +23,16 @@ use tokio::{
 use tokio_postgres::Client;
 
 use crate::{
+    catalog::{
+        Browse, CatalogError, ReadsOnly, browse_source, completion_data, definition, describe, list,
+    },
     classify::{label_all, statements},
     connection::{CONNECT_TIMEOUT, Connection, Connector},
     edits,
     error::during_own_query,
     outbox::Channel,
     preview,
+    shared::Shared,
     tab::{Tab, TabRun},
 };
 
@@ -42,64 +46,69 @@ pub(crate) struct PostgresSession {
     connections: Mutex<Option<Connections>>,
 }
 
+/// Four at most, and those of the tabs. Only the first is there from the start.
 struct Connections {
-    /// For everything that does not belong to a tab or need a transaction.
-    shared: Arc<Client>,
-    /// For one transaction at a time, because everyone's queries mix on the shared one.
-    spare: Option<Connection>,
+    /// For looking up what names stand for. Everyone's queries mix on it, so none waits for
+    /// a turn.
+    labels: Arc<Client>,
+    catalog: Arc<Shared>,
+    /// Pages of tables may be slow. The catalog does not wait for them.
+    pages: Arc<Shared>,
+    /// For previews and edits.
+    changes: Arc<Shared>,
     tabs: HashMap<TabId, Tab>,
 }
 
 impl PostgresSession {
     pub(crate) async fn open(connector: Connector) -> Result<Self, EngineError> {
         let Connection { client, server, .. } = connector.open().await?;
+        // A lookup that nobody waits for any more would hold up the next ones.
+        let limit = format!("set statement_timeout = {}", LABEL_TIMEOUT.as_millis());
+        client
+            .batch_execute(&limit)
+            .await
+            .map_err(|error| during_own_query(&error.into(), LABEL_TIMEOUT))?;
+        let connector = Arc::new(connector);
+        let shared = || Arc::new(Shared::new(Arc::clone(&connector)));
+        let connections = Connections {
+            labels: Arc::new(client),
+            catalog: shared(),
+            pages: shared(),
+            changes: shared(),
+            tabs: HashMap::new(),
+        };
         Ok(Self {
-            connector: Arc::new(connector),
+            connector,
             server,
-            connections: Mutex::new(Some(Connections {
-                shared: Arc::new(client),
-                spare: None,
-                tabs: HashMap::new(),
-            })),
+            connections: Mutex::new(Some(connections)),
         })
     }
 
-    fn shared(&self) -> Result<Arc<Client>, EngineError> {
-        match &*self.connections() {
-            Some(connections) => Ok(Arc::clone(&connections.shared)),
-            None => Err(EngineError::Lost),
-        }
+    fn pick<T>(&self, pick: impl FnOnce(&Connections) -> &Arc<T>) -> Result<Arc<T>, EngineError> {
+        let connections = self.connections();
+        connections
+            .as_ref()
+            .map(|open| Arc::clone(pick(open)))
+            .ok_or(EngineError::Lost)
     }
 
-    /// Lends a connection that nobody else uses meanwhile. It is only used again after a
-    /// success, so whatever a failure left behind ends with it.
-    async fn with_spare<T>(
+    async fn on_catalog<T>(
+        &self,
+        work: impl AsyncFnOnce(&mut Connection) -> Result<T, CatalogError>,
+    ) -> Result<T, EngineError> {
+        Ok(self.pick(|open| &open.catalog)?.call(work).await?)
+    }
+
+    async fn on_changes<T>(
         &self,
         work: impl AsyncFnOnce(&mut Client) -> Result<T, EngineError>,
     ) -> Result<T, EngineError> {
-        let spare = self
-            .connections()
-            .as_mut()
-            .ok_or(EngineError::Lost)?
-            .spare
-            .take()
-            .filter(|spare| !spare.client.is_closed());
-        let mut spare = match spare {
-            Some(spare) => spare,
-            None => self.connector.open().await?,
-        };
-        let finished = spare.link.cancel_unless_finished();
-        let outcome = {
-            let done = pin!(work(&mut spare.client));
-            spare.link.discard_notices_during(done).await
-        };
-        // It fails when the runtime is shutting down.
-        finished.send(()).unwrap_or(());
-        let outcome = outcome?;
-        if let Some(connections) = self.connections().as_mut() {
-            connections.spare = Some(spare);
-        }
-        Ok(outcome)
+        let changes = self.pick(|open| &open.changes)?;
+        let outcome = changes.call(async |connection| {
+            let Connection { client, link, .. } = connection;
+            Ok(link.discard_notices_during(pin!(work(client))).await?)
+        });
+        Ok(outcome.await?)
     }
 
     fn runs_of(&self, tab: TabId) -> Result<mpsc::Sender<TabRun>, EngineError> {
@@ -119,51 +128,54 @@ impl PostgresSession {
     }
 }
 
-fn unsupported<T>(what: &str) -> Result<T, EngineError> {
-    Err(EngineError::Unsupported(what.to_owned()))
-}
-
 #[async_trait]
 impl Session for PostgresSession {
     async fn server(&self) -> Result<ServerInfo, EngineError> {
-        let shared = self.shared()?;
-        match timeout(CONNECT_TIMEOUT, shared.check_connection()).await {
+        let labels = self.pick(|open| &open.labels)?;
+        match timeout(CONNECT_TIMEOUT, labels.check_connection()).await {
             Ok(Ok(())) => Ok(self.server.clone()),
             Ok(Err(_)) | Err(_) => Err(EngineError::Lost),
         }
     }
 
     async fn catalog(&self) -> Result<Vec<CatalogObject>, EngineError> {
-        unsupported("listing objects")
+        self.on_catalog(list).await
     }
 
-    async fn describe(&self, _object: &ObjectRef) -> Result<ObjectDetail, EngineError> {
-        unsupported("describing an object")
+    async fn describe(&self, object: &ObjectRef) -> Result<ObjectDetail, EngineError> {
+        self.on_catalog(async |connection| describe(connection, object).await)
+            .await
     }
 
     async fn completion_data(
         &self,
-        _objects: Option<&[ObjectRef]>,
+        objects: Option<&[ObjectRef]>,
     ) -> Result<CompletionData, EngineError> {
-        unsupported("completion")
+        self.on_catalog(async |connection| completion_data(connection, objects).await)
+            .await
     }
 
-    async fn definition(&self, _object: &ObjectRef) -> Result<Option<String>, EngineError> {
-        unsupported("object definitions")
+    async fn definition(&self, object: &ObjectRef) -> Result<Option<String>, EngineError> {
+        self.on_catalog(async |connection| definition(connection, object).await)
+            .await
     }
 
-    async fn browse(&self, _request: &BrowseRequest) -> Result<Page, EngineError> {
-        unsupported("browsing")
+    async fn browse(&self, request: &BrowseRequest) -> Result<Page, EngineError> {
+        let browse = Browse {
+            connection: &*self.pick(|open| &open.pages)?,
+            gate: &ReadsOnly,
+        };
+        Ok(browse.page(request).await?)
     }
 
-    fn browse_source(&self, _request: &BrowseRequest) -> Result<String, EngineError> {
-        unsupported("browsing")
+    fn browse_source(&self, request: &BrowseRequest) -> Result<String, EngineError> {
+        Ok(browse_source(request)?)
     }
 
     async fn prepare(&self, source: &str) -> Result<Prepared, EngineError> {
-        let shared = self.shared()?;
+        let labels = self.pick(|open| &open.labels)?;
         let statements = statements(source.to_owned()).await;
-        let operations = timeout(LABEL_TIMEOUT, label_all(statements, &shared))
+        let operations = timeout(LABEL_TIMEOUT, label_all(statements, &labels))
             .await
             .or(Err(EngineError::TimedOut(LABEL_TIMEOUT)))?
             .map_err(|error| during_own_query(&error.into(), LABEL_TIMEOUT))?;
@@ -193,7 +205,7 @@ impl Session for PostgresSession {
         let deadline = Instant::now() + preview::TIME_LIMIT;
         let preview =
             async |client: &mut Client| preview::preview(client, (&request, deadline)).await;
-        match timeout_at(deadline, self.with_spare(preview)).await {
+        match timeout_at(deadline, self.on_changes(preview)).await {
             Err(_) | Ok(Err(EngineError::TimedOut(_))) => Ok(preview::unknown()),
             Ok(outcome) => outcome,
         }
@@ -204,7 +216,7 @@ impl Session for PostgresSession {
     }
 
     async fn apply_edits(&self, request: EditRequest) -> Result<(), EngineError> {
-        self.with_spare(async |client: &mut Client| edits::apply(client, &request).await)
+        self.on_changes(async |client: &mut Client| edits::apply(client, &request).await)
             .await
     }
 
@@ -219,11 +231,13 @@ impl Session for PostgresSession {
     }
 
     async fn close(&self) {
-        let connections = self.connections().take();
-        for tab in connections
-            .into_iter()
-            .flat_map(|open| open.tabs.into_values())
-        {
+        let Some(connections) = self.connections().take() else {
+            return;
+        };
+        for shared in [connections.catalog, connections.pages, connections.changes] {
+            shared.close().await;
+        }
+        for tab in connections.tabs.into_values() {
             tab.close().await;
         }
     }

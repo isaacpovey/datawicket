@@ -2372,10 +2372,12 @@ name = "datawicket-postgres"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "bytes",
  "datawicket-core",
  "futures-util",
  "percent-encoding",
  "pg_query",
+ "postgres-protocol",
  "proptest",
  "rcgen",
  "rustls",

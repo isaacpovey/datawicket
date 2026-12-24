@@ -386,7 +386,7 @@ struct FetchFrom<'a> {
     types: &'a [Type],
 }
 
-fn columns(statement: &Statement) -> Vec<Column> {
+pub(crate) fn columns(statement: &Statement) -> Vec<Column> {
     statement
         .columns()
         .iter()
@@ -412,7 +412,9 @@ async fn is_in_transaction(client: &Client) -> Result<bool, tokio_postgres::Erro
 }
 
 /// The driver keeps the names of its portals to itself.
-async fn newest_portal(client: &Client) -> Result<Option<String>, tokio_postgres::Error> {
+pub(crate) async fn newest_portal(
+    client: &Client,
+) -> Result<Option<String>, tokio_postgres::Error> {
     let newest = "select pg_catalog.quote_ident(name) from pg_catalog.pg_cursors \
                   order by creation_time desc limit 1";
     single_text(client, newest).await
