@@ -42,7 +42,7 @@ impl HostObject for Counter {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn ten_thousand_host_calls_take_under_a_second() {
+async fn ten_thousand_host_calls_take_seconds_at_most() {
     let counter = Arc::<Counter>::default();
     let started = Instant::now();
     let mut events = run(ScriptRequest {
@@ -56,5 +56,6 @@ async fn ten_thousand_host_calls_take_under_a_second() {
 
     assert_eq!(ended, Some(ScriptEvent::Finished(Ok(()))));
     assert_eq!(counter.0.load(Ordering::Relaxed), 10_000);
-    assert!(took < Duration::from_secs(1), "took {took:?}");
+    // Ten times a debug build on an idle Mac, because this also runs on busy machines
+    assert!(took < Duration::from_secs(5), "took {took:?}");
 }

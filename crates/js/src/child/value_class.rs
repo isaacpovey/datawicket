@@ -11,12 +11,12 @@ use rquickjs::{
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::{
-    intrinsics::{Intrinsics, throw_stopped},
+use super::{
+    intrinsics::Intrinsics,
     read::{Argument, with_arguments},
     session::Session,
-    show::bare_text,
 };
+use crate::show::bare_text;
 
 /// The largest a JavaScript number holds without rounding.
 const LARGEST_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
@@ -32,9 +32,7 @@ pub(crate) struct ValueObject {
 impl ValueObject {
     fn new(ctx: &Ctx<'_>, value: Value) -> Result<Self> {
         let session = Rc::clone(&Intrinsics::of(ctx)?.session);
-        session
-            .hold(value.size())
-            .map_err(|stopped| throw_stopped(ctx, stopped))?;
+        session.hold(value.size());
         Ok(Self { value, session })
     }
 

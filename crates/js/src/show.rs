@@ -1,10 +1,12 @@
-use std::{borrow::Cow, fmt};
+use std::{borrow::Cow, fmt, iter};
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use datawicket_core::value::Value;
 use time::{OffsetDateTime, UtcOffset};
 
 use crate::unfit::Unfit;
+
+const LABEL_LIMIT_CHARS: usize = 40;
 
 /// Writes a value the way it would be typed in a script.
 pub(crate) struct Shown<'a>(pub &'a Value);
@@ -128,6 +130,23 @@ fn utc_text(timestamp: OffsetDateTime) -> String {
     )
 }
 
+/// One line of source. Characters that cannot be seen are written as escapes, so that a
+/// label cannot hide part of what ran.
+pub(crate) fn label(text: &str) -> String {
+    let visible: String = text
+        .split_whitespace()
+        .flat_map(|word| iter::once(' ').chain(word.chars()))
+        .skip(1)
+        .flat_map(|c| {
+            let backslashes = usize::from(matches!(c, '"' | '\'' | '\\'));
+            c.escape_debug().skip(backslashes)
+        })
+        // One more than fits shows that something was left out
+        .take(LABEL_LIMIT_CHARS + 1)
+        .collect();
+    shorten(&visible, LABEL_LIMIT_CHARS)
+}
+
 /// Cuts text to `limit` characters, ending in `…` when anything was left out.
 pub(crate) fn shorten(text: &str, limit: usize) -> String {
     match text.char_indices().nth(limit) {
@@ -188,5 +207,24 @@ pub(crate) fn cut_below(value: Value, levels: usize) -> Value {
         | Value::Json(_)
         | Value::ObjectId(_)
         | Value::Tagged { .. }) => value,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::label;
+    use crate::limits::SOURCE_LIMIT_BYTES;
+
+    /// A script can ask for one label after the other.
+    #[test]
+    fn a_label_takes_no_longer_when_its_source_is_long() {
+        let source = "a ".repeat(SOURCE_LIMIT_BYTES / 2);
+        let started = Instant::now();
+        for _ in 0..100 {
+            label(&source);
+        }
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 }

@@ -2,21 +2,20 @@ use datawicket_core::value::Value;
 use rquickjs::{Array, Ctx, Exception, IntoJs, Object, Result, Value as JsValue, object::Property};
 use time::OffsetDateTime;
 
-use crate::{
-    host::Reply, host_class::HostHandle, intrinsics::Intrinsics, limits::VALUE_DEPTH_LIMIT,
-};
+use super::{host_class::HostHandle, intrinsics::Intrinsics};
+use crate::{limits::VALUE_DEPTH_LIMIT, wire::SentReply};
 
 const NANOSECONDS_PER_MILLISECOND: i128 = 1_000_000;
 
-pub(crate) fn write_reply<'js>(ctx: &Ctx<'js>, reply: Reply) -> Result<JsValue<'js>> {
+pub(crate) fn write_reply<'js>(ctx: &Ctx<'js>, reply: SentReply) -> Result<JsValue<'js>> {
     match reply {
-        Reply::Value(value) => Writer {
+        SentReply::Value(value) => Writer {
             ctx,
             intrinsics: &*Intrinsics::of(ctx)?,
         }
         .write(value, 0),
-        Reply::Object(object) => HostHandle::wrap(ctx, object),
-        Reply::Undefined => Ok(JsValue::new_undefined(ctx.clone())),
+        SentReply::Object(object) => HostHandle::wrap(ctx, &object),
+        SentReply::Undefined => Ok(JsValue::new_undefined(ctx.clone())),
     }
 }
 

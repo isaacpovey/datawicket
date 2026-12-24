@@ -2,43 +2,44 @@ use std::rc::Rc;
 
 use rquickjs::{Context, Ctx, Object, Promise, Runtime, Value as JsValue, context::EvalOptions};
 
-use crate::{
-    error::ScriptError,
-    host::Global,
+use super::{
     host_class::define_global,
     intrinsics::Intrinsics,
-    limits::{MEMORY_LIMIT_BYTES, SOURCE_LIMIT_BYTES, STACK_LIMIT_BYTES},
+    isolation::{Isolated, isolate},
     report::{define_print, report_last_expression, report_variables},
     session::Session,
     statements::find_results,
     thrown::{SCRIPT_FILE, engine_error, script_error, thrown_error},
 };
+use crate::{
+    limits::{MEMORY_LIMIT_BYTES, STACK_LIMIT_BYTES},
+    wire::{Failure, SentGlobal},
+};
 
 pub(crate) struct Script {
     pub source: String,
-    pub globals: Vec<Global>,
+    pub globals: Vec<SentGlobal>,
 }
 
 impl Script {
-    pub fn run(self, session: &Rc<Session>) -> Result<(), ScriptError> {
-        if self.source.len() > SOURCE_LIMIT_BYTES {
-            return Err(ScriptError::SourceTooLong);
-        }
-        let runtime = new_runtime(session)?;
-        let context = Context::full(&runtime).map_err(|_allocation| ScriptError::EngineFailed)?;
+    /// Never returns: the memory goes with the program.
+    pub fn run(self, session: Session) -> ! {
+        let session = Rc::new(session);
+        let context = new_context().unwrap_or_else(|failure| session.finish(Err(failure)));
         context.with(|ctx| {
-            install(&ctx, session, self.globals).map_err(|error| engine_error(&ctx, &error))?;
-            evaluate(&ctx, &self.source, session)
+            let isolated = install(&ctx, &session, self.globals);
+            let outcome = isolated
+                .map_err(|error| engine_error(&ctx, &error))
+                .and_then(|isolated| evaluate(&ctx, &self.source, isolated));
+            session.finish(outcome)
         })
     }
 }
 
-fn new_runtime(session: &Rc<Session>) -> Result<Runtime, ScriptError> {
-    let runtime = Runtime::new().map_err(|_allocation| ScriptError::EngineFailed)?;
+fn new_context() -> Result<Context, Failure> {
+    let runtime = Runtime::new().map_err(|_allocation| Failure::EngineFailed)?;
     runtime.set_memory_limit(MEMORY_LIMIT_BYTES);
     runtime.set_max_stack_size(STACK_LIMIT_BYTES);
-    let session = Rc::clone(session);
-    runtime.set_interrupt_handler(Some(Box::new(move || session.check().is_err())));
     runtime.set_host_promise_rejection_tracker(Some(Box::new(
         |ctx, promise, reason, is_handled| {
             match Intrinsics::of(&ctx) {
@@ -49,32 +50,40 @@ fn new_runtime(session: &Rc<Session>) -> Result<Runtime, ScriptError> {
             }
         },
     )));
-    Ok(runtime)
+    Context::full(&runtime).map_err(|_allocation| Failure::EngineFailed)
 }
 
-fn install(ctx: &Ctx<'_>, session: &Rc<Session>, globals: Vec<Global>) -> rquickjs::Result<()> {
+fn install(
+    ctx: &Ctx<'_>,
+    session: &Rc<Session>,
+    globals: Vec<SentGlobal>,
+) -> rquickjs::Result<Isolated> {
     Intrinsics::install(ctx, session)?;
     define_print(ctx)?;
     globals
         .into_iter()
-        .try_for_each(|global| define_global(ctx, global))
+        .try_for_each(|global| define_global(ctx, global))?;
+    isolate(ctx)
 }
 
-fn evaluate(ctx: &Ctx<'_>, source: &str, session: &Session) -> Result<(), ScriptError> {
+fn evaluate(ctx: &Ctx<'_>, source: &str, _isolated: Isolated) -> Result<(), Failure> {
     let main = start(ctx, source).map_err(|error| script_error(ctx, &error, source))?;
     let ended = finish(ctx, &main, source);
-    if ended == Err(ScriptError::OutOfMemory) {
+    if ended == Err(Failure::OutOfMemory) {
         // Its variables hold whatever filled the memory
-        return Err(ScriptError::OutOfMemory);
+        return Err(Failure::OutOfMemory);
     }
-    let results = find_results(source, session);
-    let reported = report_variables(ctx, &results.variables)
+    let results = find_results(source);
+    let reported = report_variables(ctx, source, &results.variables)
         .map_err(|error| script_error(ctx, &error, source));
     let last_value = ended?;
     reported?;
     match (results.last_expression, last_value) {
-        (Some(last), Some(value)) => report_last_expression(ctx, last.text, &value)
-            .map_err(|error| script_error(ctx, &error, source).or_at(source, last.start)),
+        (Some(last), Some(value)) => {
+            let start = last.start;
+            report_last_expression(ctx, last, &value)
+                .map_err(|error| script_error(ctx, &error, source).or_at(start))
+        }
         (None, _) | (_, None) => Ok(()),
     }
 }
@@ -93,7 +102,7 @@ fn finish<'js>(
     ctx: &Ctx<'js>,
     main: &Promise<'js>,
     source: &str,
-) -> Result<Option<JsValue<'js>>, ScriptError> {
+) -> Result<Option<JsValue<'js>>, Failure> {
     let drained = ctx.drain_jobs();
     let intrinsics = Intrinsics::of(ctx).map_err(|error| engine_error(ctx, &error))?;
     // From here on, making an error must not run the script's code
@@ -108,7 +117,7 @@ fn finish<'js>(
         return Err(thrown_error(ctx, &thrown, source));
     }
     let Some(result) = main.result::<JsValue>() else {
-        return Err(ScriptError::NeverSettles);
+        return Err(Failure::NeverSettles);
     };
     let ended = result.map_err(|error| script_error(ctx, &error, source))?;
     if let Some(reason) = intrinsics.rejections.first() {

@@ -8,6 +8,7 @@
 | A program pretends to be an agent you approved | Identity comes from its code signature, not from what it says |
 | A copied token or config file | There is no token. The MCP config holds only a path |
 | Something edits our database to give itself access | Connections, grants and levels are sealed with a Keychain key |
+| A script breaks out of QuickJS | It runs in a program of its own, without credentials, files or network. In signed builds that program is also in the App Sandbox. The app checks all it asks for |
 | Malicious text in your data steers the agent | Same as the first row. Results are marked as data |
 | While the app is closed, a program running as you takes the socket and poses as the app | None. The bridge does not check who holds the socket. That program sees what agents send and can answer falsely, but gets no access to your databases |
 
@@ -164,6 +165,20 @@ What a label cannot tell:
 - The gate sees an operation when it starts. More of a cursor's documents are fetched without asking again.
 - When a script ends while the server still works for it, that work is stopped with `$currentOp` and `killOp`, which find it by a comment that is unique to the run. Cursors that its own commands opened are closed with `killCursors`. These are fixed commands.
 - The gate gets the whole source of an operation, with the ids that we made for new documents. Only the `Started` event cuts it, at 64 KiB.
+
+### Scripts
+
+A MongoDB script runs in its own program, `datawicket-script`, and the app treats that program as hostile. Only the app holds connections and calls `Gate::admit`.
+
+- The program names host objects by the numbers it was given, and methods by their place in that object's class. Anything else ends the script.
+- What protects the user is checked in the app: labels, the gate, the time limit, the size of messages and output, and which text a result is labelled with. The limits on memory and stack are the program's own, and a script that takes it over is free of them. Refusing `undefined` in an argument happens in the program. It protects a script's author from a mistake, not the app from the script.
+- After a refusal the app carries out nothing more that the program sends, and kills it.
+- It starts with an empty environment and closes the files it inherited, except its three standard ones: the pipe that tells it when the app is gone, the socket to the app, and `/dev/null` for errors.
+- Two layers hold a script that breaks out of QuickJS. Neither is enough alone.
+  - **The App Sandbox**, from the program's signature, refuses to rename, delete or create your files, to read them, to use the network and to signal other programs. Alone it would still let the program read some system files and start programs.
+  - **Limits that the program sets on itself** before it runs any of the script: no open files, no new processes, nothing written to files. They cannot be raised again. Alone they would still let it rename and delete files and signal other programs.
+  - Both leave it some macOS services, such as the clipboard.
+- Builds from cargo are not signed for the sandbox and have the limits only. A release build of the app refuses to run a script in a program without the sandbox.
 
 ## Approvals
 

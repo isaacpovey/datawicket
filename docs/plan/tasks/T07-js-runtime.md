@@ -8,8 +8,8 @@ Run a script in QuickJS, safely, where the host supplies the objects. This crate
 
 ## Build
 
-- `run(ScriptRequest { source, globals, time_limit, cancel })` starts an OS thread with its own QuickJS runtime and returns a stream: `Print`, `Result { label, value }`, `Finished`.
-- `HostObject` trait: `class()` describes its methods; `call(HostCall { method, arguments }).await` runs one and may reply with another host object. `globals` names the objects a script starts with. The script thread blocks on the answer.
+- `run(ScriptRequest { source, globals, time_limit, cancel })` starts a program with its own QuickJS runtime (T29) and returns a stream: `Print`, `Result { label, value }`, `Finished`.
+- `HostObject` trait: `class()` describes its methods; `call(HostCall { method, arguments }).await` runs one and may reply with another host object. `globals` names the objects a script starts with. The script waits for the answer.
 - `HostError::Throw` becomes a JavaScript error. `HostError::Stop` ends the script and cannot be caught, for a call the gate refuses.
 - Value bridge between JS and core `Value`:
   - Never use `JSON.stringify` or `JSON.parse`.
@@ -23,8 +23,7 @@ Run a script in QuickJS, safely, where the host supplies the objects. This crate
 - After the run, each top-level variable declared with a value gives a `Result` labelled with its name, and then the last expression gives one labelled with its text, cut to 40 characters. tree-sitter only finds names and labels, so when it reads a script differently from QuickJS, a result is mislabelled or missing and nothing else changes.
 - Variables are also shown when a script fails. They are not after a stop: cancel, a limit or a refusal. The Operations panel (T18) shows what came back until then.
 - Errors carry line and column in the user's source.
-- Limits, ported from `dbflux_js/src/limits.rs`: memory, stack, wall clock. Source, arguments and total output have fixed limits too. Cancel uses the QuickJS interrupt handler and also ends a host call in progress.
-  - A few built-ins cannot be interrupted, such as `indexOf` on very long text. The stream still ends within 100 ms, the host objects are dropped and no host call can follow, but the thread runs until the built-in returns. At most 32 script threads may be alive; a run beyond that is refused.
+- Limits, ported from `dbflux_js/src/limits.rs`: memory, stack, wall clock. Source, arguments and total output have fixed limits too. Cancel kills the script's program, and also ends a host call in progress. At most 32 scripts may run at a time; a run beyond that is refused.
 - No file, network, module or timer globals. `await` on a host result works and simply returns it, so pasted async code runs.
 - Port `scan.rs`: `static_scan(source, method_names)` returns `ProvenSafe` or `MayExceed`. The host passes the names of methods that change things. It is a word list, so despite its name `ProvenSafe` proves nothing: never skip `Gate::admit` because of it.
 
@@ -41,8 +40,7 @@ Left as they are, because they are rare or only change what is shown:
 - A script that puts `then` or `value` on `Object.prototype` decides what is shown for its last expression, if anything. It cannot run code by doing so.
 - A label joins its lines and collapses spaces, also inside strings.
 - A generator, a built-in iterator or a call site from a stack is sent as `{}` if the script replaced its prototype with a plain one. A script can send `{}` anyway.
-- Until T29 runs scripts in their own process, about 50,000 chained iterator helpers (`it = it.map(…)`) overflow the stack and end the app, and a built-in that never returns keeps one thread busy until the app restarts.
-- After a stop, a script gets 100 ms to end before its stream is closed.
+- About 50,000 chained iterator helpers (`it = it.map(…)`) overflow the stack. That ends the script's program, so its variables are not shown.
 - Parsing a script of 1 MB can use about 490 MB for a moment.
 - Tracking promises that failed slows down with their number, but the time limit still applies.
 
@@ -51,4 +49,4 @@ Left as they are, because they are rare or only change what is shown:
 - [ ] The behaviour tests named in dbflux's `engine.rs` pass, except the two that reject `await` and cursor methods.
 - [ ] Tests for `undefined` at the top, nested, in an array, and from a missing property.
 - [ ] An endless loop stops within 200 ms of cancel. An allocation bomb ends the script and not the app.
-- [ ] 10,000 host calls take under 1 s with an instant host.
+- [ ] 10,000 host calls take under 1 s with an instant host, in a release build on an idle Mac.

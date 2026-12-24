@@ -1,4 +1,4 @@
-//! On its own because this test uses up the threads that all scripts share.
+//! On its own because this test leaves no room for other scripts.
 
 use std::time::Duration;
 
@@ -35,9 +35,9 @@ impl Running {
     }
 }
 
-/// A thread that outlived its script would still count, and the later runs would be refused.
+/// A program that outlived its script would still count, and the later runs would be refused.
 #[tokio::test(flavor = "multi_thread")]
-async fn live_script_threads_are_limited_and_end_with_their_script() {
+async fn scripts_are_limited_and_no_longer_count_once_they_end() {
     let printed = Some(ScriptEvent::Print("1".to_owned()));
     let mut running = Vec::new();
     let refused = loop {
@@ -51,6 +51,7 @@ async fn live_script_threads_are_limited_and_end_with_their_script() {
     };
     let too_many = ScriptEvent::Finished(Err(ScriptError::TooManyScripts));
     assert_eq!(refused, Some(too_many));
+    assert_eq!(running.len(), 32);
 
     for script in running {
         script.stop().await;

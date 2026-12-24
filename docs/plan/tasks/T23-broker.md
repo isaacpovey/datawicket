@@ -26,6 +26,7 @@ pub enum Outcome {
   3. Allow: run with an `AgentGate`. Ask: preview, store, wait up to 50 s. Deny: say why.
 - `Broker::result(RequestId, caller)`: only the agent that asked.
 - For the UI: a watch of pending consents and approvals, and `decide(...)` for each. `decide` works once per request.
+- More than 32 scripts at a time are refused, and scripts of agents and people count together.
 - `AgentGate` checks access again for every operation while running, so removing an agent or lowering a level stops a script in progress.
 - Catalog and describe calls send fixed commands, which skip the gate. Check that the agent can see the connection and what Read is set to before making one.
 - Reads run with `read_only: true` always. Only an approved or allowed change runs without it.
