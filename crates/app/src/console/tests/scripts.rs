@@ -206,19 +206,20 @@ fn choosing_a_database_ends_a_run_that_was_meant_for_the_one_before(cx: &mut Tes
     open.wait_until_question_is_gone();
     assert!(!open.is_working());
 
-    world.database.is_slow.send_replace(true);
     open.toggle_access();
-    open.write("find carts");
+    open.write("wait");
     open.run_all();
-    open.cx.run_until_parked();
+    open.wait_until_sent("wait");
     open.choose_database("other");
-    world.database.is_slow.send_replace(false);
     assert!(!open.is_working());
 
     open.run_script("find users");
-    assert_eq!(open.ran(), ["find users"]);
+    assert_eq!(open.ran(), ["wait", "find users"]);
     let asked = world.database.databases.lock().unwrap().clone();
-    assert_eq!(asked.last(), Some(&Some("other".to_owned())));
+    assert_eq!(
+        asked,
+        ["activity", "other"].map(|name| Some(name.to_owned()))
+    );
 }
 
 /// It can have made a collection by then.

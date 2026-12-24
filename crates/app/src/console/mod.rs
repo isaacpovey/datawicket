@@ -313,11 +313,13 @@ impl Console {
         match known.read(cx).find(id) {
             Some(now) if is_same_place(&link.connection, &now.saved) => {}
             Some(_) => {
-                let was_working = self.work.is_some();
+                let changed = Problem::connection_changed();
+                // The run can have ended because of this change before it was known here
+                let was_stopped = self.work.is_some() || self.problem.as_ref() == Some(&changed);
                 self.clear();
                 self.connect_to((id, None), cx);
                 cx.emit(ContentChanged);
-                self.problem = was_working.then(Problem::connection_changed);
+                self.problem = was_stopped.then_some(changed);
             }
             None => {
                 self.link = None;

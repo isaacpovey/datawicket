@@ -1,6 +1,6 @@
 //! What may be sent, and when a person is asked first.
 
-use super::*;
+use super::{super::problem::Problem, *};
 use crate::test_world::{connection, script_connection};
 
 #[gpui::test]
@@ -121,6 +121,17 @@ fn a_run_is_not_sent_after_a_change_that_the_window_has_not_seen(cx: &mut TestAp
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(open.ran(), [""; 0]);
     open.wait_for_end();
+    assert!(open.has_problem());
+}
+
+#[gpui::test]
+fn why_nothing_ran_is_still_there_once_the_window_sees_the_change(cx: &mut TestAppContext) {
+    let world = World::new(&[Environment::Development]);
+    let mut open = open(&world, "update orders", cx);
+    open.console.update(open.cx, |console, _| {
+        console.problem = Some(Problem::connection_changed());
+    });
+    open.change_environment(Environment::Production);
     assert!(open.has_problem());
 }
 
