@@ -11,10 +11,10 @@ pub(crate) struct Handle(pub u64);
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum FromChild {
-    /// Comes first. The number is [`crate::limits::BUILD`] of the program that says it. This
+    /// Comes first, with the [`crate::limits::BUILD`] of the program that says it. This
     /// message must never change, or another version is not told from a broken program.
     Hello {
-        build: u64,
+        build: String,
         sandbox: Sandbox,
     },
     /// Waits for a [`ToChild::Answer`].
@@ -116,7 +116,7 @@ impl Message for FromChild {
         match self {
             Self::Hello { build, sandbox } => {
                 to.byte(0);
-                to.raw(&build.to_le_bytes());
+                to.text(build);
                 to.byte(u8::from(*sandbox == Sandbox::On));
             }
             Self::Call { object, question } => {
@@ -153,7 +153,7 @@ impl Message for FromChild {
     fn decode(from: &mut Decoder<'_>) -> Result<Self, Broken> {
         Ok(match from.byte()? {
             0 => Self::Hello {
-                build: u64::from_le_bytes(from.raw()?),
+                build: from.text()?,
                 sandbox: if from.flag()? {
                     Sandbox::On
                 } else {

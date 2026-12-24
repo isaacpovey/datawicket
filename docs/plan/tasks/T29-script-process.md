@@ -19,7 +19,7 @@ While QuickJS ran inside the app, two kinds of script defeated its limits:
 - The public interface stays `run`, `ScriptEvent` and `HostObject`. `ScriptError::NotStarted` is new, so a broken installation does not look like a broken script.
 - Everything the program sends is hostile. The app takes one message at a time and carries it out before it reads the next, so nothing sent after a refusal is ever read.
 - On cancel, timeout, a refusal, or a stream nobody reads any more, the app kills the program. If the app dies, the program ends too, even inside a built-in that never returns.
-- The program first says which build it is. The app refuses any other build than its own.
+- The program first says which source of `crates/js` it was built from. The app refuses one that differs from its own. That covers how the two talk to each other, which is all in that crate. A program that differs only in another crate is not refused.
 - The app bundle carries the program, signed with the app (T27).
 
 | Limit in the app | |

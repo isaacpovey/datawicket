@@ -46,7 +46,7 @@ fn listen() -> io::Result<()> {
     close_inherited_files()?;
     let mut app = UnixStream::from(io::stdout().as_fd().try_clone_to_owned()?);
     app.write_all(&frame(&FromChild::Hello {
-        build: BUILD,
+        build: BUILD.to_owned(),
         sandbox: sandbox(),
     }))?;
     let ToChild::Start { source, globals } = next_message(&mut app)? else {

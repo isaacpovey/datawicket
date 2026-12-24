@@ -30,7 +30,7 @@ impl Impostor {
         let wait = frame(&call(SHOP, WAIT, &[]));
         for (name, content) in [
             ("hello", frame(&greeting(BUILD))),
-            ("old", frame(&greeting(BUILD.wrapping_add(1)))),
+            ("old", frame(&greeting("another build"))),
             ("wait", wait),
             ("done", frame(&FromChild::Finished(Ok(())))),
             ("print", frame(&FromChild::Print("said".to_owned()))),

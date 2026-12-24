@@ -8,7 +8,7 @@
 
 - `DataWicket.app` for Apple Silicon and Intel, with `datawicket-mcp` in `Contents/MacOS`. Name, bundle id and icon come from `packaging/app.toml`. The bundle id must be `BUNDLE_ID` in `crates/mcp-bridge`, or the bridge cannot start the app. Build the `.icns` from `icon/icon.svg`.
 - Put `datawicket-script` (`cargo build --release -p datawicket-js`) in `Contents/MacOS` too, for Apple Silicon and Intel. The app looks for it only next to itself, and runs no script without it.
-  - Build it from the same commit as the app. The app refuses a copy whose source differs.
+  - Build it from the same commit as the app. The app refuses a copy built from a different source of `crates/js`, but not one that differs only elsewhere, such as in a dependency.
   - Sign it before the app, with the same team, the hardened runtime and exactly the entitlement in `crates/js/sandbox/entitlements.plist`. That puts it in the App Sandbox. It ran with the hardened runtime in a trial, and needs no other entitlement:
     `codesign --force --timestamp --options runtime --entitlements crates/js/sandbox/entitlements.plist --sign <identity> Contents/MacOS/datawicket-script`
   - Do not sign with `--deep`. That would replace its entitlements with those of the app.

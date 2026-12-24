@@ -1,5 +1,5 @@
-//! Gives the app and the program that runs its scripts a number they only share when both were
-//! built from the same source, and that program the bundle id its sandbox needs.
+//! Gives the app and the program that runs its scripts a text they only share when both were
+//! built from the same source of this crate, and that program the bundle id its sandbox needs.
 
 use std::{
     env, fs,

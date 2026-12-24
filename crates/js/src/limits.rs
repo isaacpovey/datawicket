@@ -29,15 +29,9 @@ pub(crate) const LONGEST_START: Duration = Duration::from_secs(10);
 /// More than a script can hold in its memory limit.
 pub(crate) const LIVE_OBJECT_LIMIT: usize = 100_000;
 
-/// Differs between an app and a script program that were not built together.
-pub(crate) const BUILD: u64 = build_number(env!("SCRIPT_BUILD"));
-
-const fn build_number(digits: &str) -> u64 {
-    match u64::from_str_radix(digits, 10) {
-        Ok(number) => number,
-        Err(_) => 0,
-    }
-}
+/// Differs between an app and a script program that were built from different sources of this
+/// crate, so also when they would not understand each other.
+pub(crate) const BUILD: &str = env!("SCRIPT_BUILD");
 
 /// Copying a value of the deepest kind takes up to half of this in a debug build.
 pub(crate) const STACK_LIMIT_BYTES: usize = 2 * 1024 * 1024;

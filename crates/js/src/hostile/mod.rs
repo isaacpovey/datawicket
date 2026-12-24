@@ -205,9 +205,11 @@ fn call(object: Handle, asked: Asked, arguments: &[Value]) -> FromChild {
     }
 }
 
-fn greeting(build: u64) -> FromChild {
-    let sandbox = Sandbox::Off;
-    FromChild::Hello { build, sandbox }
+fn greeting(build: &str) -> FromChild {
+    FromChild::Hello {
+        build: build.to_owned(),
+        sandbox: Sandbox::Off,
+    }
 }
 
 async fn run_program(
