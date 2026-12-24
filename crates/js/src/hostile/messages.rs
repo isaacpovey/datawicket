@@ -256,6 +256,21 @@ async fn labels_can_only_be_parts_of_the_source() {
     }
 }
 
+/// The result can be a query, which must not run for nothing.
+#[tokio::test]
+async fn a_wrong_label_is_refused_before_the_result_is_asked_for() {
+    for (label, methods) in [(0..4, vec!["open", "rows"]), (0..99, vec!["open"])] {
+        let mut hijacked = Hijacked::greeted().await;
+        hijacked.say(&call(SHOP, OPEN, &[])).await;
+        let object = Handle(SHOP.0 + 1);
+        hijacked.say(&FromChild::HostResult { label, object }).await;
+        hijacked.say(&FromChild::Release(Handle(u64::MAX))).await;
+        let ended = hijacked.end().await;
+        assert_eq!(ended.outcome, Err(ScriptError::EngineFailed));
+        assert_eq!(ended.methods, methods);
+    }
+}
+
 #[tokio::test]
 async fn an_error_is_cut_and_points_into_the_source_or_nowhere() {
     for (offset, column) in [(Some(11), Some(12)), (Some(12), None), (Some(99), None)] {

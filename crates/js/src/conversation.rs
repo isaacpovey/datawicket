@@ -1,6 +1,5 @@
 use std::ops::Range;
 
-use datawicket_core::value::Value;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{
@@ -87,7 +86,10 @@ impl<'a> Conversation<'a> {
                 }
                 FromChild::Release(object) => self.objects.take_back(object)?,
                 FromChild::Print(text) => self.emit(ScriptEvent::Print(text)).await?,
-                FromChild::Result { label, value } => self.show(label, value).await?,
+                FromChild::Result { label, value } => {
+                    let label = self.label(label)?;
+                    self.emit(ScriptEvent::Result { label, value }).await?;
+                }
                 FromChild::HostResult { label, object } => {
                     let answer = self.show_object(label, object).await?;
                     self.send(&ToChild::Answer(answer)).await?;
@@ -170,9 +172,10 @@ impl<'a> Conversation<'a> {
     /// query. They do not pass through the script's program.
     async fn show_object(
         &mut self,
-        label: Range<usize>,
+        range: Range<usize>,
         object: Handle,
     ) -> Result<Result<SentReply, String>, ScriptError> {
+        let label = self.label(range)?;
         let object = self.objects.get(object)?;
         let call = HostCall {
             method: object.class().result.ok_or(Broken)?,
@@ -184,13 +187,12 @@ impl<'a> Conversation<'a> {
             Ok(Reply::Undefined) => Unfit::Undefined.into_shown(),
             Err(message) => return Ok(Err(message)),
         };
-        self.show(label, value).await?;
+        self.emit(ScriptEvent::Result { label, value }).await?;
         Ok(Ok(SentReply::Undefined))
     }
 
-    async fn show(&mut self, range: Range<usize>, value: Value) -> Result<(), ScriptError> {
-        let label = label(self.source.get(range).ok_or(Broken)?);
-        self.emit(ScriptEvent::Result { label, value }).await
+    fn label(&self, range: Range<usize>) -> Result<String, Broken> {
+        self.source.get(range).map(label).ok_or(Broken)
     }
 
     async fn emit(&mut self, event: ScriptEvent) -> Result<(), ScriptError> {

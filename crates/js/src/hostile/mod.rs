@@ -60,6 +60,11 @@ static CLASS: HostClass = HostClass {
     next_item: Some("next"),
     result: None,
 };
+/// Of the object that `open` gives.
+static OPENED_CLASS: HostClass = HostClass {
+    result: Some("rows"),
+    ..CLASS
+};
 const ECHO: Asked = Asked::Method(0);
 const REFUSE: Asked = Asked::Method(1);
 const OPEN: Asked = Asked::Method(2);
@@ -71,7 +76,10 @@ struct Asks {
     abandoned: AtomicUsize,
 }
 
-struct Shop(Arc<Asks>);
+struct Shop {
+    asks: Arc<Asks>,
+    class: &'static HostClass,
+}
 
 struct Abandoned<'a>(&'a AtomicUsize);
 
@@ -84,16 +92,19 @@ impl Drop for Abandoned<'_> {
 #[async_trait]
 impl HostObject for Shop {
     fn class(&self) -> &'static HostClass {
-        &CLASS
+        self.class
     }
 
     async fn call(&self, call: HostCall) -> Result<Reply, HostError> {
-        self.0.methods.lock().unwrap().push(call.method);
+        self.asks.methods.lock().unwrap().push(call.method);
         match call.method {
             "refuse" => Err(HostError::Stop(Refusal::Denied.into())),
-            "open" => Ok(Reply::Object(Arc::new(Self(Arc::clone(&self.0))))),
+            "open" => Ok(Reply::Object(Arc::new(Self {
+                asks: Arc::clone(&self.asks),
+                class: &OPENED_CLASS,
+            }))),
             "wait" => {
-                let _abandoned = Abandoned(&self.0.abandoned);
+                let _abandoned = Abandoned(&self.asks.abandoned);
                 std::future::pending().await
             }
             _ => Ok(Reply::Undefined),
@@ -104,7 +115,10 @@ impl HostObject for Shop {
 fn shop(asks: &Arc<Asks>) -> Vec<Global> {
     vec![Global::Object {
         name: "shop",
-        object: Arc::new(Shop(Arc::clone(asks))),
+        object: Arc::new(Shop {
+            asks: Arc::clone(asks),
+            class: &CLASS,
+        }),
     }]
 }
 
