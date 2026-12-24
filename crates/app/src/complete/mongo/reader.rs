@@ -5,7 +5,8 @@ use std::{
     sync::Arc,
 };
 
-use datawicket_mongo::ScriptObject;
+use datawicket_core::value::Value;
+use datawicket_mongo::{ScriptObject, from_shell_text};
 
 use super::{
     catalog::World,
@@ -165,8 +166,8 @@ impl<'a> Reader<'a> {
             "subscript_expression" => {
                 let object = self.type_of(tree.child(id, "object")?);
                 let index = tree.child(id, "index")?;
-                match (tree.string(index), &object) {
-                    (Some(name), _) => object.member(name),
+                match (self.text(index), &object) {
+                    (Some(name), _) => object.member(&name),
                     (
                         None,
                         Type::Value(Part {
@@ -203,6 +204,17 @@ impl<'a> Reader<'a> {
         self.tree.children(arguments).get(position).copied()
     }
 
+    /// What a string holds, whatever is escaped in it.
+    fn text(&self, id: Id) -> Option<String> {
+        if let Some(plain) = self.tree.string(id) {
+            return Some(plain.to_owned());
+        }
+        match from_shell_text(self.tree.source(id)) {
+            Ok(Value::Text(text)) => Some(text),
+            Ok(_) | Err(_) => None,
+        }
+    }
+
     /// The argument for a parameter, by the name that the method has for it.
     pub fn given(&self, call: Call<'_>, parameter: &str) -> Option<Id> {
         let mut methods = ScriptObject::Collection.methods();
@@ -222,10 +234,7 @@ impl<'a> Reader<'a> {
     }
 
     fn of_database(&self, database: String, call: Call<'_>) -> Option<Type> {
-        let name = || {
-            let name = self.tree.string(self.argument(call.arguments, 0)?)?;
-            Some(name.to_owned())
-        };
+        let name = || self.text(self.argument(call.arguments, 0)?);
         match call.method {
             "getCollection" => Some(Type::Collection {
                 database,
@@ -242,7 +251,7 @@ impl<'a> Reader<'a> {
         let document = |documents| Some(Type::Value(Part::of_document(documents)));
         match call.method {
             "getCollection" => {
-                let inside = self.tree.string(self.argument(call.arguments, 0)?)?;
+                let inside = self.text(self.argument(call.arguments, 0)?)?;
                 Some(Type::Collection {
                     name: format!("{name}.{inside}"),
                     database,

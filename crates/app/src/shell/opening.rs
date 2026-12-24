@@ -1,7 +1,8 @@
 //! Everything that opens a tab, and the search it can come from.
 
 use datawicket_core::{
-    catalog::{ObjectKind, ObjectRef},
+    browse::Condition,
+    catalog::ObjectRef,
     connection::{ConnectionId, TabId},
     engine::DatabaseChoice,
 };
@@ -26,13 +27,23 @@ use crate::{
     alert::{self, Afterwards},
     connection_form::Subject,
     console::only_connection,
+    data::{ObjectTab, TabEvent},
     error::AppError,
     palette::{
         Detail, Item, Kind, Label, LookFor, OpenAs, OpenFound, Palette, PaletteEvent, Target,
     },
-    sidebar::SidebarEvent,
-    structure::{self, Structure},
+    services::KnownConnection,
+    sidebar::{SidebarEvent, holds_rows},
+    structure::has_details,
 };
+
+/// What to show of a table or collection.
+#[derive(Debug, Clone, PartialEq)]
+enum Part {
+    /// Those that meet all of these.
+    Rows(Vec<Condition>),
+    Structure,
+}
 
 /// The search over everything, above the tabs.
 pub struct OpenPalette {
@@ -88,7 +99,9 @@ impl Shell {
                     shell.toggle_details(window, cx);
                 }
             }))
-            .on_action(|_: &CloseWindow, window, _| window.remove_window())
+            .on_action(cx.listener(|shell, _: &CloseWindow, window, cx| {
+                shell.close_window(window, cx);
+            }))
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_action(|_: &Zoom, window, _| window.zoom_window())
     }
@@ -119,8 +132,12 @@ impl Shell {
     ) {
         match event {
             SidebarEvent::OpenForm(subject) => self.open_form(*subject, (window, cx)),
-            SidebarEvent::OpenStructure(connection, object) => {
-                self.open_structure((*connection, object), (window, cx));
+            SidebarEvent::OpenObject(connection, object, open_as) => {
+                let found = OpenFound {
+                    target: Target::Object(*connection, object.clone()),
+                    open_as: *open_as,
+                };
+                self.open_found(&found, (window, cx));
             }
             SidebarEvent::Folded => self.save(window, cx),
         }
@@ -192,15 +209,14 @@ impl Shell {
                 self.open_text((*connection, ""), (window, cx));
             }
             (Target::Object(connection, object), OpenAs::Structure) => {
-                self.open_structure((*connection, object), (window, cx));
-            }
-            (Target::Object(connection, object), OpenAs::Usual)
-                if object.kind == ObjectKind::Function =>
-            {
-                self.open_structure((*connection, object), (window, cx));
+                self.open_object((*connection, object, Part::Structure), (window, cx));
             }
             (Target::Object(connection, object), OpenAs::Usual) => {
-                self.open_object((*connection, object), (window, cx));
+                let part = match holds_rows(object.kind) {
+                    true => Part::Rows(Vec::new()),
+                    false => Part::Structure,
+                };
+                self.open_object((*connection, object, part), (window, cx));
             }
             (Target::Connection(_), OpenAs::Structure) => {}
             (Target::Connection(connection), OpenAs::Usual) => {
@@ -233,53 +249,79 @@ impl Shell {
         }
     }
 
-    /// Shows a table or collection in the sidebar. The view of its rows (#20) opens a tab here
-    /// instead.
+    /// In the tab it has already, if there is one.
     fn open_object(
         &mut self,
-        (connection, object): (ConnectionId, &ObjectRef),
+        (connection, object, part): (ConnectionId, &ObjectRef, Part),
         (window, cx): (&mut Window, &mut Context<Self>),
     ) {
-        self.go_to_connections(window, cx);
-        self.connections.update(cx, |sidebar, cx| {
-            sidebar.show_object((connection, &object.path), cx);
+        let open = self.tabs.iter().enumerate().find_map(|(position, tab)| {
+            let Purpose::Object(tab) = &tab.purpose else {
+                return None;
+            };
+            (tab.read(cx).is_about((connection, object))).then(|| (position, tab.clone()))
         });
-    }
-
-    fn open_structure(
-        &mut self,
-        (connection, object): (ConnectionId, &ObjectRef),
-        (window, cx): (&mut Window, &mut Context<Self>),
-    ) {
-        let purpose = Purpose::Structure(connection, object.clone());
-        let open = self.tabs.iter().position(|tab| tab.purpose == purpose);
-        if let Some(position) = open {
-            self.tabs.activate(position);
-            return self.show_active_tab(window, cx);
-        }
-        let Some(known) = self.services.known.read(cx).find(connection).cloned() else {
-            return;
+        let tab = match open {
+            Some((position, tab)) => {
+                self.tabs.activate(position);
+                tab
+            }
+            None => {
+                let Some(known) = self.services.known.read(cx).find(connection).cloned() else {
+                    return;
+                };
+                self.new_object_tab((&known, object), (window, cx))
+            }
         };
-        let services = self.services.clone();
-        let asked = (&known, object.clone());
-        let structure = cx.new(|cx| Structure::new(asked, services, (window, cx)));
-        let changes = vec![
-            // Its title and the panel beside it are drawn here.
-            cx.observe(&structure, |_, _, cx| cx.notify()),
-            cx.subscribe_in(&structure, window, |shell, _, found, window, cx| {
-                shell.open_found(found, (window, cx));
-            }),
-        ];
-        let view = OpenView {
-            view: Box::new(structure),
-            changes,
-        };
-        let tab = OpenTab::showing(view, (TabId::generate(), purpose), (window, cx));
-        self.tabs.open(tab);
-        if structure::has_details(object.kind) && !self.details.is_shown() {
+        let shows_structure = part == Part::Structure;
+        tab.update(cx, |tab, cx| match part {
+            Part::Rows(conditions) => tab.show_rows(conditions, (window, cx)),
+            Part::Structure => tab.show_structure(None, (window, cx)),
+        });
+        if shows_structure && has_details(object.kind) && !self.details.is_shown() {
             self.toggle_details(window, cx);
         }
         self.show_active_tab(window, cx);
+    }
+
+    fn new_object_tab(
+        &mut self,
+        (known, object): (&KnownConnection, &ObjectRef),
+        (window, cx): (&mut Window, &mut Context<Self>),
+    ) -> Entity<ObjectTab> {
+        let tab = cx.new(|_| ObjectTab::new((known, object.clone()), self.services.clone()));
+        let changes = vec![
+            // Its title, the strip below it and the panel beside it are drawn here.
+            cx.observe(&tab, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&tab, window, |shell, _, event, window, cx| {
+                shell.follow_object_tab(event, (window, cx));
+            }),
+        ];
+        let view = OpenView {
+            view: Box::new(tab.clone()),
+            changes,
+        };
+        let purpose = Purpose::Object(tab.clone());
+        let open = OpenTab::showing(view, (TabId::generate(), purpose), (window, cx));
+        self.tabs.open(open);
+        tab
+    }
+
+    fn follow_object_tab(
+        &mut self,
+        event: &TabEvent,
+        (window, cx): (&mut Window, &mut Context<Self>),
+    ) {
+        match event {
+            TabEvent::Open(found) => self.open_found(found, (window, cx)),
+            TabEvent::OpenRows(connection, object, conditions) => {
+                let part = Part::Rows(conditions.clone());
+                self.open_object((*connection, object, part), (window, cx));
+            }
+            TabEvent::OpenQuery(connection, text) => {
+                self.open_text((*connection, text), (window, cx));
+            }
+        }
     }
 
     fn open_saved_query(

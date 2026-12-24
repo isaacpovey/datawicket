@@ -37,7 +37,7 @@ impl Palette {
                     open_as: OpenAs::Structure,
                     label: "structure",
                 };
-                vec![usual("show in sidebar"), in_console(), structure]
+                vec![usual("open"), in_console(), structure]
             }
             (LookFor::Everything { .. }, Target::Connection(_)) => {
                 vec![usual("open"), in_console()]

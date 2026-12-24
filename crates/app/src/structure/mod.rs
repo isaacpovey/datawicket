@@ -10,6 +10,7 @@ mod list_view;
 mod listing;
 mod panel;
 mod schema;
+mod segments;
 #[cfg(test)]
 mod tests;
 mod trouble;
@@ -19,6 +20,7 @@ mod words;
 use std::time::{Duration, Instant};
 
 use datawicket_core::{
+    browse::Condition,
     catalog::{ObjectKind, ObjectRef},
     connection::Connection,
 };
@@ -31,12 +33,16 @@ use gpui::{
 use gpui_component::input::{EditorState, InputEvent, InputState, Search};
 use tokio::task::JoinError;
 
-pub use self::keys::shortcuts;
 use self::{
     ask::Asked,
-    content::{Content, Page},
+    content::Content,
     listing::{Listing, Row},
-    trouble::{Remedy, Trouble},
+};
+pub use self::{
+    content::{Page, pages},
+    keys::{highlighting, shortcuts},
+    segments::{Segment, segments},
+    trouble::{Remedy, Trouble, trouble_view},
 };
 use crate::{
     console::{SHOWN_AFTER, is_same_place},
@@ -54,6 +60,8 @@ pub struct Structure {
     connection: Connection,
     object: ObjectRef,
     shown: Option<Listing>,
+    /// The page to start on, when there is one like that.
+    wanted: Option<Page>,
     /// Why there is nothing newer to show.
     trouble: Option<Trouble>,
     not_copied: Option<Trouble>,
@@ -103,6 +111,11 @@ enum SearchBox {
 
 impl EventEmitter<OpenFound> for Structure {}
 
+/// Asks for the rows that meet all of these, in the other part of the tab.
+pub struct ShowRows(pub Vec<Condition>);
+
+impl EventEmitter<ShowRows> for Structure {}
+
 /// Whether there is something to see beside the page, such as the tables that are linked to it.
 pub fn has_details(kind: ObjectKind) -> bool {
     match kind {
@@ -142,6 +155,7 @@ impl Structure {
             services,
             object,
             shown: None,
+            wanted: None,
             trouble: None,
             not_copied: None,
             loading: None,
@@ -236,6 +250,10 @@ impl Structure {
             None => {
                 let mut listing = Listing::new(content);
                 listing.search(&self.search.read(cx).value());
+                let wanted = self.wanted.take();
+                if let Some(page) = wanted.filter(|it| listing.content.pages.contains(it)) {
+                    listing.turn_to(page);
+                }
                 self.shown = Some(listing);
                 if self.list.is_focused(window) {
                     self.take_keyboard(window, cx);
@@ -341,9 +359,10 @@ impl Structure {
         Some(self.shown.as_ref()?.page)
     }
 
-    fn turn_to(&mut self, page: Page, (window, cx): (&mut Window, &mut Context<Self>)) {
-        if let Some(shown) = &mut self.shown {
-            shown.turn_to(page);
+    pub fn turn_to(&mut self, page: Page, (window, cx): (&mut Window, &mut Context<Self>)) {
+        match &mut self.shown {
+            Some(shown) => shown.turn_to(page),
+            None => self.wanted = Some(page),
         }
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.take_keyboard(window, cx);
@@ -351,7 +370,7 @@ impl Structure {
     }
 
     /// Gives the keyboard to what is on the page.
-    fn take_keyboard(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn take_keyboard(&self, window: &mut Window, cx: &mut Context<Self>) {
         match self.page().is_some_and(Page::is_text) {
             true => self.text.update(cx, |text, cx| text.focus(window, cx)),
             false => self.list.focus(window, cx),

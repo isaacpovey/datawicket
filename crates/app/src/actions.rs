@@ -7,7 +7,7 @@ use gpui::{
 use gpui_component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 
 use crate::{
-    complete, connection_form, grid, playground, search_list,
+    complete, connection_form, data, grid, main_window, playground, search_list,
     sidebar::{self, Direction},
     structure, tree,
 };
@@ -67,7 +67,7 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Quit, cx| main_window::quit(cx));
 }
 
 fn shortcuts() -> Vec<KeyBinding> {
@@ -97,6 +97,7 @@ fn shortcuts() -> Vec<KeyBinding> {
         .chain(connection_form::shortcuts())
         .chain(search_list::shortcuts())
         .chain(structure::shortcuts())
+        .chain(data::shortcuts())
         .collect()
 }
 
@@ -209,6 +210,15 @@ pub fn on_what_is_selected() -> Vec<(SharedString, Box<dyn Action>)> {
         named("Open Structure", Box::new(OpenStructure)),
         named("Copy as SQL", Box::new(CopyAsSql)),
         named("Select All Rows", Box::new(grid::SelectEverything)),
+        named("Edit", Box::new(EditCell)),
+        named("Edit as Text", Box::new(data::EditAsText)),
+        named("Set to Null", Box::new(data::SetNull)),
+        named("Add a Row", Box::new(data::AddRow)),
+        named("Copy as a New Row", Box::new(data::CopyRow)),
+        named("Delete Rows", Box::new(data::DeleteRows)),
+        named("Filter by This Value", Box::new(data::FilterByValue)),
+        named("Leave Out This Value", Box::new(data::LeaveOutValue)),
+        named("Open Linked Row", Box::new(data::OpenLinkedRow)),
         named("Edit Connection", Box::new(sidebar::EditConnection)),
         named("Duplicate Connection", Box::new(sidebar::Duplicate)),
         named("Move Up", Box::new(sidebar::MoveOnePlace(Direction::Up))),

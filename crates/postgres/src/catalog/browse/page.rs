@@ -54,7 +54,12 @@ impl Browse<'_> {
             let mut read = ReadOnly::begin(connection, SearchPath::AsConnected).await?;
             self.admit(&statement.sql, &mut read).await?;
             let portal = Portal::open(read, &statement).await?;
-            portal.page(request.limit).await
+            let page = portal.page(request.limit).await?;
+            let order_at_first = table.order_at_first();
+            Ok(Page {
+                order_at_first,
+                ..page
+            })
         })
         .await
     }

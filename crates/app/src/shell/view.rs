@@ -10,7 +10,8 @@ use super::{
 };
 use crate::{
     connection_form::{ConnectionForm, Saved, Subject, first_draft},
-    console::{Console, OpenQuery},
+    console::Console,
+    palette::OpenFound,
     services::Services,
 };
 
@@ -68,8 +69,8 @@ pub fn open_view(
                     cx.subscribe_in(
                         &console,
                         window,
-                        |shell, _, OpenQuery { connection, text }: &OpenQuery, window, cx| {
-                            shell.open_text((*connection, text), (window, cx));
+                        |shell, _, found: &OpenFound, window, cx| {
+                            shell.open_found(found, (window, cx));
                         },
                     ),
                 ],

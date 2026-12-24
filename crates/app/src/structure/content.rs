@@ -135,7 +135,7 @@ impl Content {
     }
 }
 
-fn pages(kind: ObjectKind, detail: Option<&ObjectDetail>) -> Vec<Page> {
+pub fn pages(kind: ObjectKind, detail: Option<&ObjectDetail>) -> Vec<Page> {
     match kind {
         ObjectKind::Table => vec![Page::Structure],
         ObjectKind::Collection => vec![Page::Schema, Page::Indexes],

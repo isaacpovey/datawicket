@@ -21,6 +21,7 @@ pub use self::{
     card::{TableDetail, card},
     catalog::Catalog,
     named::{NameRequest, named_at},
+    place::condition_lead,
 };
 use self::{
     place::Place,

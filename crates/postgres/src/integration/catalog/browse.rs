@@ -116,7 +116,9 @@ fn int32s(range: impl IntoIterator<Item = i32>) -> Vec<Value> {
 async fn newest_first(server: Server) {
     let shop = Shop::seed(server).await;
     let orders = request(table("public", "orders"), 200);
-    let (first, next) = rows(shop.session.browse(&orders).await.unwrap());
+    let first = shop.session.browse(&orders).await.unwrap();
+    assert_eq!(first.order_at_first, Some(descending("id")));
+    let (first, next) = rows(first);
     assert_eq!(first_column(&first), int64s((90_213..=90_412).rev()));
     let second = BrowseRequest {
         after: next,

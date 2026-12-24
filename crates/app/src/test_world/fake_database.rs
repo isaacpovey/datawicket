@@ -22,6 +22,8 @@ use datawicket_core::{
 };
 use tokio::sync::{mpsc, watch};
 
+use super::fake_rows::FakeRows;
+
 #[derive(Default)]
 pub struct FakeDatabase {
     /// Everything that got past the gate, and whether it was sent read only.
@@ -52,6 +54,7 @@ pub struct FakeDatabase {
     pub described: Mutex<Vec<ObjectRef>>,
     /// While it is set, answers about one object stay on their way.
     pub holds_details: watch::Sender<bool>,
+    pub rows: FakeRows,
     /// Why connecting fails. Signing in to AWS puts it right.
     pub refuses: Mutex<Option<EngineError>>,
     /// AWS profiles.
@@ -59,6 +62,8 @@ pub struct FakeDatabase {
     pub passwords: Mutex<Vec<String>>,
     /// Shared by everything that is being prepared and never gets done.
     preparing: Arc<()>,
+    /// Shared by the sessions that are open.
+    open: Arc<()>,
 }
 
 impl FakeDatabase {
@@ -97,6 +102,10 @@ impl FakeDatabase {
 
     pub fn is_preparing(&self) -> bool {
         Arc::strong_count(&self.preparing) > 1
+    }
+
+    pub fn open_sessions(&self) -> usize {
+        Arc::strong_count(&self.open) - 1
     }
 }
 
@@ -198,7 +207,10 @@ impl Engine for FakeEngine {
     }
 }
 
-pub struct FakeSession(Arc<FakeDatabase>);
+pub struct FakeSession {
+    database: Arc<FakeDatabase>,
+    _open: Arc<()>,
+}
 
 impl FakeSession {
     pub async fn open(database: &Arc<FakeDatabase>) -> Result<Arc<dyn Session>, EngineError> {
@@ -206,7 +218,10 @@ impl FakeSession {
         *database.connects.lock().unwrap() += 1;
         match database.refuses.lock().unwrap().clone() {
             Some(error) => Err(error),
-            None => Ok(Arc::new(Self(Arc::clone(database)))),
+            None => Ok(Arc::new(Self {
+                database: Arc::clone(database),
+                _open: Arc::clone(&database.open),
+            })),
         }
     }
 }
@@ -350,13 +365,13 @@ impl Session for FakeSession {
     }
 
     async fn catalog(&self) -> Result<Vec<CatalogObject>, EngineError> {
-        Ok(self.0.catalog.lock().unwrap().clone())
+        Ok(self.database.catalog.lock().unwrap().clone())
     }
 
     async fn describe(&self, object: &ObjectRef) -> Result<ObjectDetail, EngineError> {
-        self.0.described.lock().unwrap().push(object.clone());
-        let details = self.0.details.lock().unwrap().clone();
-        released(&self.0.holds_details).await;
+        self.database.described.lock().unwrap().push(object.clone());
+        let details = self.database.details.lock().unwrap().clone();
+        released(&self.database.holds_details).await;
         let detail = details.into_iter().find(|it| it.object == *object);
         detail.map_or_else(unsupported, Ok)
     }
@@ -366,39 +381,48 @@ impl Session for FakeSession {
         objects: Option<&[ObjectRef]>,
     ) -> Result<CompletionData, EngineError> {
         if let Some(objects) = objects {
-            return self.0.sample(objects).await;
+            return self.database.sample(objects).await;
         }
-        let names = self.0.names.lock().unwrap().clone();
-        released(&self.0.holds_names).await;
+        let names = self.database.names.lock().unwrap().clone();
+        released(&self.database.holds_names).await;
         names.map_or_else(unsupported, Ok)
     }
 
     async fn definition(&self, object: &ObjectRef) -> Result<Option<String>, EngineError> {
-        let sources = self.0.sources_of.lock().unwrap().clone();
-        released(&self.0.holds_details).await;
+        let sources = self.database.sources_of.lock().unwrap().clone();
+        released(&self.database.holds_details).await;
         let source = sources.into_iter().find(|(of, _)| of == object);
         Ok(source.map(|(_, source)| source))
     }
 
-    async fn browse(&self, _: &BrowseRequest) -> Result<Page, EngineError> {
-        unsupported()
+    async fn browse(&self, request: &BrowseRequest) -> Result<Page, EngineError> {
+        self.database.rows.browse(request).await
     }
 
     fn browse_source(&self, request: &BrowseRequest) -> Result<String, EngineError> {
-        Ok(format!("select * from {}", request.object.path.join(".")))
+        let filter = request.filter.as_ref();
+        let filter = filter.map(|it| format!(" where {it}"));
+        let object = request.object.path.join(".");
+        let sort = request.sort.as_ref();
+        let sort = sort.map(|it| format!(" order by {}", it.path.join(".")));
+        Ok(format!(
+            "select * from {object}{}{}",
+            filter.unwrap_or_default(),
+            sort.unwrap_or_default()
+        ))
     }
 
-    async fn count(&self, _: &CountRequest) -> Result<u64, EngineError> {
-        unsupported()
+    async fn count(&self, request: &CountRequest) -> Result<u64, EngineError> {
+        self.database.rows.count(request.filter.clone()).await
     }
 
-    fn filter_source(&self, _: &FilterRequest) -> Result<String, EngineError> {
-        unsupported()
+    fn filter_source(&self, request: &FilterRequest) -> Result<String, EngineError> {
+        Ok(FakeRows::filter(request))
     }
 
     async fn prepare(&self, source: &str) -> Result<Prepared, EngineError> {
         if source.contains("slow") {
-            let _preparing = Arc::clone(&self.0.preparing);
+            let _preparing = Arc::clone(&self.database.preparing);
             std::future::pending::<()>().await;
         }
         let operations = split(source)
@@ -413,7 +437,7 @@ impl Session for FakeSession {
 
     async fn run(&self, request: RunRequest) -> Result<RunHandle, EngineError> {
         let (sender, events) = mpsc::channel(8);
-        let database = Arc::clone(&self.0);
+        let database = Arc::clone(&self.database);
         tokio::spawn(async move {
             let asked = request.database.clone();
             database.databases.lock().unwrap().push(asked);
@@ -433,16 +457,20 @@ impl Session for FakeSession {
         unsupported()
     }
 
-    fn plan_edits(&self, _: &[RowEdit]) -> Result<Vec<PlannedEdit>, EngineError> {
-        unsupported()
+    fn plan_edits(&self, edits: &[RowEdit]) -> Result<Vec<PlannedEdit>, EngineError> {
+        if let Some(error) = self.database.rows.refuses_plan.lock().unwrap().take() {
+            return Err(error);
+        }
+        let planned = edits.iter().map(FakeRows::plan);
+        Ok(planned.map(|source| PlannedEdit { source }).collect())
     }
 
-    async fn apply_edits(&self, _: EditRequest) -> Result<(), EngineError> {
-        unsupported()
+    async fn apply_edits(&self, request: EditRequest) -> Result<(), EngineError> {
+        self.database.rows.save(request).await
     }
 
     async fn close_tab(&self, tab: TabId) {
-        self.0.closed_tabs.lock().unwrap().push(tab);
+        self.database.closed_tabs.lock().unwrap().push(tab);
     }
 
     async fn close(&self) {}

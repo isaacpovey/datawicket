@@ -4,34 +4,37 @@
 mod copied;
 mod keys;
 mod outline;
+mod same_place;
 #[cfg(test)]
 mod tests;
 mod view;
 mod words;
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use datawicket_core::{engine::Column, value::Value};
 use datawicket_ui::ActiveTokens;
 use gpui::{
-    AnyElement, App, AppContext, BackgroundExecutor, ClipboardItem, Context, Entity, FocusHandle,
-    Focusable, ScrollStrategy, SharedString, Task, UniformListScrollHandle,
+    AnyElement, AnyView, App, AppContext, BackgroundExecutor, ClipboardItem, Context, Entity,
+    EventEmitter, FocusHandle, Focusable, ScrollStrategy, SharedString, Task,
+    UniformListScrollHandle,
 };
 
 pub use self::{
     copied::is_understood_in_path,
     keys::shortcuts,
-    outline::{Notation, Outline},
+    outline::{Moved, NodePath, Notation, Outline},
     words::summary,
 };
 use self::{
     copied::{Part, copied, document_of, field_path},
-    outline::{Branch, Fold, Inside, NodePath, Step, inside, value_at},
+    outline::{Branch, Fold, Inside, Step, inside, value_at},
+    same_place::Steps,
     words::type_beside,
 };
 use crate::{
     console::sentence,
-    grid::{Details, LatestCopy, field, one_line},
+    grid::{Details, LatestCopy, MoreInMenu, RowMark, field, one_line},
 };
 
 const OPEN_AT_FIRST: usize = 3;
@@ -74,7 +77,23 @@ pub struct Tree {
     unfolding: Option<Task<()>>,
     /// Why the last thing somebody did had no effect, until the next one.
     problem: Option<SharedString>,
+    /// By the position of a document.
+    marks: BTreeMap<usize, RowMark>,
+    /// Stands in the place of a value.
+    editor: Option<(NodePath, AnyView)>,
+    more_in_menu: Option<MoreInMenu>,
 }
+
+/// For whoever owns the tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TreeEvent {
+    /// The last documents are about to come into view.
+    NearEnd,
+    /// Changes what is selected with the keyboard.
+    Edit,
+}
+
+impl EventEmitter<TreeEvent> for Tree {}
 
 impl Tree {
     pub fn new(root: Shared, cx: &mut Context<Self>) -> Self {
@@ -93,7 +112,59 @@ impl Tree {
             details: Details::default(),
             unfolding: None,
             problem: None,
+            marks: BTreeMap::new(),
+            editor: None,
+            more_in_menu: None,
         }
+    }
+
+    pub fn add_to_menu(&mut self, more: MoreInMenu) {
+        self.more_in_menu = Some(more);
+    }
+
+    pub fn mark(&mut self, marks: BTreeMap<usize, RowMark>, cx: &mut Context<Self>) {
+        self.marks = marks;
+        cx.notify();
+    }
+
+    /// Puts something in the place of a value, or takes it away again.
+    pub fn edit_in(&mut self, editor: Option<(NodePath, AnyView)>, cx: &mut Context<Self>) {
+        self.editor = editor;
+        cx.notify();
+    }
+
+    /// The documents of a list. A single one is in no list.
+    pub fn documents(&self) -> &[Value] {
+        match inside(self.root.value()) {
+            Inside::Items(items) => items,
+            Inside::Nothing | Inside::Fields(_) => &[],
+        }
+    }
+
+    pub fn selected(&self) -> Option<&NodePath> {
+        self.selected.as_ref()
+    }
+
+    /// What is open stays open, and what is on screen stays where it is.
+    pub fn change_documents(
+        &mut self,
+        (change, moved): (impl FnOnce(&mut Vec<Value>), &Moved),
+        cx: &mut Context<Self>,
+    ) {
+        let selected = self.selected.take();
+        let below = selected.and_then(|path| Steps::to(self.root.value(), &path));
+        if let Value::Array(documents) = Arc::make_mut(&mut self.root.value) {
+            change(documents);
+        }
+        self.unfolding = None;
+        self.outline.follow(self.root.value(), moved);
+        self.selected = below.zip(moved.selected).map(|(below, at)| {
+            let path = below.within((at, self.root.value()));
+            let path = path.filter(|path| self.outline.visible(path) == *path);
+            // Another field around it would be more than was selected.
+            path.unwrap_or_else(|| NodePath(vec![at]))
+        });
+        cx.notify();
     }
 
     /// Shows another value in the place of one that had nothing in it, and keeps the keyboard.
@@ -110,7 +181,14 @@ impl Tree {
         self.root.value()
     }
 
-    fn select(&mut self, path: NodePath, cx: &mut Context<Self>) {
+    /// With nothing selected.
+    pub fn go_to_top(&mut self, cx: &mut Context<Self>) {
+        self.selected = None;
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    pub fn select(&mut self, path: NodePath, cx: &mut Context<Self>) {
         let line = self.outline.line_of(self.root.value(), &path);
         self.scroll.scroll_to_item(line, ScrollStrategy::Nearest);
         self.selected = Some(path);

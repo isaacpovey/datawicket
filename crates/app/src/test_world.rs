@@ -1,7 +1,9 @@
 mod fake_database;
+pub mod fake_rows;
 pub mod outline;
 mod pretend;
 pub mod slow_secrets;
+pub mod with_mongo;
 pub mod with_postgres;
 
 use std::{
@@ -219,6 +221,12 @@ impl World {
 
     pub fn bridge(&self) -> Bridge {
         Bridge::new(self.runtime.handle().clone())
+    }
+
+    /// The work that has not ended, without the task that looks after each open session.
+    pub fn work_on_its_way(&self) -> usize {
+        let tasks = self.runtime.metrics().num_alive_tasks();
+        tasks.saturating_sub(self.database.open_sessions())
     }
 
     pub fn block_on<T>(&self, work: impl Future<Output = T>) -> T {

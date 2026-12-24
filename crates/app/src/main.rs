@@ -5,6 +5,7 @@ mod complete;
 mod connection_form;
 mod connections;
 mod console;
+mod data;
 mod error;
 mod gallery_window;
 mod grid;

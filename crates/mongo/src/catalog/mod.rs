@@ -14,7 +14,7 @@ mod sample;
 mod view;
 
 pub(crate) use browse::{
-    Browsing, Counting, Literal, ReadsOnly, bracketed, filter_source, literal,
+    Browsing, Counting, Literal, ReadsOnly, bracketed, filter_source, literal, only_value,
 };
 pub(crate) use error::CatalogError;
 pub(crate) use namespace::{Namespace, ShellDatabase, can_be_a_database};

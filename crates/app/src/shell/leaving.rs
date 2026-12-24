@@ -1,0 +1,79 @@
+//! Closing the window or quitting gives up what is not saved anywhere, so it asks first.
+
+use gpui::{App, Context, SharedString, Window};
+use gpui_component::WindowExt;
+
+use super::{Purpose, Shell};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Leaving {
+    Window,
+    App,
+}
+
+impl Leaving {
+    fn words(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Window => ("Close the window?", "Discard and close"),
+            Self::App => ("Quit without saving?", "Discard and quit"),
+        }
+    }
+
+    fn leave(self, window: &mut Window, cx: &App) {
+        match self {
+            Self::Window => window.remove_window(),
+            Self::App => cx.quit(),
+        }
+    }
+}
+
+impl Shell {
+    /// The text of a console comes back after a restart, so only changes to rows are lost.
+    fn lost_on_leaving(&self, cx: &App) -> Vec<SharedString> {
+        let tabs = self.tabs.iter().filter(|tab| match tab.purpose {
+            Purpose::Object(_) => true,
+            Purpose::Work(_) | Purpose::Form(_) | Purpose::Page(_) => false,
+        });
+        tabs.filter_map(|tab| {
+            let lost = tab.view.lost_on_close(cx)?;
+            Some(format!("{}: {lost}", tab.view.title(cx)).into())
+        })
+        .collect()
+    }
+
+    /// Whether nothing would be lost. Otherwise asks, and leaves after a yes.
+    pub fn can_leave(
+        &self,
+        leaving: Leaving,
+        (window, cx): (&mut Window, &mut Context<Self>),
+    ) -> bool {
+        let lost = self.lost_on_leaving(cx);
+        if lost.is_empty() {
+            return true;
+        }
+        // It may be this question already.
+        if window.has_active_dialog(cx) {
+            return false;
+        }
+        let (title, leave) = leaving.words();
+        let lost = SharedString::from(lost.join("\n"));
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            alert
+                .title(title)
+                .description(lost.clone())
+                .show_cancel(true)
+                .ok_text(leave)
+                .on_ok(move |_, window, cx| {
+                    leaving.leave(window, cx);
+                    true
+                })
+        });
+        false
+    }
+
+    pub(super) fn close_window(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.can_leave(Leaving::Window, (window, cx)) {
+            window.remove_window();
+        }
+    }
+}

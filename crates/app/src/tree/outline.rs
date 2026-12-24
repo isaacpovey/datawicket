@@ -85,6 +85,18 @@ struct OpenChild {
     inside: Opened,
 }
 
+/// What happened to the documents in a list.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Moved {
+    /// How many are gone from the start, before others were added there.
+    pub dropped: usize,
+    pub added: usize,
+    /// Those that are others now, counted after that.
+    pub changed: Vec<usize>,
+    /// Where the one is that something is selected in, if it is still there.
+    pub selected: Option<usize>,
+}
+
 /// A node with everything below it, to put into an outline.
 pub struct Branch(Option<Opened>);
 
@@ -180,6 +192,22 @@ impl Opened {
             opened.replace(position, inside);
         }
         Some(opened)
+    }
+
+    /// With the same nodes open as before, as far as they are still there.
+    fn fitted_to(self, (value, notation): (&Value, Notation)) -> Option<Self> {
+        let mut fitted = Self::new((value, notation))?;
+        for OpenChild {
+            position, inside, ..
+        } in self.open
+        {
+            let inside =
+                child(value, position).and_then(|child| inside.fitted_to((child, notation)));
+            if inside.is_some() {
+                fitted.replace(position, inside);
+            }
+        }
+        Some(fitted)
     }
 
     fn get(&self, position: usize) -> Option<&Self> {
@@ -337,6 +365,38 @@ impl Outline {
     pub fn open(&mut self, value: &Value, path: &NodePath) {
         let inside = value_at(value, path).and_then(|inside| Opened::new((inside, self.notation)));
         self.replace(path, inside);
+    }
+
+    /// `value` is the list with what happened to it. New documents are open.
+    pub fn follow(&mut self, value: &Value, moved: &Moved) {
+        let notation = self.notation;
+        let before = self.root.take().map(|root| root.open).unwrap_or_default();
+        let Some(mut root) = Opened::new((value, notation)) else {
+            return;
+        };
+        let document = |position| child(value, position);
+        for position in 0..moved.added {
+            let inside = document(position).and_then(|it| Opened::new((it, notation)));
+            root.replace(position, inside);
+        }
+        for OpenChild {
+            position, inside, ..
+        } in before
+        {
+            let Some(kept) = position.checked_sub(moved.dropped) else {
+                continue;
+            };
+            let position = kept + moved.added;
+            let inside = match (document(position), moved.changed.contains(&position)) {
+                (None, _) => None,
+                (Some(_), false) => Some(inside),
+                (Some(document), true) => inside.fitted_to((document, notation)),
+            };
+            if inside.is_some() {
+                root.replace(position, inside);
+            }
+        }
+        self.root = Some(root);
     }
 
     /// Does nothing below a node that is closed.
@@ -707,5 +767,45 @@ mod tests {
         let inside = path(&[0, 1, 0, 0]);
         assert_eq!(outline.visible(&inside), path(&[0, 1]));
         assert_eq!(outline.line_of(&value, &inside), 2);
+    }
+
+    #[test]
+    fn what_is_open_stays_open_when_documents_come_and_change() {
+        let mut value = carts(3);
+        let mut outline = Outline::closed(Notation::Tree);
+        outline.open(&value, &path(&[]));
+        open_everything_below(&mut outline, &value, &path(&[1]));
+        let Value::Array(documents) = &mut value else {
+            panic!("it is a list");
+        };
+        documents.insert(0, cart(9));
+        documents.push(cart(4));
+        documents[2] = document([("_id", Value::Int32(2)), ("items", Value::Null)]);
+        let moved = Moved {
+            dropped: 0,
+            added: 1,
+            changed: vec![2],
+            selected: None,
+        };
+        outline.follow(&value, &moved);
+        let expected = [
+            "0v", "0.0", "0.1>", "0.2", "1>", "2v", "2.0", "2.1", "3>", "4>",
+        ];
+        assert_eq!(shown(&outline, &value), expected);
+
+        // The new one is saved elsewhere, and the list starts with the others again.
+        let Value::Array(documents) = &mut value else {
+            panic!("it is a list");
+        };
+        documents.remove(0);
+        let moved = Moved {
+            dropped: 1,
+            ..Moved::default()
+        };
+        outline.follow(&value, &moved);
+        assert_eq!(
+            shown(&outline, &value),
+            ["0>", "1v", "1.0", "1.1", "2>", "3>"]
+        );
     }
 }

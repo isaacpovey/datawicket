@@ -39,18 +39,21 @@ impl Access {
         }
     }
 
+    pub fn gate(self) -> Arc<ConsoleGate> {
+        Arc::new(match self {
+            Self::ReadOnly => ConsoleGate::ReadOnly,
+            Self::Writable => ConsoleGate::Writable,
+        })
+    }
+
     pub fn request(self, tab: TabId, run: Run) -> RunRequest {
-        let (read_only, gate) = match self {
-            Self::ReadOnly => (true, ConsoleGate::ReadOnly),
-            Self::Writable => (false, ConsoleGate::Writable),
-        };
         RunRequest {
             tab,
             source: Arc::unwrap_or_clone(run.source),
             database: run.database,
             limits: run.limits,
-            read_only,
-            gate: Arc::new(gate),
+            read_only: self == Self::ReadOnly,
+            gate: self.gate(),
             cancel: run.cancel,
         }
     }

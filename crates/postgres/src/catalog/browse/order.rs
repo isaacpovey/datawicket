@@ -78,6 +78,14 @@ impl Table {
         })
     }
 
+    pub(super) fn order_at_first(&self) -> Option<Sort> {
+        let first = self.key_terms()?.into_iter().next()?;
+        Some(Sort {
+            path: vec![first.name],
+            descending: true,
+        })
+    }
+
     fn sorted(&self, sort: &Sort) -> Result<Term, CatalogError> {
         let [name] = sort.path.as_slice() else {
             return Err(CatalogError::NotSortable);

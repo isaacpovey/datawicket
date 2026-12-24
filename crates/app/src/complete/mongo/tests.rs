@@ -6,7 +6,7 @@ mod operators;
 mod speed;
 mod table;
 
-use datawicket_core::catalog::{CompletionData, CompletionObject};
+use datawicket_core::catalog::{CompletionData, CompletionObject, ObjectKind};
 use datawicket_mongo::ScriptObject;
 
 use super::*;
@@ -54,6 +54,31 @@ fn check(table: &[(&str, &[&str])]) {
         wrong.join("\n"),
         wrong.len()
     );
+}
+
+#[test]
+fn a_collection_is_known_by_its_name_whatever_is_in_it() {
+    let list = ObjectRef {
+        kind: ObjectKind::Collection,
+        path: vec![
+            activity::DATABASE.to_owned(),
+            r#"the "5%" \ list"#.to_owned(),
+        ],
+    };
+    let in_filter = filter_lead(&list).unwrap() + "{ gr‸";
+    let greeting = &["greeting"][..];
+    check(&[
+        (&in_filter, greeting),
+        (
+            r#"db.getCollection('the "5%" \\ list').find({ gr‸ })"#,
+            greeting,
+        ),
+        (r#"db["the \"5%\" \\ list"].find({ gr‸ })"#, greeting),
+        (
+            r"db.getSiblingDB('activit\u0079').carts.find({ sta‸ })",
+            &["status"],
+        ),
+    ]);
 }
 
 #[test]

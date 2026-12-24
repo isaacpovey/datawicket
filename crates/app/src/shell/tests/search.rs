@@ -111,41 +111,9 @@ fn a_closed_connection_is_searched_without_opening_it(cx: &mut TestAppContext) {
     assert_eq!(it.statuses(), [Status::Closed, Status::Closed]);
 
     it.cx.simulate_keystrokes("enter");
-    let rows = ["activity", "shop", "- customers", "- orders*"];
-    it.wait_for_rows(&rows);
+    it.wait_for_structures((&["orders"], 0));
     assert_eq!(it.found(), None);
     assert_eq!(it.consoles(), []);
-}
-
-#[gpui::test]
-fn a_table_that_is_gone_does_not_take_the_selection_later(cx: &mut TestAppContext) {
-    let mut it = open_with_orders(cx);
-    *it.database.catalog.lock().unwrap() = vec![table("customers")];
-    it.search("ord");
-    it.wait_for_found(&["orders*", "orders.status"]);
-    it.cx.simulate_keystrokes("enter");
-    it.wait_for_rows(&["activity", "shop*", "- customers"]);
-
-    it.database.catalog.lock().unwrap().push(table("orders"));
-    it.cx.simulate_keystrokes("enter");
-    it.wait_for_rows(&["activity", "shop*"]);
-    it.cx.simulate_keystrokes("enter");
-    it.wait_for_rows(&["activity", "shop*", "- customers", "- orders"]);
-}
-
-#[gpui::test]
-fn closing_a_connection_ends_the_wait_for_its_table(cx: &mut TestAppContext) {
-    let mut it = open_with_orders(cx);
-    it.database.is_slow.send_replace(true);
-    it.search("ord");
-    it.wait_for_found(&["orders*", "orders.status"]);
-    it.cx.simulate_keystrokes("enter");
-    it.wait_for(Opened::found, &None);
-    it.cx.simulate_keystrokes("enter");
-    it.wait_for_rows(&["activity", "shop*"]);
-    it.database.is_slow.send_replace(false);
-    it.cx.simulate_keystrokes("enter");
-    it.wait_for_rows(&["activity", "shop*", "- customers", "- orders"]);
 }
 
 #[gpui::test]
@@ -346,7 +314,7 @@ fn tables_and_columns_of_postgres_are_found(cx: &mut TestAppContext) {
         "orders.status",
     ]);
     it.cx.simulate_keystrokes("enter");
-    it.wait_for_rows(&["shop", "- order_totals", "- orders*"]);
+    it.wait_for_structures((&["orders"], 0));
 }
 
 #[gpui::test]

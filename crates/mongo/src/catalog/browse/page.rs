@@ -11,7 +11,7 @@ use mongodb::bson::{Document, RawDocument, RawDocumentBuf, doc};
 
 use super::{
     filter,
-    order::{Last, Order},
+    order::{Last, Order, order_at_first},
 };
 use crate::{
     catalog::{
@@ -89,7 +89,10 @@ impl Catalog {
         let limit = usize::try_from(request.limit.get()).unwrap_or(usize::MAX);
         let mut answers = Answers::up_to(limit, &order);
         reader.each(command, |answer| answers.take(answer)).await?;
-        answers.page(&order)
+        Ok(Page {
+            order_at_first: order_at_first(kind),
+            ..answers.page(&order)?
+        })
     }
 
     fn operation(
@@ -108,9 +111,9 @@ impl Catalog {
         })
     }
 
-    /// The first page.
+    /// The first page. Without a sort it has no order, because only the server knows whether the
+    /// collection is a time series.
     pub(crate) fn browse_source(&self, request: &BrowseRequest) -> Result<String, CatalogError> {
-        // Without asking the server, a time series looks like any other collection
         let kind = match request.object.kind {
             ObjectKind::View => CollectionKind::View,
             ObjectKind::Database
@@ -121,7 +124,11 @@ impl Catalog {
             | ObjectKind::Type
             | ObjectKind::Collection => CollectionKind::Collection,
         };
-        self.source(&Reading::of(request, kind)?)
+        let mut reading = Reading::of(request, kind)?;
+        if request.sort.is_none() {
+            reading.order = Order::AsItIs;
+        }
+        self.source(&reading)
     }
 
     fn source(&self, reading: &Reading<'_>) -> Result<String, CatalogError> {
@@ -213,6 +220,7 @@ impl Answers {
         Ok(Page {
             content: PageContent::Documents(documents.collect()),
             next,
+            order_at_first: None,
         })
     }
 }
@@ -254,7 +262,8 @@ mod tests {
     fn the_script_of_a_page_has_its_order() {
         use ObjectKind::{Collection, View};
         for (kind, sort, expected) in [
-            (Collection, None, ".sort({ _id: -1 })"),
+            (Collection, None, ""),
+            (Collection, Some(("_id", true)), ".sort({ _id: -1 })"),
             (Collection, Some(("_id", false)), ".sort({ _id: 1 })"),
             (Collection, Some(("a", true)), ".sort({ a: -1, _id: -1 })"),
             (View, None, ""),

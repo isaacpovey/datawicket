@@ -9,17 +9,6 @@ use crate::{
     sidebar::person,
 };
 
-fn opened_tables(open: &mut Open<'_>) -> (Arc<Mutex<Vec<String>>>, gpui::Subscription) {
-    let opened = Arc::new(Mutex::new(vec![]));
-    let subscription = open.cx.update(|_, cx| {
-        let opened = Arc::clone(&opened);
-        cx.subscribe(&open.console, move |_, query: &OpenQuery, _| {
-            opened.lock().unwrap().push(query.text.clone());
-        })
-    });
-    (opened, subscription)
-}
-
 #[gpui::test]
 fn text_that_grows_too_long_closes_the_list(cx: &mut TestAppContext) {
     let world = with_shop(Environment::Development);
@@ -73,16 +62,15 @@ fn a_click_before_a_switch_opens_nothing(cx: &mut TestAppContext) {
         let completion = console.completion.clone();
         completion.update(cx, |completion, cx| completion.open_table_at(orders, cx));
         console.switch_to(second, cx);
-        console.open_table(shop::table("public.refunds"), cx);
         console.switch_to(first, cx);
     });
     open.wait_for_table("stores");
     open.cx.simulate_click(stores, Modifiers::command());
-    wait_until(open.cx, |_| {
-        let opened = opened.lock().unwrap();
-        opened.contains(&"select * from shop.public.stores".to_owned())
-    });
-    assert_eq!(opened.lock().unwrap().len(), 1);
+    wait_until(open.cx, |_| !opened.lock().unwrap().is_empty());
+    assert_eq!(
+        *opened.lock().unwrap(),
+        [(first, shop::table("public.stores"))]
+    );
 }
 
 /// The names in the console, as if they had just been loaded again.

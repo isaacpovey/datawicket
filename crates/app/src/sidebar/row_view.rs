@@ -44,11 +44,12 @@ impl Sidebar {
     ) -> Stateful<Div> {
         let key = row.key();
         let look = match self.selected.as_ref() == Some(&key) {
-            false => Look::Plain,
             true if window.last_input_was_keyboard() && self.list.is_focused(window) => {
                 Look::SelectedWithKeyboard
             }
-            true => Look::Selected,
+            true if !self.is_left((window, cx)) => Look::Selected,
+            _ if self.is_in_front(&key) => Look::Selected,
+            _ => Look::Plain,
         };
         let line = match row {
             Row::Folder(folder) => self.folder_line((line(look, cx.tokens()), folder), cx),
@@ -81,7 +82,7 @@ impl Sidebar {
                     if event.button == MouseButton::Right {
                         sidebar.menus += 1;
                         sidebar.list.focus(window, cx);
-                        sidebar.choose(on_press.clone(), cx);
+                        sidebar.select(on_press.clone(), cx);
                     }
                 },
             ))
@@ -92,7 +93,7 @@ impl Sidebar {
                     .is_some_and(|it| RowKey::Item(it.item) == key);
                 if !is_renaming {
                     sidebar.list.focus(window, cx);
-                    sidebar.choose(key.clone(), cx);
+                    sidebar.select(key.clone(), cx);
                     sidebar.activate(cx);
                 }
             }))

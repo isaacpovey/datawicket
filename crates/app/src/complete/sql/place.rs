@@ -3,7 +3,7 @@ use std::{
     collections::{HashMap, HashSet},
 };
 
-use datawicket_core::catalog::Relation;
+use datawicket_core::catalog::{ObjectRef, Relation};
 use datawicket_postgres::{written_name, written_text};
 
 use super::{
@@ -410,4 +410,14 @@ fn written_column(source: &Source<'_>, declared: &str) -> Option<String> {
     let column = source.columns.iter().find(is_same)?;
     let table = written_name(source.name.as_ref()?)?;
     Some(format!("{table}.{}", written_name(&column.name)?))
+}
+
+/// What comes before a condition on this table, to look for what fits in the condition. It is
+/// never sent.
+pub fn condition_lead(object: &ObjectRef) -> Option<String> {
+    // With its schema, but without the database, which is always the one that is open.
+    let from = object.path.len().saturating_sub(2);
+    let names = object.path[from..].iter().map(|name| written_name(name));
+    let table = names.collect::<Option<Vec<_>>>()?.join(".");
+    Some(format!("select * from {table} where "))
 }

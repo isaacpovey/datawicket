@@ -9,7 +9,8 @@ use time::{Date, OffsetDateTime, Time, macros::datetime};
 use uuid::Uuid;
 
 use super::{
-    MAX_DEPTH, ValueError, field_name_text, to_bson, to_extended_json, to_shell_text, to_value,
+    MAX_DEPTH, ValueError, field_name_text, from_shell_text, to_bson, to_extended_json,
+    to_shell_text, to_value,
 };
 
 /// A value as the server sends it: its type byte and its payload.
@@ -567,5 +568,42 @@ fn extended_json_names_the_types_that_only_mongodb_has() {
         ),
     ] {
         assert_eq!(to_extended_json(&value), expected);
+    }
+}
+
+#[test]
+fn shell_text_reads_back_as_the_same_value() {
+    let regex = tagged("regex", "/^a/i");
+    for value in [
+        Value::Null,
+        Value::Int32(7),
+        Value::Int64(7),
+        Value::Double(7.),
+        Value::Double(-0.),
+        Value::Double(f64::INFINITY),
+        Value::Decimal("1.10".to_owned()),
+        Value::Text("it's \"so\"\n\u{1f600}".to_owned()),
+        Value::TimestampTz(datetime!(2026-02-04 09:30:00.5 UTC)),
+        Value::ObjectId([10; 12]),
+        Value::Uuid(Uuid::from_bytes([1; 16])),
+        Value::Bytes(vec![0, 255]),
+        tagged("timestamp", "7:1"),
+        tagged("minKey", ""),
+        Value::Array(vec![Value::Int32(1), regex]),
+        Value::Document(vec![("a b".to_owned(), Value::Document(vec![]))]),
+    ] {
+        let text = to_shell_text(&value).unwrap();
+        let read = from_shell_text(&text).unwrap();
+        assert_eq!(to_extended_json(&read), to_extended_json(&value), "{text}");
+    }
+}
+
+#[test]
+fn only_one_value_is_read() {
+    for (typed, character) in [("", 1), ("{ é: 1 } x", 10), ("db.dropDatabase()", 1)] {
+        assert_eq!(
+            from_shell_text(typed),
+            Err(ValueError::NotAValue(character))
+        );
     }
 }

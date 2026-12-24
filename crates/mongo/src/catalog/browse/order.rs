@@ -95,18 +95,23 @@ pub(super) fn dotted(path: &[String]) -> Option<String> {
     (!path.is_empty() && path.iter().all(can_be_named)).then(|| path.join("."))
 }
 
+/// Newest first, as ids usually start with the time.
+pub(super) fn order_at_first(kind: CollectionKind) -> Option<Sort> {
+    match kind {
+        CollectionKind::Collection => Some(Sort {
+            path: vec![ID.to_owned()],
+            descending: true,
+        }),
+        CollectionKind::View | CollectionKind::TimeSeries => None,
+    }
+}
+
 impl Order {
     pub(super) fn of(sort: Option<&Sort>, kind: CollectionKind) -> Result<Self, CatalogError> {
-        let has_ids = match kind {
-            CollectionKind::Collection => true,
-            CollectionKind::View | CollectionKind::TimeSeries => false,
-        };
-        let Some(sort) = sort else {
-            return Ok(match has_ids {
-                // Newest first, as ids usually start with the time
-                true => Self::ById(Direction::Descending),
-                false => Self::AsItIs,
-            });
+        let at_first = order_at_first(kind);
+        let has_ids = at_first.is_some();
+        let Some(sort) = sort.or(at_first.as_ref()) else {
+            return Ok(Self::AsItIs);
         };
         let path = sort_path(sort)?;
         let direction = Direction::of(sort);

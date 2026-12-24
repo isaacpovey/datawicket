@@ -15,7 +15,7 @@ impl Workers {
         self.quit.child_token()
     }
 
-    pub(super) fn start(&self, bridge: &Bridge, work: impl Future<Output = ()> + Send + 'static) {
+    pub fn start(&self, bridge: &Bridge, work: impl Future<Output = ()> + Send + 'static) {
         // It outlives the tab for as long as cancelling on the server takes.
         bridge.run(self.running.track_future(work)).detach();
     }

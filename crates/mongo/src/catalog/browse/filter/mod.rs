@@ -62,6 +62,12 @@ pub(super) fn parse(typed: &str) -> Result<Document, FilterError> {
     Scanner::of(typed).only_document()
 }
 
+/// Reads one value, with the literals that a filter can hold. The error is the byte where it
+/// stopped making sense.
+pub(crate) fn only_value(typed: &str) -> Result<Bson, usize> {
+    Scanner::of(typed).only_value().map_err(|error| error.at)
+}
+
 /// Reads the values in the brackets that `typed` starts with, such as the arguments of a call.
 /// Also gives what comes after them. `None` when there is anything but values.
 pub(crate) fn bracketed(typed: &str) -> Option<(Vec<Bson>, &str)> {

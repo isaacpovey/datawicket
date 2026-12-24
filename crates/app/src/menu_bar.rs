@@ -70,7 +70,7 @@ fn act_on_clicks(cx: &App) {
         while let Some(event) = clicked.recv().await {
             cx.update(|cx| match event.id.as_ref() {
                 OPEN => main_window::open(cx),
-                QUIT => cx.quit(),
+                QUIT => main_window::quit(cx),
                 _ => {}
             });
         }

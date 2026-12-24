@@ -17,6 +17,10 @@ impl Sidebar {
             .collect()
     }
 
+    pub fn in_front(&self) -> Option<&super::InFront> {
+        self.in_front.as_ref()
+    }
+
     /// What each connection row adds to its name, in the order of the list.
     pub fn statuses(&self) -> Vec<Status> {
         self.rows

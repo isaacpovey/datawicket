@@ -37,6 +37,7 @@ pub const FIRST_SUGGESTIONS: &[(&str, &[&str])] = &[
             "fs.files",
             "odd names",
             "stats",
+            r#"the "5%" \ list"#,
             "users",
             "getCollection",
         ],

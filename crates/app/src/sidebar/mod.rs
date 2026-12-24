@@ -49,10 +49,9 @@ use self::{
     rows::{Fold, FolderRow, Note, Row, RowKey},
 };
 use crate::{
-    alert::{self, Afterwards},
     connection_form::Subject,
     console::{SHOWN_AFTER, sentence},
-    error::AppError,
+    palette::OpenAs,
     saved_tree::SavedTree,
     services::Services,
     shell::Page,
@@ -74,10 +73,8 @@ pub struct Sidebar {
     just_made: Option<Item>,
     /// Opened as soon as it is in the list.
     just_saved: Option<ConnectionId>,
-    /// An object that was asked for. Selected as soon as its connection has listed it.
-    asked_for: Option<RowKey>,
-    /// The page in front, whose row stands out.
-    page: Option<Page>,
+    /// What the tab in front shows, whose row stands out.
+    in_front: Option<InFront>,
     /// How often a row's menu was asked for.
     menus: usize,
     /// Where what is being dragged would go.
@@ -85,9 +82,16 @@ pub struct Sidebar {
     _known: Subscription,
 }
 
+/// What the tab in front shows, when the sidebar has a row for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InFront {
+    Page(Page),
+    Object(ConnectionId, ObjectRef),
+}
+
 pub enum SidebarEvent {
     OpenForm(Subject),
-    OpenStructure(ConnectionId, ObjectRef),
+    OpenObject(ConnectionId, ObjectRef, OpenAs),
     /// Other folders are collapsed now.
     Folded,
 }
@@ -118,8 +122,7 @@ impl Sidebar {
             renaming: None,
             just_made: None,
             just_saved: None,
-            asked_for: None,
-            page: None,
+            in_front: None,
             menus: 0,
             drop_at: None,
             _known: known,
@@ -175,27 +178,8 @@ impl Sidebar {
         self.open_just_saved(cx);
     }
 
-    /// Opens its connection if needed.
-    pub fn show_object(
-        &mut self,
-        (connection, path): (ConnectionId, &[String]),
-        cx: &mut Context<Self>,
-    ) {
-        self.open_when_listed(connection, cx);
-        self.asked_for = Some(RowKey::Object(connection, path.into()));
-        self.select_asked_for(cx);
-    }
-
-    fn select_asked_for(&mut self, cx: &mut Context<Self>) {
-        let rows = &self.rows;
-        let is_listed = |key: &mut RowKey| rows.iter().any(|row| row.key() == *key);
-        if let Some(key) = self.asked_for.take_if(is_listed) {
-            self.select(key, cx);
-        }
-    }
-
-    pub fn mark_page(&mut self, page: Option<Page>, cx: &mut Context<Self>) {
-        self.page = page;
+    pub fn mark(&mut self, in_front: Option<InFront>, cx: &mut Context<Self>) {
+        self.in_front = in_front;
         cx.notify();
     }
 
@@ -226,22 +210,6 @@ impl Sidebar {
             link.work = None;
         }
         self.state_changed(cx);
-        self.select_asked_for(cx);
-        self.give_up_asked_for(id, cx);
-    }
-
-    /// What this connection did not list would otherwise take the selection some time later.
-    fn give_up_asked_for(&mut self, id: ConnectionId, cx: &App) {
-        let contents = self.links.get(&id).and_then(|link| link.contents.as_ref());
-        let Some(Contents::Listed(objects)) = contents else {
-            return;
-        };
-        if let Some(RowKey::Object(_, path)) = self.asked_for.take_if(is_object_on(id))
-            && !objects.iter().any(|it| it.path == path)
-        {
-            let name = path.last().cloned().unwrap_or_default();
-            alert::show(AppError::NotInDatabase(name), Afterwards::KeepRunning, cx);
-        }
     }
 
     /// In the browser. Opens the connection afterwards.
@@ -337,15 +305,9 @@ impl Sidebar {
         cx.notify();
     }
 
-    /// Somebody chose another row, which settles what they were waiting for.
-    fn choose(&mut self, key: RowKey, cx: &mut Context<Self>) {
-        self.asked_for = None;
-        self.select(key, cx);
-    }
-
     fn select_at(&mut self, position: usize, cx: &mut Context<Self>) {
         if let Some(row) = self.rows.get(position) {
-            self.choose(row.key(), cx);
+            self.select(row.key(), cx);
         }
     }
 
@@ -361,6 +323,28 @@ impl Sidebar {
 
     fn row(&self) -> Option<&Row> {
         self.rows.get(self.position()?)
+    }
+
+    fn page(&self) -> Option<Page> {
+        match self.in_front {
+            Some(InFront::Page(page)) => Some(page),
+            Some(InFront::Object(..)) | None => None,
+        }
+    }
+
+    fn is_in_front(&self, key: &RowKey) -> bool {
+        match (&self.in_front, key) {
+            (Some(InFront::Object(connection, object)), RowKey::Object(on, path)) => {
+                connection == on && object.path[..] == path[..]
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the object of the tab in front is what matters, not the row that was last chosen here.
+    fn is_left(&self, (window, cx): (&Window, &App)) -> bool {
+        matches!(self.in_front, Some(InFront::Object(..)))
+            && !self.list.contains_focused(window, cx)
     }
 
     /// What a click or Return does.
@@ -380,11 +364,12 @@ impl Sidebar {
                 // The note is gone.
                 self.select(RowKey::Item(Item::Connection(connection)), cx);
             }
-            Some(Row::Object { .. } | Row::ChangedOutside(_)) | None => {}
+            Some(Row::Object { .. }) => self.open_object(OpenAs::Usual, cx),
+            Some(Row::ChangedOutside(_)) | None => {}
         }
     }
 
-    fn open_structure(&mut self, cx: &mut Context<Self>) {
+    fn open_object(&self, open_as: OpenAs, cx: &mut Context<Self>) {
         let Some(Row::Object {
             connection, object, ..
         }) = self.row()
@@ -395,7 +380,7 @@ impl Sidebar {
             kind: object.kind,
             path: object.path.to_vec(),
         };
-        cx.emit(SidebarEvent::OpenStructure(*connection, object));
+        cx.emit(SidebarEvent::OpenObject(*connection, object, open_as));
     }
 
     fn activate_connection(&mut self, id: ConnectionId, cx: &mut Context<Self>) {
@@ -416,7 +401,6 @@ impl Sidebar {
             link.contents = None;
             link.work = None;
         }
-        self.asked_for.take_if(is_object_on(id));
         self.state_changed(cx);
     }
 
@@ -497,10 +481,6 @@ fn opposite(fold: Fold) -> Fold {
         Fold::Open => Fold::Collapsed,
         Fold::Collapsed => Fold::Open,
     }
-}
-
-fn is_object_on(id: ConnectionId) -> impl FnOnce(&mut RowKey) -> bool {
-    move |key| matches!(key, RowKey::Object(on, _) if *on == id)
 }
 
 impl Focusable for Sidebar {

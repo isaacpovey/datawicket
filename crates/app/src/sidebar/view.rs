@@ -20,6 +20,7 @@ use super::{
 };
 use crate::{
     actions::{NewConnection, NewFolder, OpenStructure, button_for},
+    palette::OpenAs,
     shell::{TITLE_BAR_HEIGHT, drag_area},
 };
 
@@ -100,7 +101,9 @@ impl Sidebar {
             .on_action(cx.listener(|sidebar, _: &Unfold, _, cx| sidebar.unfold(cx)))
             .on_action(cx.listener(|sidebar, _: &FoldUp, _, cx| sidebar.fold_up(cx)))
             .on_action(cx.listener(|sidebar, _: &OpenSelected, _, cx| sidebar.activate(cx)))
-            .on_action(cx.listener(|sidebar, _: &OpenStructure, _, cx| sidebar.open_structure(cx)))
+            .on_action(cx.listener(|sidebar, _: &OpenStructure, _, cx| {
+                sidebar.open_object(OpenAs::Structure, cx);
+            }))
             .on_action(cx.listener(|sidebar, _: &EditConnection, _, cx| sidebar.edit(cx)))
             .on_action(cx.listener(|sidebar, _: &Rename, window, cx| sidebar.rename(window, cx)))
             .on_action(cx.listener(|sidebar, _: &Duplicate, _, cx| sidebar.duplicate(cx)))
@@ -154,7 +157,7 @@ impl Render for Sidebar {
             .flex_col()
             .bg(tokens.sidebar)
             .child(drag_area().h(TITLE_BAR_HEIGHT))
-            .child(navigation::top(&self.shell, self.page))
+            .child(navigation::top(&self.shell, self.page()))
             .child(
                 Self::with_actions(connections, cx).when(self.renaming.is_some(), |it| {
                     it.on_action(cx.listener(|sidebar, _: &Escape, window, cx| {
@@ -163,7 +166,7 @@ impl Render for Sidebar {
                 }),
             )
             .child(
-                navigation::bottom(&self.shell, self.page)
+                navigation::bottom(&self.shell, self.page())
                     .py(px(8.))
                     .border_t_1()
                     .border_color(tokens.line),

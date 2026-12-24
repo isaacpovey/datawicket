@@ -1,4 +1,5 @@
 mod connections;
+mod objects;
 mod pages;
 mod saved_queries;
 mod scripts;
