@@ -1,5 +1,6 @@
 use datawicket_core::catalog::{
-    Constraint, Field, Index, ObjectDetail, ObjectKind, ObjectRef, Relation, TypeShare,
+    Constraint, Field, Index, ObjectDetail, ObjectKind, ObjectRef, Relation, RelationSource,
+    TypeShare,
 };
 use tokio_postgres::{Row, types::Type};
 
@@ -95,6 +96,7 @@ pub(super) fn field(row: &Row) -> Result<Option<Field>, CatalogError> {
         in_primary_key: row.try_get(8)?,
         presence: 1.0,
         examples: vec![],
+        range: None,
         allowed_values: row.try_get(9)?,
         comment: row.try_get(10)?,
     }))
@@ -122,6 +124,7 @@ pub(super) fn foreign_key(row: &Row) -> Result<Relation, CatalogError> {
     };
     Ok(Relation {
         name: row.try_get(1)?,
+        source: RelationSource::Declared,
         from: table(2, 3)?,
         from_fields: row.try_get(4)?,
         to: table(5, 6)?,

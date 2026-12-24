@@ -127,6 +127,7 @@ impl Values {
             examples: shown,
             range: self.range.into_values(),
             allowed_values: vec![],
+            comment: None,
         };
         let sampled = Sampled {
             field,

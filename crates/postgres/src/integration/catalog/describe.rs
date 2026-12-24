@@ -1,5 +1,7 @@
 use datawicket_core::{
-    catalog::{Constraint, Field, ObjectDetail, ObjectKind, ObjectRef, Relation, TypeShare},
+    catalog::{
+        Constraint, Field, ObjectDetail, ObjectKind, ObjectRef, Relation, RelationSource, TypeShare,
+    },
     engine::EngineError,
 };
 
@@ -36,6 +38,7 @@ fn field(name: &str, type_name: &str) -> Field {
         in_primary_key: false,
         presence: 1.0,
         examples: vec![],
+        range: None,
         allowed_values: vec![],
         comment: None,
     }
@@ -215,6 +218,7 @@ async fn composite_keys(shop: &Shop) {
     );
     let to_the_lines = Relation {
         name: r#"to the "lines""#.to_owned(),
+        source: RelationSource::Declared,
         from: table(ODD, HOSTILE),
         from_fields: strings(["parent_order", "parent_line"]),
         to: table(ODD, "Order Lines"),
