@@ -108,9 +108,11 @@ impl Operations {
     }
 
     pub(super) async fn done(&self, index: usize) {
+        // The script can be ended during the wait. Then this is still open, and told later.
+        let room = self.events.room().await;
         let operation = self.ledger().open.remove(&index);
-        if let Some(operation) = operation {
-            self.events.tell(operation.done(index)).await;
+        if let (Some(room), Some(operation)) = (room, operation) {
+            room.send(operation.done(index));
         }
     }
 

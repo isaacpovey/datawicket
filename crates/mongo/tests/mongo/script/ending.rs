@@ -155,26 +155,61 @@ async fn an_operation_that_never_started_is_never_done() {
 }
 
 /// Holds up its thread, as reading a very large operation does.
-struct Slow;
+struct Slow(Duration);
 
 #[async_trait]
 impl Gate for Slow {
     async fn admit(&self, _: &Operation) -> Result<(), Refusal> {
-        block_in_place(|| std::thread::sleep(Duration::from_secs(2)));
+        block_in_place(|| std::thread::sleep(self.0));
         Ok(())
     }
 }
 
+const TIME_LIMIT: Duration = Duration::from_millis(500);
+
+fn within_the_limit(source: &str, gate: Arc<dyn Gate>) -> RunRequest {
+    let request = request(source, gate);
+    let limits = Limits {
+        time: TIME_LIMIT,
+        ..request.limits
+    };
+    RunRequest { limits, ..request }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn nothing_starts_once_the_time_is_up() {
-    let run = request("db.carts.insertOne({ a: 1 })", Arc::new(Slow));
-    let time = Duration::from_millis(500);
-    let limits = Limits { time, ..run.limits };
+    // Long after it, and when the script is only just being ended
+    for late in [1500, 20].map(Duration::from_millis) {
+        let sent = Arc::new(Mutex::new(vec![]));
+        let session = on_server(writing_down(Arc::clone(&sent))).await;
+        let gate = Arc::new(Slow(TIME_LIMIT + late));
+        let run = within_the_limit("db.carts.insertOne({ a: 1 })", gate);
+        let events = rest_of(session.run(run).await.unwrap()).await;
+        assert_eq!(*sent.lock().unwrap(), Vec::<String>::new(), "{late:?}");
+        let [RunEvent::Finished(outcome)] = events.as_slice() else {
+            panic!("{late:?}: {events:?}");
+        };
+        assert_eq!(*outcome, Err(EngineError::TimedOut(TIME_LIMIT)));
+    }
+}
+
+/// The script is ended while it waits to say that it is done with the cursor.
+#[tokio::test]
+async fn a_closed_cursor_is_done_even_if_nobody_reads_until_the_time_is_up() {
+    let source = "const cursor = db.carts.find();
+        cursor.next();
+        for (let i = 0; i < 100; i++) print(i);
+        cursor.close()";
     let session = on_server(carts).await;
-    let run = session.run(RunRequest { limits, ..run }).await.unwrap();
+    let run = within_the_limit(source, Arc::new(Allowing::default()));
+    let run = session.run(run).await.unwrap();
+    until_full(&run).await;
+    sleep(TIME_LIMIT).await;
     let events = rest_of(run).await;
-    let [RunEvent::Finished(outcome)] = events.as_slice() else {
+    let done = |event: &RunEvent| matches!(event, RunEvent::OperationDone { .. });
+    assert!(events.iter().any(done), "{events:?}");
+    let Some(RunEvent::Finished(outcome)) = events.last() else {
         panic!("{events:?}");
     };
-    assert_eq!(*outcome, Err(EngineError::TimedOut(time)));
+    assert_eq!(*outcome, Err(EngineError::TimedOut(TIME_LIMIT)));
 }

@@ -141,6 +141,7 @@ impl Run {
             traits: label.traits,
         };
         self.gate.admit(&operation).await.map_err(stop)?;
+        self.may_send()?;
         let servers = match risk {
             Risk::Read => self.client.selection_criteria().cloned(),
             Risk::Change | Risk::High if self.read_only => return Err(stop(Refusal::Denied)),
@@ -243,13 +244,16 @@ impl Run {
         self.unless_given_up(cursor).await
     }
 
-    /// To ask right before anything is sent. A run ends when it is cancelled, and also when its
-    /// script does.
+    /// To ask right before anything is sent. A run ends when it is cancelled or its time is up,
+    /// and also when its script does. The script may only be told a moment later.
     fn may_send(&self) -> Result<(), HostError> {
-        match self.operations.is_cancelled() || self.sent.is_closed() {
-            true => Err(stop(EngineError::Cancelled)),
-            false => Ok(()),
+        if self.operations.is_cancelled() || self.sent.is_closed() {
+            return Err(stop(EngineError::Cancelled));
         }
+        if Instant::now() >= self.deadline {
+            return Err(stop(EngineError::TimedOut(self.limits.time)));
+        }
+        Ok(())
     }
 
     pub(super) async fn unless_given_up<T>(
