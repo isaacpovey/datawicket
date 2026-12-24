@@ -35,6 +35,16 @@ pub(super) enum Effect {
     Other(String),
 }
 
+/// What a document has where a path leads.
+#[derive(Clone, Copy)]
+enum Place<'a> {
+    Holds(&'a Value),
+    /// The server makes the field, and every object on the way to it.
+    Missing,
+    /// It leads through a value that is not an object. The server refuses to put anything there.
+    Blocked,
+}
+
 /// The documents as they are and as they would be, without the count.
 pub(super) fn sample(change: &WrittenChange, documents: &[Value]) -> Preview {
     match &change.update {
@@ -72,7 +82,7 @@ fn updated(updates: &[FieldUpdate], documents: &[Value]) -> Preview {
         PreviewRow {
             before: [id.clone()]
                 .into_iter()
-                .chain(old.map(value_or_null))
+                .chain(old.map(Place::value))
                 .collect(),
             after: Some([id].into_iter().chain(new).collect()),
         }
@@ -124,27 +134,44 @@ impl Effect {
         match (operator, sent_value(operand)) {
             ("$set", Ok(new)) => Self::Set(new),
             ("$unset", _) => Self::Unset,
-            ("$inc", Ok(by)) => Self::Add(by),
+            ("$inc", Ok(by)) if is_number(&by) => Self::Add(by),
             _ => whole(),
         }
     }
 
-    fn on(&self, before: Option<&Value>) -> Value {
-        match self {
-            Self::Set(new) => new.clone(),
-            Self::Unset => Value::Null,
-            Self::Add(by) => before.map_or_else(
-                || by.clone(),
-                |before| {
-                    sum(before, by).unwrap_or_else(|| {
-                        let by = to_shell_text(by).unwrap_or_default();
-                        expression(format!("$inc: {by}"))
-                    })
-                },
-            ),
-            Self::Other(text) => expression(text.clone()),
+    fn on(&self, before: Place<'_>) -> Value {
+        let unknown = |operator: &str, operand: &Value| {
+            let operand = to_shell_text(operand).unwrap_or_default();
+            expression(format!("{operator}: {operand}"))
+        };
+        match (self, before) {
+            (Self::Set(new), Place::Blocked) => unknown("$set", new),
+            (Self::Set(new), Place::Holds(_) | Place::Missing) => new.clone(),
+            (Self::Unset, _) => Value::Null,
+            (Self::Add(by), Place::Blocked) => unknown("$inc", by),
+            (Self::Add(by), Place::Missing) => by.clone(),
+            (Self::Add(by), Place::Holds(before)) => {
+                sum(before, by).unwrap_or_else(|| unknown("$inc", by))
+            }
+            (Self::Other(text), _) => expression(text.clone()),
         }
     }
+}
+
+impl Place<'_> {
+    fn value(self) -> Value {
+        match self {
+            Self::Holds(value) => value.clone(),
+            Self::Missing | Self::Blocked => Value::Null,
+        }
+    }
+}
+
+fn is_number(value: &Value) -> bool {
+    matches!(
+        value,
+        Value::Int32(_) | Value::Int64(_) | Value::Double(_) | Value::Decimal(_)
+    )
 }
 
 /// As the server adds. `None` where that is an error, or takes decimal arithmetic.
@@ -159,7 +186,7 @@ fn sum(before: &Value, by: &Value) -> Option<Value> {
         if let Value::Double(number) = value {
             return Some(*number);
         }
-        int(value).map(f64::from)
+        whole(value)?.to_string().parse().ok()
     };
     if let (Some(before), Some(by)) = (int(before), int(by))
         && let Some(sum) = before.checked_add(by)
@@ -180,13 +207,31 @@ fn int(value: &Value) -> Option<i32> {
 }
 
 /// Follows a path such as `items.0.price`.
-fn at<'a>(document: &'a Value, path: &str) -> Option<&'a Value> {
-    path.split('.').try_fold(document, |value, name| {
-        if let Value::Array(items) = value {
-            return items.get(name.parse::<usize>().ok()?);
-        }
-        field(value, name)
-    })
+fn at<'a>(document: &'a Value, path: &str) -> Place<'a> {
+    let mut at = Place::Holds(document);
+    for name in path.split('.') {
+        let Place::Holds(value) = at else {
+            return at;
+        };
+        at = inside(value, name);
+    }
+    at
+}
+
+fn inside<'a>(value: &'a Value, name: &str) -> Place<'a> {
+    if let Value::Document(_) = value {
+        return field(value, name).map_or(Place::Missing, Place::Holds);
+    }
+    match (value, index(name)) {
+        (Value::Array(items), Some(index)) => items.get(index).map_or(Place::Missing, Place::Holds),
+        _ => Place::Blocked,
+    }
+}
+
+/// `01` is a name and not an index.
+fn index(name: &str) -> Option<usize> {
+    let index = name.parse::<usize>().ok()?;
+    (index.to_string() == name).then_some(index)
 }
 
 fn field<'a>(document: &'a Value, name: &str) -> Option<&'a Value> {

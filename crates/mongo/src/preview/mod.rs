@@ -27,10 +27,9 @@ use crate::{
 use change::WrittenChange;
 
 const TIME_LIMIT: Duration = Duration::from_secs(3);
-const SAMPLE: NonZeroU64 = NonZeroU64::new(20).unwrap();
-/// The order of the operations in the script.
-const READ: usize = 0;
-const COUNT: usize = 1;
+const SAMPLE: NonZeroU64 = NonZeroU64::MIN.saturating_add(19);
+const INDEX_OF_FIND: usize = 0;
+const INDEX_OF_COUNT: usize = 1;
 
 impl Scripts {
     pub(crate) async fn preview(
@@ -146,11 +145,20 @@ impl Found {
     }
 
     fn keep(&mut self, index: usize, returned: Returned) {
-        match (index, returned.values.as_slice()) {
-            (READ, _) => self.documents = returned.values,
-            (COUNT, [Value::Int32(count)]) => self.count = u64::try_from(*count).ok(),
-            (COUNT, [Value::Int64(count)]) => self.count = u64::try_from(*count).ok(),
-            _ => {}
+        if index == INDEX_OF_FIND {
+            self.documents = returned.values;
+        } else if index == INDEX_OF_COUNT {
+            self.count = returned.values.first().and_then(count);
         }
     }
+}
+
+fn count(value: &Value) -> Option<u64> {
+    if let Value::Int32(count) = value {
+        return u64::try_from(*count).ok();
+    }
+    let Value::Int64(count) = value else {
+        return None;
+    };
+    u64::try_from(*count).ok()
 }

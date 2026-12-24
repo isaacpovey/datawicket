@@ -180,6 +180,8 @@ fn numbers_add_up_as_on_the_server() {
         ),
         (Value::Int32(1), Bson::Double(0.5), Value::Double(1.5)),
         (Value::Double(1.0), Bson::Int32(1), Value::Double(2.0)),
+        (Value::Int64(5), Bson::Double(0.5), Value::Double(5.5)),
+        (Value::Double(0.5), Bson::Int64(5), Value::Double(5.5)),
         (decimal, Bson::Int32(1), expression("$inc: 1")),
         (
             Value::Text("a".to_owned()),
@@ -191,6 +193,37 @@ fn numbers_add_up_as_on_the_server() {
     }
     let missing = row(doc! { "$inc": { "m": 5 } }, cart(Value::Null));
     assert_eq!(missing, [Value::Int32(5)]);
+    let text = row(doc! { "$inc": { "m": "5" } }, cart(Value::Null));
+    assert_eq!(text, [expression("$inc: { m: \"5\" }")]);
+}
+
+/// The server refuses to make a field in anything but an object, or a place in an array.
+#[test]
+fn a_field_that_cannot_be_made_shows_the_update() {
+    let object = Value::Document(vec![("0".to_owned(), Value::Null)]);
+    for (n, path, can_be_made) in [
+        (Value::Int32(3), "n.b", false),
+        (Value::Null, "n.b", false),
+        (Value::Null, "items.0.qty.b", false),
+        (Value::Null, "items.b", false),
+        (Value::Null, "items.01", false),
+        (Value::Null, "items.1", true),
+        (Value::Null, "items.1.b", true),
+        (Value::Null, "items.0.b", true),
+        (Value::Null, "m.b", true),
+        (object, "n.1.b", true),
+    ] {
+        for operator in ["$inc", "$set"] {
+            let shown = match can_be_made {
+                true => Value::Int32(5),
+                false => expression(&format!("{operator}: 5")),
+            };
+            let update = doc! { operator: { path: 5 } };
+            assert_eq!(row(update, cart(n.clone())), [shown], "{operator} {path}");
+        }
+    }
+    let unset = row(doc! { "$unset": { "n.b": "" } }, cart(Value::Int32(3)));
+    assert_eq!(unset, [Value::Null]);
 }
 
 #[test]
