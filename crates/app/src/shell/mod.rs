@@ -7,7 +7,10 @@ mod tests;
 mod title_bar;
 mod view;
 
-use datawicket_core::connection::TabId;
+use datawicket_core::{
+    catalog::ObjectRef,
+    connection::{ConnectionId, TabId},
+};
 use datawicket_ui::{ActiveTokens, Button, ButtonKind, EmptyState, window_surface};
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement,
@@ -38,7 +41,7 @@ use crate::{
 };
 
 /// What a tab is for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Purpose {
     /// Comes back after a restart.
     Work(TabKind),
@@ -46,6 +49,8 @@ enum Purpose {
     Form(Subject),
     /// Gone after a restart too, because it only shows what is saved elsewhere.
     Page(Page),
+    /// Gone after a restart too, because only the server knows what is in it.
+    Structure(ConnectionId, ObjectRef),
 }
 
 struct OpenTab {
@@ -197,9 +202,9 @@ impl Shell {
 
     fn show_active_tab(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.tab_scroll.scroll_to_item(self.tabs.active_position());
-        let page = match self.tabs.active().map(|tab| tab.purpose) {
-            Some(Purpose::Page(page)) => Some(page),
-            Some(Purpose::Work(_) | Purpose::Form(_)) | None => None,
+        let page = match self.tabs.active().map(|tab| &tab.purpose) {
+            Some(Purpose::Page(page)) => Some(*page),
+            Some(Purpose::Work(_) | Purpose::Form(_) | Purpose::Structure(..)) | None => None,
         };
         self.connections
             .update(cx, |sidebar, cx| sidebar.mark_page(page, cx));

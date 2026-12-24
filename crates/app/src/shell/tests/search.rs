@@ -1,7 +1,7 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use datawicket_core::{
-    catalog::{CompletionData, CompletionObject, Field, TypeShare},
+    catalog::{CompletionData, CompletionObject, Field, PathKind, TypeShare},
     connection::{Connection, ConnectionId, Environment},
 };
 use datawicket_postgres::PostgresEngine;
@@ -177,6 +177,8 @@ pub fn names_of(name: &str) -> CompletionData {
                 default: None,
                 in_primary_key: false,
                 presence: 1.,
+                path_kind: PathKind::OneField,
+                mixed: None,
                 examples: vec![Value::Text("paid".to_owned())],
                 range: None,
                 allowed_values: vec!["paid".to_owned()],
@@ -206,7 +208,7 @@ impl Opened<'_> {
             .read_with(self.cx, |shell, _| shell.services.connections.clone())
     }
 
-    fn open_session(&mut self, id: ConnectionId) {
+    pub fn open_session(&mut self, id: ConnectionId) {
         let connections = self.connections();
         let opening = connections.open(person(id));
         self.runtime.block_on(opening).unwrap();

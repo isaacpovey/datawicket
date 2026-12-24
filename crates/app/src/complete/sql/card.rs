@@ -1,12 +1,8 @@
-use std::borrow::Cow;
-
-use datawicket_core::catalog::{Field, ObjectDetail, ObjectRef};
+use datawicket_core::catalog::{Field, IndexKey, ObjectDetail, ObjectRef};
 
 use super::{
     catalog::{Catalog, Function, Table},
     offer::short_type,
-    scan::Kind,
-    statement::Statement,
 };
 use crate::complete::{
     Subject,
@@ -28,15 +24,18 @@ struct IndexNames {
 }
 
 impl TableDetail {
-    /// Reads every index, so never call it on the UI thread.
     pub fn new(detail: ObjectDetail) -> Self {
-        let indexes = detail.indexes.into_iter();
+        let indexes = detail.indexes.into_iter().flatten();
+        let column = |key| match key {
+            IndexKey::Field(column) => Some(column),
+            IndexKey::Expression | IndexKey::Text(_) | IndexKey::Wildcard { .. } => None,
+        };
         Self {
             comment: detail.comment,
             indexes: indexes
                 .map(|index| IndexNames {
-                    columns: columns_in(&index.definition),
                     name: index.name,
+                    columns: index.keys.into_iter().filter_map(column).collect(),
                 })
                 .collect(),
         }
@@ -123,22 +122,6 @@ fn of_column((table, field): (&Table, &Field), detail: Option<&TableDetail>) -> 
         kind: short_type(field).into_owned(),
         parts: [rule].into_iter().chain(labels).chain(comment).collect(),
     }
-}
-
-/// The server only gives the columns of an index as a part of the statement that makes it.
-fn columns_in(definition: &str) -> Vec<String> {
-    let Some(statement) = Statement::at(definition, definition.len()) else {
-        return vec![];
-    };
-    let is_using = |it: &usize| statement.one_of(*it, &["using"]).is_some();
-    // `using btree (status, placed_at)`
-    let columns = (0..statement.len()).find(is_using).map(|using| using + 2);
-    let columns = columns.filter(|opened| statement.is(*opened, Kind::Open));
-    let names = columns.into_iter().flat_map(|opened| {
-        let parts = statement.content(opened);
-        parts.filter_map(|part| statement.name(part))
-    });
-    names.map(Cow::into_owned).collect()
 }
 
 fn of_function(function: &Function) -> Card {

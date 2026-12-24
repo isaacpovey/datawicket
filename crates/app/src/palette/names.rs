@@ -1,6 +1,6 @@
 use std::{collections::HashMap, ops::Range, panic::resume_unwind, thread};
 
-use datawicket_core::catalog::ObjectRef;
+use datawicket_core::catalog::{ObjectKind, ObjectRef};
 use datawicket_store::SavedObject;
 
 use super::ranking::{AlsoIn, Candidate, Fit, Wanted, fit, folded};
@@ -10,7 +10,7 @@ use crate::sidebar::holds_rows;
 const WORTH_A_THREAD: usize = 50_000;
 const MOST_THREADS: usize = 8;
 
-/// The tables, collections and columns of one connection.
+/// The tables, collections, columns and functions of one connection.
 ///
 /// All names are in one text, because looking through half a million separate ones takes longer
 /// than a frame.
@@ -38,6 +38,7 @@ struct Line {
 pub enum NameOf {
     Object,
     Column,
+    Function,
 }
 
 /// The smallest goes first.
@@ -53,7 +54,7 @@ impl Names {
     pub fn new(objects: Vec<SavedObject>) -> Self {
         let objects: Vec<_> = objects
             .into_iter()
-            .filter(|it| holds_rows(it.object.kind))
+            .filter(|it| holds_rows(it.object.kind) || it.object.kind == ObjectKind::Function)
             .collect();
         let mut uses = HashMap::<&str, usize>::new();
         for name in objects.iter().filter_map(|it| it.object.path.last()) {
@@ -71,7 +72,17 @@ impl Names {
                 Some(_) | None => schema.len(),
             };
             let table = format!("{schema}{name}");
-            names.add((position, NameOf::Object), (&table, shown, schema.len()));
+            let of = match object.kind {
+                ObjectKind::Function => NameOf::Function,
+                ObjectKind::Database
+                | ObjectKind::Schema
+                | ObjectKind::Table
+                | ObjectKind::View
+                | ObjectKind::MaterializedView
+                | ObjectKind::Type
+                | ObjectKind::Collection => NameOf::Object,
+            };
+            names.add((position, of), (&table, shown, schema.len()));
             for field in fields {
                 let column = format!("{table}.{}", field.path.join("."));
                 names.add(
@@ -170,7 +181,7 @@ impl Names {
         let fit = fit(wanted, candidate)?;
         Some(FoundName {
             fit: match of {
-                NameOf::Object => fit,
+                NameOf::Object | NameOf::Function => fit,
                 NameOf::Column => fit.one_step_lower(),
             },
             of,
@@ -194,16 +205,16 @@ impl Names {
         &self.text[self.lines[line].shown..self.end(line)]
     }
 
-    /// Without the table it is in. `None` for a table or collection.
+    /// Without the table it is in. `None` for everything else.
     pub fn column(&self, line: usize) -> Option<&str> {
         let Line { name, of, .. } = self.lines[line];
         match of {
             NameOf::Column => Some(&self.text[name..self.end(line)]),
-            NameOf::Object => None,
+            NameOf::Object | NameOf::Function => None,
         }
     }
 
-    /// The table or collection, for a column the one it is in.
+    /// For a column the table or collection it is in.
     pub fn object(&self, line: usize) -> &ObjectRef {
         &self.objects[self.lines[line].object]
     }

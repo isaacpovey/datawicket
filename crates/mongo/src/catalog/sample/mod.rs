@@ -1,6 +1,7 @@
 mod cache;
 mod example;
 mod range;
+mod seen;
 mod tally;
 #[cfg(test)]
 mod tests;
@@ -118,7 +119,8 @@ async fn read(reader: Reader<'_>, command: Command<'_>) -> (Tally, Result<(), Ca
         .each(command, |document| {
             tally.add(document);
             bytes += document.as_bytes().len();
-            match bytes < MAX_BYTES {
+            // A server can send more than it was asked for
+            match bytes < MAX_BYTES && tally.count() < DOCUMENTS {
                 true => ControlFlow::Continue(()),
                 false => ControlFlow::Break(()),
             }

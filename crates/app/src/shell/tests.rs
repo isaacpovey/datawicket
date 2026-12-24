@@ -3,6 +3,7 @@ mod pages;
 mod saved_queries;
 mod scripts;
 mod search;
+mod structure;
 
 use std::{cell::Cell, rc::Rc};
 

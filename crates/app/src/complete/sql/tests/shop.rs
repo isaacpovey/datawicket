@@ -1,8 +1,8 @@
 //! The example shop, with a second schema and names that need quotes.
 
 use datawicket_core::catalog::{
-    CompletionData, CompletionObject, Field, FunctionSignature, ObjectKind, ObjectRef, Relation,
-    RelationSource, TypeShare,
+    CompletionData, CompletionObject, Field, FunctionSignature, Index, IndexKey, ObjectDetail,
+    ObjectKind, ObjectRef, PathKind, Relation, RelationSource, TypeShare,
 };
 
 const TABLES: &[(&str, &str)] = &[
@@ -117,6 +117,7 @@ pub fn data() -> CompletionData {
                 returns: (*returns).to_owned(),
             })
             .collect(),
+        own_functions: vec![],
     }
 }
 
@@ -125,6 +126,44 @@ pub fn table(name: &str) -> ObjectRef {
     ObjectRef {
         kind: ObjectKind::Table,
         path: path.map(str::to_owned).collect(),
+    }
+}
+
+pub fn orders_detail() -> ObjectDetail {
+    ObjectDetail {
+        object: table("public.orders"),
+        estimated_rows: None,
+        size_bytes: None,
+        comment: Some("What people bought".to_owned()),
+        fields: vec![],
+        indexes: Some(vec![
+            index("orders_pkey", &[Some("id")]),
+            index(
+                "orders_status_placed_idx",
+                &[Some("status"), Some("placed_at")],
+            ),
+            index("orders_month_idx", &[None, Some("placed_at")]),
+        ]),
+        relations: vec![],
+        constraints: vec![],
+        sampled_documents: None,
+    }
+}
+
+fn index(name: &str, fields: &[Option<&str>]) -> Index {
+    Index {
+        name: name.to_owned(),
+        definition: String::new(),
+        summary: String::new(),
+        keys: fields
+            .iter()
+            .map(|it| it.map_or(IndexKey::Expression, |it| IndexKey::Field(it.to_owned())))
+            .collect(),
+        enforces: None,
+        usable: true,
+        partial: false,
+        size_bytes: None,
+        scans: None,
     }
 }
 
@@ -162,6 +201,8 @@ fn field(column: &str) -> Field {
         default: None,
         in_primary_key: name == "id",
         presence: 1.0,
+        path_kind: PathKind::OneField,
+        mixed: None,
         examples: vec![],
         range: None,
         allowed_values: labels.iter().map(|label| (*label).to_owned()).collect(),

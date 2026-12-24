@@ -22,7 +22,10 @@ use std::{
     time::Instant,
 };
 
-use datawicket_core::connection::{ConnectionId, FolderId};
+use datawicket_core::{
+    catalog::ObjectRef,
+    connection::{ConnectionId, FolderId},
+};
 use datawicket_store::Item;
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, ScrollStrategy, Subscription,
@@ -84,6 +87,7 @@ pub struct Sidebar {
 
 pub enum SidebarEvent {
     OpenForm(Subject),
+    OpenStructure(ConnectionId, ObjectRef),
     /// Other folders are collapsed now.
     Folded,
 }
@@ -378,6 +382,20 @@ impl Sidebar {
             }
             Some(Row::Object { .. } | Row::ChangedOutside(_)) | None => {}
         }
+    }
+
+    fn open_structure(&mut self, cx: &mut Context<Self>) {
+        let Some(Row::Object {
+            connection, object, ..
+        }) = self.row()
+        else {
+            return;
+        };
+        let object = ObjectRef {
+            kind: object.kind,
+            path: object.path.to_vec(),
+        };
+        cx.emit(SidebarEvent::OpenStructure(*connection, object));
     }
 
     fn activate_connection(&mut self, id: ConnectionId, cx: &mut Context<Self>) {

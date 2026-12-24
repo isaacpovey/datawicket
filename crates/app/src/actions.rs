@@ -9,7 +9,7 @@ use gpui_component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use crate::{
     complete, connection_form, grid, playground, search_list,
     sidebar::{self, Direction},
-    tree,
+    structure, tree,
 };
 
 actions!(
@@ -34,6 +34,9 @@ actions!(
         CancelEdit,
         CopyCells,
         CopyCellsAs,
+        CopyAsSql,
+        OpenStructure,
+        Refresh,
         ShowApprovals,
         ShowHistory,
         ShowSavedQueries,
@@ -68,28 +71,6 @@ pub fn init(cx: &mut App) {
 }
 
 fn shortcuts() -> Vec<KeyBinding> {
-    let everywhere = [
-        KeyBinding::new("cmd-k", SearchOrJump, None),
-        KeyBinding::new("cmd-enter", RunStatement, None),
-        KeyBinding::new("shift-cmd-enter", RunAll, None),
-        KeyBinding::new("cmd-.", CancelRun, None),
-        KeyBinding::new("cmd-t", NewQuery, None),
-        KeyBinding::new("cmd-n", NewConnection, None),
-        KeyBinding::new("shift-cmd-n", NewFolder, None),
-        KeyBinding::new("cmd-0", GoToConnections, None),
-        KeyBinding::new("cmd-w", CloseTab, None),
-        KeyBinding::new("cmd-s", Save, None),
-        KeyBinding::new("cmd-f", Find, None),
-        KeyBinding::new("cmd-b", ToggleSidebar, None),
-        KeyBinding::new("alt-cmd-b", ToggleDetails, None),
-        KeyBinding::new("shift-cmd-a", ShowApprovals, None),
-        KeyBinding::new("cmd-,", ShowSettings, None),
-        KeyBinding::new("shift-cmd-w", CloseWindow, None),
-        KeyBinding::new("cmd-m", Minimize, None),
-        KeyBinding::new("cmd-h", Hide, None),
-        KeyBinding::new("alt-cmd-h", HideOthers, None),
-        KeyBinding::new("cmd-q", Quit, None),
-    ];
     let in_a_grid = [
         KeyBinding::new("enter", EditCell, GRID),
         KeyBinding::new("space", OpenRow, GRID),
@@ -103,7 +84,7 @@ fn shortcuts() -> Vec<KeyBinding> {
         KeyBinding::new("shift-cmd-enter", RunAll, EDITOR),
         KeyBinding::new("cmd-.", CancelRun, EDITOR),
     ];
-    everywhere
+    everywhere()
         .into_iter()
         .chain(in_a_grid)
         .chain(in_an_editor)
@@ -115,6 +96,7 @@ fn shortcuts() -> Vec<KeyBinding> {
         .chain(sidebar::shortcuts())
         .chain(connection_form::shortcuts())
         .chain(search_list::shortcuts())
+        .chain(structure::shortcuts())
         .collect()
 }
 
@@ -125,6 +107,32 @@ fn tab_shortcuts() -> impl Iterator<Item = KeyBinding> {
     .into_iter()
     .zip(0..)
     .map(|(keys, position)| KeyBinding::new(keys, GoToTab(position), None))
+}
+
+fn everywhere() -> Vec<KeyBinding> {
+    vec![
+        KeyBinding::new("cmd-k", SearchOrJump, None),
+        KeyBinding::new("cmd-enter", RunStatement, None),
+        KeyBinding::new("shift-cmd-enter", RunAll, None),
+        KeyBinding::new("cmd-.", CancelRun, None),
+        KeyBinding::new("cmd-t", NewQuery, None),
+        KeyBinding::new("cmd-n", NewConnection, None),
+        KeyBinding::new("shift-cmd-n", NewFolder, None),
+        KeyBinding::new("cmd-0", GoToConnections, None),
+        KeyBinding::new("cmd-w", CloseTab, None),
+        KeyBinding::new("cmd-s", Save, None),
+        KeyBinding::new("cmd-f", Find, None),
+        KeyBinding::new("cmd-r", Refresh, None),
+        KeyBinding::new("cmd-b", ToggleSidebar, None),
+        KeyBinding::new("alt-cmd-b", ToggleDetails, None),
+        KeyBinding::new("shift-cmd-a", ShowApprovals, None),
+        KeyBinding::new("cmd-,", ShowSettings, None),
+        KeyBinding::new("shift-cmd-w", CloseWindow, None),
+        KeyBinding::new("cmd-m", Minimize, None),
+        KeyBinding::new("cmd-h", Hide, None),
+        KeyBinding::new("alt-cmd-h", HideOthers, None),
+        KeyBinding::new("cmd-q", Quit, None),
+    ]
 }
 
 /// macOS greys out an item while nothing on screen handles its action.
@@ -162,6 +170,8 @@ fn menus() -> Vec<Menu> {
             MenuItem::action("History", ShowHistory),
             MenuItem::action("Saved Queries", ShowSavedQueries),
             MenuItem::separator(),
+            MenuItem::action("Refresh", Refresh),
+            MenuItem::separator(),
             MenuItem::action("Show or Hide Sidebar", ToggleSidebar),
             MenuItem::action("Show or Hide Details", ToggleDetails),
         ]),
@@ -196,6 +206,8 @@ pub fn on_what_is_selected() -> Vec<(SharedString, Box<dyn Action>)> {
     let named = |name: &'static str, action: Box<dyn Action>| (name.into(), action);
     vec![
         named("Open Row", Box::new(OpenRow)),
+        named("Open Structure", Box::new(OpenStructure)),
+        named("Copy as SQL", Box::new(CopyAsSql)),
         named("Select All Rows", Box::new(grid::SelectEverything)),
         named("Edit Connection", Box::new(sidebar::EditConnection)),
         named("Duplicate Connection", Box::new(sidebar::Duplicate)),
@@ -231,9 +243,14 @@ fn keys_of(binding: &KeyBinding) -> Option<String> {
 
 /// A button that runs an action and shows its shortcut.
 pub fn button_for(action: impl Action, button: Button, window: &Window) -> Button {
-    let button = match shortcut_of(&action, window) {
+    with_shortcut(button, &action, window)
+        .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+}
+
+/// The button of a view, which does the same itself wherever the keyboard is.
+pub fn with_shortcut(button: Button, action: &dyn Action, window: &Window) -> Button {
+    match shortcut_of(action, window) {
         Some(shortcut) => button.shortcut(shortcut),
         None => button,
-    };
-    button.on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+    }
 }

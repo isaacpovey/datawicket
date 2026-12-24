@@ -47,10 +47,8 @@ pub fn field_path(root: &Value, path: &NodePath) -> Option<String> {
             Inside::Items(items) => (position.to_string(), items.get(*position)?),
             Inside::Fields(fields) => {
                 let (name, value) = fields.get(*position)?;
-                let is_understood =
-                    !name.is_empty() && !name.starts_with('$') && !name.contains('.');
                 let is_only = || fields.iter().filter(|it| it.0 == *name).count() == 1;
-                if !is_understood || !is_only() {
+                if !is_understood_in_path(name) || !is_only() {
                     return None;
                 }
                 (name.clone(), value)
@@ -60,6 +58,11 @@ pub fn field_path(root: &Value, path: &NodePath) -> Option<String> {
         around = value;
     }
     (!names.is_empty()).then(|| field_name_text(&names.join(".")))
+}
+
+/// Whether a path with this name in it is about the field that has it.
+pub fn is_understood_in_path(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('$') && !name.contains('.')
 }
 
 #[cfg(test)]

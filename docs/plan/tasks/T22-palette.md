@@ -7,11 +7,11 @@
 ## Build
 
 **Palette**
-- `⌘K` searches tables, collections, columns, saved queries, history, connections and open tabs together. `>` limits it to commands.
+- `⌘K` searches tables, collections, columns, functions, saved queries, history, connections and open tabs together. `>` limits it to commands.
 - Every app action is a command and shows its shortcut. The list holds what the menu bar offers and what acts on a selection, as far as it applies to what had the keyboard.
 - How well the name fits comes first. Among equals: results from the current connection, then recent, then the rest. A table is worth more than its columns.
 - Connections that are closed are searched from the last saved catalog, without connecting. The names are saved each time a connection opens and after a run in the app that may have changed the schema, which on MongoDB is every write, up to 32 MB for each connection. Suggestions (T17) use the same answer, so the server is asked once. When that fails, the last names stay. When the connection is edited to lead to another server or database, they are forgotten. Fields of collections are not among them, because finding those takes a sample of every collection.
-- `↵` opens data, `⌘↵` opens a console, `⌥↵` opens structure. Until T20, `↵` selects the table in the sidebar. When the table is gone, a message says so. `⌥↵` comes with T21. `Shell::open_object` and `Palette::ways` are the places to change. On a collection, `⌘↵` opens a console on its database.
+- `↵` opens data, `⌘↵` opens a console, `⌥↵` opens structure. `↵` on a function shows its source. Until T20, `↵` selects the table in the sidebar. When the table is gone, a message says so. `Shell::open_object` and `Palette::ways` are the places to change. On a collection, `⌘↵` opens a console on its database.
 - History in the palette holds only your own runs, each text once for each connection. Only the first 200 characters of a run are searched here. The history page searches the whole text, and also what agents ran.
 
 **Pages.** One tab each, opened from the sidebar or the palette, and not restored after a restart.
@@ -22,7 +22,7 @@
 - Settings (`⌘,`): one page with Theme: System, Light or Dark. Saved in the store's `Settings`.
 
 **Where the mock-up does not hold**
-- The hints at the bottom name what the keys do now, so "open data" reads "show in sidebar" until T20, and "structure" is missing until T21.
+- The hints at the bottom name what the keys do now, so "open data" reads "show in sidebar" until T20.
 
 ## Known limits
 

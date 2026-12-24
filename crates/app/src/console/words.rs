@@ -49,6 +49,27 @@ pub fn grouped(number: u64) -> String {
         .collect()
 }
 
+/// Two digits that count, such as `2.1k`, `84k` or `4.8M`.
+pub fn short_count(number: u64) -> String {
+    shortened(number, ["", "k", "M", "B", "T"])
+}
+
+/// Such as `412 MB`. In thousands, as macOS counts them.
+pub fn size(bytes: u64) -> String {
+    shortened(bytes, [" B", " kB", " MB", " GB", " TB"])
+}
+
+/// The units are a thousand times as large as the ones before.
+fn shortened(number: u64, units: [&str; 5]) -> String {
+    let sizes = [1, 1_000, 1_000_000, 1_000_000_000, 1_000_000_000_000];
+    let position = sizes.iter().rposition(|size| number >= *size).unwrap_or(0);
+    let (size, unit) = (sizes[position], units[position]);
+    match (number / size, number % size * 10 / size) {
+        (whole @ 0..10, tenths @ 1..) => format!("{whole}.{tenths}{unit}"),
+        (whole, _) => format!("{whole}{unit}"),
+    }
+}
+
 pub fn time_taken(time: Duration) -> String {
     let seconds = time.as_secs();
     match seconds {
@@ -111,6 +132,28 @@ mod tests {
             (12_345_678, "12,345,678 rows"),
         ] {
             assert_eq!(count(number, "row"), expected);
+        }
+    }
+
+    #[test]
+    fn large_numbers_are_short() {
+        for (number, expected) in [
+            (0, "0"),
+            (36, "36"),
+            (999, "999"),
+            (1_000, "1k"),
+            (2_149, "2.1k"),
+            (9_999, "9.9k"),
+            (84_321, "84k"),
+            (999_999, "999k"),
+            (1_200_000, "1.2M"),
+            (4_800_000_000, "4.8B"),
+            (u64::MAX, "18446744T"),
+        ] {
+            assert_eq!(short_count(number), expected);
+        }
+        for (bytes, expected) in [(0, "0 B"), (8_192, "8.1 kB"), (412_000_000, "412 MB")] {
+            assert_eq!(size(bytes), expected);
         }
     }
 

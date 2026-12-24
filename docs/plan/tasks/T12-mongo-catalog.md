@@ -12,10 +12,12 @@ Work out a schema for data that does not declare one.
 - `describe()`: sample 1,000 documents with `$sample`, falling back to `find().limit()` when it is not allowed or takes over 5 s. It always takes a new sample, which is how "Sample again" works.
 - Build fields from the sample:
   - Paths for nested documents. An array of documents adds its fields under the array's path.
-  - Share of each type, how often the field is present **within its parent**, up to 5 different examples cut to 80 characters.
+  - Share of each type, how many of the **sampled documents** have the field, up to 5 different examples cut to 80 characters.
+  - A document counts once, however many items of an array have the field.
+  - Which types a search for the most common one misses, and in how many documents. A document with both in one array is not missed.
   - Smallest and largest for numbers and dates. In the server's order, so a number of any type comes before a date.
-  - Stop at depth 8. An object with more than 200 different keys is a map (ids as keys), so show one `*` field. This does not apply to whole documents.
-- Indexes with definition, size and use, from `listIndexes` and `$indexStats`.
+  - Stop at depth 8. An object with more than 200 different keys is a map (ids as keys), so show one `*` field, and mark it and what is inside it, because no query can name it. This does not apply to whole documents.
+- Indexes with definition, size and use, from `listIndexes` and `$indexStats`. Also whether queries use it, whether it is partial, the real fields of a text index, and what a wildcard leaves out. Without the right to list them it says so, instead of that there are none.
 - Validator rules, if the collection has any, as constraints.
 - Relations: suggest one when a field is named like a collection (`userId` to `users`), both are ObjectIds, and at least 8 of 10 sampled values exist there. Mark these as guesses.
 - `browse()`: page by sort value and `_id`. The filter is relaxed JSON or mongosh syntax, read as data and never run as code. dbflux's `relaxed_json.rs` rewrites text until a JSON parser takes it, so it cannot refuse a call or a repeated field. Only its test cases are used. A view or time series has no `_id` to count on, so it shows the first page only. The server works out the value to sort by, with its own rules for arrays and missing fields, and sends it after each document as a result of its own. Together they could be over the server's 16 MB for one result.

@@ -1,11 +1,12 @@
 use datawicket_core::catalog::{Constraint, ObjectDetail, ObjectRef};
-use futures_util::future::try_join3;
+use futures_util::future::try_join4;
 use mongodb::bson::{RawDocument, RawDocumentBuf};
 
 use super::{
     Catalog,
     error::{CatalogError, if_available},
     indexes::{Indexed, indexes},
+    list::{Listed, STORAGE_LIMIT, with_storage},
     namespace::{CollectionKind, Namespace},
     read::Reader,
     sample::{Age, Wanted},
@@ -24,10 +25,13 @@ impl Catalog {
     ) -> Result<ObjectDetail, CatalogError> {
         let namespace = Namespace::of(object)?;
         let kind = namespace.kind(reader).await?;
+        if kind.object() != object.kind {
+            return Err(CatalogError::Missing);
+        }
         let in_shell = &namespace.in_shell(&self.default_database);
         let indexes = async {
             match kind {
-                CollectionKind::View => Ok(vec![]),
+                CollectionKind::View => Ok(Some(vec![])),
                 CollectionKind::Collection | CollectionKind::TimeSeries => {
                     let namespace = &namespace;
                     let of = Indexed {
@@ -43,14 +47,21 @@ impl Catalog {
             kind: Some(kind),
             age: Age::New,
         };
-        let (sample, constraints, indexes) = try_join3(
-            self.sample(reader, wanted),
+        let listed = Listed {
+            namespace: namespace.clone(),
+            kind,
+        };
+        let (sample, constraints, indexes, storage) = try_join4(
+            Box::pin(self.sample(reader, wanted)),
             constraints(reader, &namespace),
             indexes,
+            with_storage(reader.within(STORAGE_LIMIT), listed),
         )
         .await?;
         Ok(ObjectDetail {
-            object: namespace.object(kind.object()),
+            object: storage.object,
+            estimated_rows: storage.estimated_rows,
+            size_bytes: storage.size_bytes,
             comment: None,
             fields: sample.fields.clone(),
             indexes,

@@ -26,6 +26,7 @@ mod shell;
 mod sidebar;
 mod single_copy;
 mod store_changes;
+mod structure;
 #[cfg(test)]
 mod test_world;
 mod tree;

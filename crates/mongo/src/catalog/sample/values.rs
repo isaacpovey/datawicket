@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use datawicket_core::{
-    catalog::{Field, TypeShare},
+    catalog::{Field, PathKind, TypeShare},
     value::Value,
 };
 use mongodb::bson::{RawBsonRef, RawDocument, raw::RawElement, spec::ElementType};
@@ -9,6 +9,7 @@ use mongodb::bson::{RawBsonRef, RawDocument, raw::RawElement, spec::ElementType}
 use super::{
     example::{bytes, is_same, shortened},
     range::Range,
+    seen::{Families, Seen},
     tally::{Documents, Place, Space},
 };
 use crate::value::to_value;
@@ -23,8 +24,11 @@ const ARRAY: &str = "array";
 /// What one field holds.
 #[derive(Default)]
 pub(super) struct Values {
+    seen: Seen,
     types: Types,
     in_arrays: Types,
+    /// What a condition is compared with: the value, or each one in an array.
+    families: Families,
     examples: Vec<Value>,
     range: Range,
     /// The ones it holds itself and the ones in its arrays.
@@ -40,20 +44,34 @@ pub(in crate::catalog) struct Sampled {
     pub values: Vec<Value>,
 }
 
-impl Values {
-    pub(super) fn count(&self) -> u32 {
-        self.types.count()
-    }
+/// Where fields are, and with it the ones inside them.
+pub(super) struct Path {
+    pub names: Vec<String>,
+    pub kind: PathKind,
+}
 
+impl Default for Path {
+    fn default() -> Self {
+        Self {
+            names: vec![],
+            kind: PathKind::OneField,
+        }
+    }
+}
+
+impl Values {
     pub(super) fn add(&mut self, element: &RawElement<'_>, mut place: Place<'_>) {
+        self.seen.add(place.document);
         self.types.add(element.element_type());
         // Text that is not valid UTF-8 has a type but no value
         let Ok(value) = element.value() else { return };
         let Some(items) = value.as_array() else {
+            self.families.add(element.element_type(), place.document);
             return self.add_value(value, place);
         };
         for item in items.iter_elements().map_while(Result::ok) {
             self.in_arrays.add(item.element_type());
+            self.families.add(item.element_type(), place.document);
             if let Ok(value) = item.value() {
                 self.add_value(value, place.again());
             }
@@ -97,6 +115,8 @@ impl Values {
     }
 
     pub(super) fn merge(&mut self, other: Self) {
+        self.seen.merge(&other.seen);
+        self.families.merge(other.families);
         self.types.merge(other.types);
         self.in_arrays.merge(other.in_arrays);
         self.range.merge(&other.range);
@@ -111,19 +131,21 @@ impl Values {
         }
     }
 
-    pub(super) fn into_fields(self, path: Vec<String>, presence: f64) -> Vec<Sampled> {
+    pub(super) fn into_fields(self, path: Path, documents: u32) -> Vec<Sampled> {
         let inside = self
             .documents
-            .map(|documents| documents.into_fields(&path))
+            .map(|inside| inside.into_fields(&path, documents))
             .unwrap_or_default();
         let shown = self.examples.iter().take(EXAMPLES).cloned().collect();
         let field = Field {
-            in_primary_key: path == [ID],
+            in_primary_key: path.names == [ID],
             nullable: self.types.0.contains_key(NULL),
             types: self.types.shares(&self.in_arrays),
-            path,
+            path: path.names,
+            path_kind: path.kind,
             default: None,
-            presence,
+            presence: share(self.seen.count(), documents),
+            mixed: self.families.mixed(documents),
             examples: shown,
             range: self.range.into_values(),
             allowed_values: vec![],

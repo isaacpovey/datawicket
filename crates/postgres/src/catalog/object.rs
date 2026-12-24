@@ -70,6 +70,7 @@ impl ReadOnly<'_> {
         rows.iter().map(relation).collect()
     }
 
+    /// A view that took the place of a table is another object.
     pub(super) async fn find_relation(
         &mut self,
         object: &ObjectRef,
@@ -77,6 +78,7 @@ impl ReadOnly<'_> {
         self.find_relations(std::slice::from_ref(object))
             .await?
             .pop()
+            .filter(|found| found.kind.object() == object.kind)
             .ok_or(CatalogError::Missing)
     }
 

@@ -82,9 +82,10 @@ async fn reads_one_database(reader: &dyn Session) {
     let carts = reader.describe(&collection("carts")).await.unwrap();
     assert_eq!(field(&carts, &["total"]).types[0].name, "double");
     assert_eq!(carts.relations.len(), 1);
-    assert_eq!(carts.indexes.len(), 1);
-    assert_eq!(carts.indexes[0].scans, None);
-    assert!(carts.indexes[0].size_bytes > Some(0));
+    let indexes = carts.indexes.unwrap();
+    assert_eq!(indexes.len(), 1);
+    assert_eq!(indexes[0].scans, None);
+    assert!(indexes[0].size_bytes > Some(0));
 
     let rules = reader.describe(&collection("rules")).await.unwrap();
     assert_eq!(rules.constraints.len(), 1);
@@ -103,7 +104,8 @@ async fn reads_one_collection(finder: &dyn Session) {
     let users = finder.describe(&collection("users")).await.unwrap();
     assert_eq!(users.fields.len(), 2);
     assert_eq!(users.sampled_documents, Some(50));
-    assert_eq!(users.indexes, []);
+    // Not that there are none
+    assert_eq!(users.indexes, None);
     let catalog = finder.catalog().await.unwrap();
     assert_eq!(catalog[2].estimated_rows, Some(50));
     assert_eq!(catalog[2].size_bytes, None);

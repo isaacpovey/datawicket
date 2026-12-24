@@ -6,6 +6,7 @@ mod tag;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use decode::utc;
 pub use extended::to_extended_json;
 pub use shell::{field_name_text, to_shell_text};
 pub(crate) use shell::{is_listed_first, quoted, shown};

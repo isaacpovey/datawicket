@@ -222,6 +222,8 @@ impl<'a, F: Fn(ConnectionId) -> Option<&'a Contents>> Listing<'a, F> {
 
 #[cfg(test)]
 pub mod tests {
+    use datawicket_core::catalog::ObjectKind;
+
     use super::*;
     use crate::test_world::outline::{named, tree};
 
@@ -288,6 +290,7 @@ activity
     fn objects(names: &[&'static str]) -> Contents {
         let object = |name: &&'static str| Object {
             path: [(*name).to_owned()].into(),
+            kind: ObjectKind::Table,
             name: (*name).into(),
             full_name: (*name).into(),
             estimated_rows: None,

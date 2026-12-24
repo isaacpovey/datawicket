@@ -1,7 +1,7 @@
 use std::time::Instant as Clock;
 
 use datawicket_core::{
-    catalog::{Field, ValueRange},
+    catalog::{Field, PathKind, ValueRange},
     value::Value,
 };
 use mongodb::bson::{
@@ -58,8 +58,8 @@ fn shares_are_of_the_documents_that_have_the_field() {
             "total 0.8 double 0.5, long 0.25, string 0.25",
             "note 0.2 null 1",
             "shipping 0.8 object 1",
-            "shipping.country 1 string 0.75, null 0.25",
-            "shipping.method 0.25 string 1",
+            "shipping.country 0.8 string 0.75, null 0.25",
+            "shipping.method 0.2 string 1",
         ]
     );
     let fields = fields(&documents);
@@ -85,8 +85,8 @@ fn documents_in_arrays_are_the_parents_of_their_fields() {
         lines(&documents),
         [
             "items 1 array of object or int 0.75, object 0.25",
-            "items.sku 1 string 1",
-            "items.qty 0.2 int 1",
+            "items.sku 0.75 string 1",
+            "items.qty 0.25 int 1",
             "tags 1 array of array or int or string 1",
         ]
     );
@@ -95,9 +95,79 @@ fn documents_in_arrays_are_the_parents_of_their_fields() {
 }
 
 #[test]
+fn a_document_counts_once_however_often_it_has_a_field() {
+    let documents = [
+        rawdoc! { "items": [{ "sku": 1 }, { "sku": 2 }] },
+        rawdoc! { "items": [{}] },
+    ];
+    assert_eq!(lines(&documents)[1], "items.sku 0.5 int 1");
+
+    // The ids of a map are merged into one name
+    let maps = [map(0, 150), map(100, 250), rawdoc! { "by_id": {} }];
+    let found = fields(&maps);
+    let presences: Vec<_> = found.iter().map(|it| it.presence).collect();
+    assert_eq!(presences, [1., 2. / 3., 2. / 3.]);
+    let kinds: Vec<_> = found.iter().map(|it| it.path_kind).collect();
+    let merged = PathKind::MergedNames;
+    assert_eq!(kinds, [PathKind::OneField, merged, merged]);
+}
+
+/// Usual type, others, and the share of documents that are missed.
+fn mixed(documents: &[Bson]) -> Option<(String, String, f64)> {
+    let documents: Vec<_> = documents
+        .iter()
+        .map(|value| raw(&doc! { "a": value }))
+        .collect();
+    let mixed = fields(&documents).remove(0).mixed?;
+    Some((mixed.usual, mixed.others.join(", "), mixed.missed))
+}
+
+#[test]
+fn a_search_finds_a_document_by_any_value_in_an_array() {
+    let nine_and_one = |usual: Bson, other: Bson| {
+        let usual = std::iter::repeat_n(usual, 9);
+        mixed(&usual.chain([other]).collect::<Vec<_>>())
+    };
+    let missed = |usual: &str, others: &str| Some((usual.to_owned(), others.to_owned(), 0.1));
+    let both = || bson!([5, "five"]);
+    // The types of all documents together say the same about these two
+    let apart = nine_and_one(bson!([5]), bson!(["five"]));
+    assert_eq!(apart, missed("number", "string"));
+    assert_eq!(nine_and_one(both(), both()), None);
+
+    assert_eq!(nine_and_one(bson!([5]), both()), None);
+    assert_eq!(nine_and_one(5.into(), bson!([1.5])), None);
+    assert_eq!(nine_and_one("a".into(), bson!(["b"])), None);
+    assert_eq!(nine_and_one("a".into(), Bson::Symbol("b".to_owned())), None);
+    let both_missed = nine_and_one(5.into(), bson!(["five", true]));
+    assert_eq!(both_missed, missed("number", "bool, string"));
+    // Nobody looks for these with a value
+    for nothing in [Bson::Null, Bson::Undefined, bson!([]), bson!([null])] {
+        assert_eq!(nine_and_one("a".into(), nothing), None);
+    }
+    assert_eq!(mixed(&[Bson::Null]), None);
+}
+
+#[test]
+fn a_field_in_an_array_is_mixed_only_across_documents() {
+    let sku = |values: &[Bson]| {
+        let items: Vec<_> = values.iter().map(|value| bson!({ "sku": value })).collect();
+        raw(&doc! { "items": items })
+    };
+    let one = sku(&[5.into(), "five".into()]);
+    let mixed = |documents: &[RawDocumentBuf]| fields(documents).remove(1).mixed;
+    assert_eq!(mixed(&[one.clone(), one.clone()]), None);
+    let missed = mixed(&[one.clone(), one, sku(&["five".into()]), sku(&[5.into()])]);
+    assert_eq!(missed.unwrap().missed, 0.25);
+}
+
+#[test]
 fn odd_names_stay_apart() {
     let documents = [rawdoc! { "a.b": 1, "a": { "b": 2 }, "": { "": 3 }, "$c d": 4, "*": 5 }];
-    let paths: Vec<_> = fields(&documents).into_iter().map(|it| it.path).collect();
+    let found = fields(&documents);
+    // A field with this name is not a merged one
+    assert!(found.iter().all(|it| it.path_kind == PathKind::OneField));
+    let paths: Vec<_> = found.into_iter().map(|it| it.path).collect();
     let expected: [&[&str]; 7] = [
         &["a.b"],
         &["a"],

@@ -5,7 +5,8 @@ use std::{
 
 use datawicket_core::{
     catalog::{
-        CatalogObject, Field, ObjectDetail, ObjectKind, ObjectRef, RelationSource, ValueRange,
+        CatalogObject, Enforces, Field, IndexKey, ObjectDetail, ObjectKind, ObjectRef,
+        RelationSource, ValueRange,
     },
     engine::{EngineError, Session},
     value::Value,
@@ -90,21 +91,23 @@ async fn the_seed_looks_like_the_mock_up(version: &str) {
     assert_eq!(types(total), ["double", "string"]);
     assert_near(total.types[0].share, 0.97);
     assert_near(total.types[1].share, 0.03);
+    assert_eq!(carts.estimated_rows, Some(21_000));
+    assert!(carts.size_bytes > Some(0));
     let presence = |path: &[&str]| field(&carts, path).presence;
-    for path in [
-        &["_id"][..],
-        &["total"],
-        &["items", "sku"],
-        &["shipping", "country"],
-    ] {
+    for path in [&["_id"][..], &["total"], &["items", "sku"]] {
         assert!((presence(path) - 1.0).abs() < f64::EPSILON);
     }
+    let country = presence(&["shipping", "country"]);
+    assert!((country - presence(&["shipping"])).abs() < f64::EPSILON);
+    let mixed = total.mixed.as_ref().unwrap();
+    assert_eq!(
+        (&*mixed.usual, &*mixed.others),
+        ("number", &["string".to_owned()][..])
+    );
+    assert_near(mixed.missed, 0.03);
     assert_near(presence(&["coupon"]), 0.12);
     assert_near(presence(&["shipping"]), 0.84);
-    assert_near(
-        presence(&["shipping"]) * presence(&["shipping", "method"]),
-        0.71,
-    );
+    assert_near(presence(&["shipping", "method"]), 0.71);
     assert_eq!(types(field(&carts, &["items"])), ["array of object"]);
     let coupon = &field(&carts, &["coupon"]).examples;
     assert_eq!(coupon, &[Value::Text("WINTER10".to_owned())]);
@@ -146,8 +149,13 @@ async fn smallest_and_largest(server: &Server, session: &dyn Session) {
 }
 
 fn indexes_and_relations(carts: &ObjectDetail) {
-    let indexes: Vec<_> = carts.indexes.iter().map(|it| it.name.as_str()).collect();
-    assert_eq!(indexes, ["_id_", "userId_1", "status_1_updatedAt_-1"]);
+    let indexes = carts.indexes.as_ref().unwrap();
+    let names: Vec<_> = indexes.iter().map(|it| it.name.as_str()).collect();
+    assert_eq!(names, ["_id_", "userId_1", "status_1_updatedAt_-1"]);
+    let by_status = &indexes[2];
+    assert_eq!(by_status.summary, "{ status: 1, updatedAt: -1 }");
+    let on = ["status", "updatedAt"].map(|field| IndexKey::Field(field.to_owned()));
+    assert_eq!(by_status.keys, on);
     let [relation] = carts.relations.as_slice() else {
         panic!("{:?}", carts.relations);
     };
@@ -392,11 +400,20 @@ async fn rules(session: &dyn Session) {
         "{ validator: { total: { $type: [\"double\", \"string\"] } }, \
          validationLevel: \"moderate\" }"
     );
-    let [id, email] = rules.indexes.as_slice() else {
-        panic!("{:?}", rules.indexes);
+    let indexes = rules.indexes.unwrap();
+    let [id, email] = indexes.as_slice() else {
+        panic!("{indexes:?}");
     };
-    assert!(id.unique && email.unique);
-    assert_eq!(email.scans, Some(3));
+    let unique = Some(Enforces::UniqueValues);
+    assert_eq!((id.enforces, email.enforces), (unique, unique));
+    let scans = email.scans.unwrap();
+    assert_eq!(scans.count, 3);
+    let counted_for = time::OffsetDateTime::now_utc() - scans.since.unwrap();
+    assert!(counted_for.abs() < time::Duration::HOUR);
+    assert_eq!(
+        email.summary,
+        "{ email: 1 } { partialFilterExpression: { email: { $gt: \"\" } } }"
+    );
     assert!(email.size_bytes > Some(0));
     assert_eq!(
         email.definition,
@@ -424,7 +441,7 @@ async fn views_and_time_series(session: &dyn Session) {
 
     let sorted = session.describe(&view("sorted")).await.unwrap();
     assert_eq!(paths(&sorted), ["_id", "email", "total"]);
-    assert_eq!(sorted.indexes, []);
+    assert_eq!(sorted.indexes, Some(vec![]));
     let readings = session.describe(&collection("readings")).await.unwrap();
     assert_eq!(paths(&readings).len(), 4);
     assert_eq!(readings.sampled_documents, Some(500));

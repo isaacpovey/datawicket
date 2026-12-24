@@ -1,7 +1,7 @@
 //! Everything that opens a tab, and the search it can come from.
 
 use datawicket_core::{
-    catalog::ObjectRef,
+    catalog::{ObjectKind, ObjectRef},
     connection::{ConnectionId, TabId},
     engine::DatabaseChoice,
 };
@@ -15,7 +15,7 @@ use super::{
     OpenTab, Purpose, Shell,
     layout::{SavedTab, TabKind},
     pages::{Page, open_page},
-    view::open_form,
+    view::{OpenView, open_form},
 };
 use crate::{
     actions::{
@@ -31,6 +31,7 @@ use crate::{
         Detail, Item, Kind, Label, LookFor, OpenAs, OpenFound, Palette, PaletteEvent, Target,
     },
     sidebar::SidebarEvent,
+    structure::{self, Structure},
 };
 
 /// The search over everything, above the tabs.
@@ -118,6 +119,9 @@ impl Shell {
     ) {
         match event {
             SidebarEvent::OpenForm(subject) => self.open_form(*subject, (window, cx)),
+            SidebarEvent::OpenStructure(connection, object) => {
+                self.open_structure((*connection, object), (window, cx));
+            }
             SidebarEvent::Folded => self.save(window, cx),
         }
     }
@@ -187,9 +191,18 @@ impl Shell {
             (Target::Connection(connection), OpenAs::Console) => {
                 self.open_text((*connection, ""), (window, cx));
             }
+            (Target::Object(connection, object), OpenAs::Structure) => {
+                self.open_structure((*connection, object), (window, cx));
+            }
+            (Target::Object(connection, object), OpenAs::Usual)
+                if object.kind == ObjectKind::Function =>
+            {
+                self.open_structure((*connection, object), (window, cx));
+            }
             (Target::Object(connection, object), OpenAs::Usual) => {
                 self.open_object((*connection, object), (window, cx));
             }
+            (Target::Connection(_), OpenAs::Structure) => {}
             (Target::Connection(connection), OpenAs::Usual) => {
                 self.go_to_connections(window, cx);
                 self.connections
@@ -220,8 +233,8 @@ impl Shell {
         }
     }
 
-    /// Shows a table or collection in the sidebar. The table view (#20) and the collection view
-    /// (#21) open their tabs here instead.
+    /// Shows a table or collection in the sidebar. The view of its rows (#20) opens a tab here
+    /// instead.
     fn open_object(
         &mut self,
         (connection, object): (ConnectionId, &ObjectRef),
@@ -231,6 +244,42 @@ impl Shell {
         self.connections.update(cx, |sidebar, cx| {
             sidebar.show_object((connection, &object.path), cx);
         });
+    }
+
+    fn open_structure(
+        &mut self,
+        (connection, object): (ConnectionId, &ObjectRef),
+        (window, cx): (&mut Window, &mut Context<Self>),
+    ) {
+        let purpose = Purpose::Structure(connection, object.clone());
+        let open = self.tabs.iter().position(|tab| tab.purpose == purpose);
+        if let Some(position) = open {
+            self.tabs.activate(position);
+            return self.show_active_tab(window, cx);
+        }
+        let Some(known) = self.services.known.read(cx).find(connection).cloned() else {
+            return;
+        };
+        let services = self.services.clone();
+        let asked = (&known, object.clone());
+        let structure = cx.new(|cx| Structure::new(asked, services, (window, cx)));
+        let changes = vec![
+            // Its title and the panel beside it are drawn here.
+            cx.observe(&structure, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&structure, window, |shell, _, found, window, cx| {
+                shell.open_found(found, (window, cx));
+            }),
+        ];
+        let view = OpenView {
+            view: Box::new(structure),
+            changes,
+        };
+        let tab = OpenTab::showing(view, (TabId::generate(), purpose), (window, cx));
+        self.tabs.open(tab);
+        if structure::has_details(object.kind) && !self.details.is_shown() {
+            self.toggle_details(window, cx);
+        }
+        self.show_active_tab(window, cx);
     }
 
     fn open_saved_query(

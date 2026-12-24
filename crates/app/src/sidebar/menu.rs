@@ -9,7 +9,7 @@ use super::{
     landing::moved_into,
     rows::RowKey,
 };
-use crate::actions::{NewConnection, NewFolder};
+use crate::actions::{NewConnection, NewFolder, OpenStructure};
 
 type MenuContext<'a, 'b> = (&'a mut Window, &'a mut Context<'b, PopupMenu>);
 
@@ -45,7 +45,8 @@ pub fn context_menu(
                 .item(delete)
         }
         Some(RowKey::ChangedOutside(_)) => menu.item(delete),
-        Some(RowKey::Object(..) | RowKey::Note(_)) | None => add(menu),
+        Some(RowKey::Object(..)) => menu.item(act("Open structure", Box::new(OpenStructure))),
+        Some(RowKey::Note(_)) | None => add(menu),
     }
 }
 

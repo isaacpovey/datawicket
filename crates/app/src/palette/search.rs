@@ -64,13 +64,15 @@ pub enum OpenAs {
     Usual,
     /// In a new console on the same connection.
     Console,
+    /// What it is made of.
+    Structure,
 }
 
 /// What a result opens.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     Connection(ConnectionId),
-    /// A table, view or collection.
+    /// A table, view, collection or function.
     Object(ConnectionId, ObjectRef),
     Tab(TabId),
     SavedQuery(SavedQueryId),
@@ -231,6 +233,7 @@ impl SearchedConnection {
                 let kind = match it.of {
                     NameOf::Object => Kind::Object,
                     NameOf::Column => Kind::Column,
+                    NameOf::Function => Kind::Function,
                 };
                 let rank = rank((it.fit, kind, it.length));
                 ((rank, at, it.line), Place::Name(self, names, it.line))
@@ -253,6 +256,11 @@ impl SearchedConnection {
                 icon: IconName::DetailsPanel.into(),
                 name,
                 detail: self.detail(format!("column in {}", self.face.name)),
+            },
+            NameOf::Function => Label {
+                icon: IconName::Terminal.into(),
+                name,
+                detail: self.detail(format!("function in {}", self.face.name)),
             },
         }
     }
@@ -300,9 +308,12 @@ impl Item {
             length: match self.kind {
                 // The latest one is worth more than the shortest one.
                 Kind::Run => 0,
-                Kind::Object | Kind::Connection | Kind::Tab | Kind::Column | Kind::SavedQuery => {
-                    self.folded.len()
-                }
+                Kind::Object
+                | Kind::Connection
+                | Kind::Tab
+                | Kind::Column
+                | Kind::Function
+                | Kind::SavedQuery => self.folded.len(),
             },
         })
     }

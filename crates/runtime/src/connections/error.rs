@@ -62,7 +62,8 @@ impl ConnectionError {
         }
     }
 
-    pub(super) fn expired_profile(&self) -> Option<&str> {
+    /// The AWS profile to sign in to before trying again.
+    pub fn expired_profile(&self) -> Option<&str> {
         if let Self::Tunnel(error) = self
             && let TunnelError::AwsSessionExpired { profile } = &**error
         {

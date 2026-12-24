@@ -4,7 +4,7 @@ use datawicket_core::{connection::Environment, engine::Returns};
 use datawicket_runtime::{ConnectionState, Step};
 use datawicket_ui::{
     ActiveTokens, Availability, Button, ButtonKind, ConnectionLabel, Icon, IconName, PickerChip,
-    Pill, Tone, code_text,
+    Pill, Tokens, Tone, code_text,
 };
 use gpui::{
     AnyElement, App, Context, Div, Entity, FontFeatures, InteractiveElement, IntoElement,
@@ -26,7 +26,7 @@ use super::{
     work::Work,
 };
 use crate::{
-    actions::{CancelRun, RunAll, RunStatement, Save, shortcut_of},
+    actions::{CancelRun, RunAll, RunStatement, Save, with_shortcut},
     complete::with_completion,
     services::KnownConnection,
     shell::{Content, View},
@@ -276,7 +276,7 @@ impl Console {
             } else {
                 "Cancel"
             });
-            return with_shortcut(cancel, shortcut_of(&CancelRun, window))
+            return with_shortcut(cancel, &CancelRun, window)
                 .on_click(cx.listener(|console, _, _, cx| console.cancel(cx)));
         }
         let connection = self.connection(cx);
@@ -292,7 +292,7 @@ impl Console {
             .icon(IconName::Play)
             .kind(ButtonKind::Primary)
             .availability(availability);
-        with_shortcut(run, shortcut_of(&RunStatement, window)).on_click(
+        with_shortcut(run, &RunStatement, window).on_click(
             cx.listener(|console, _, window, cx| console.run(Scope::Statement, (window, cx))),
         )
     }
@@ -325,25 +325,22 @@ fn opening_words(step: Step) -> &'static str {
     }
 }
 
-fn with_shortcut(button: Button, shortcut: Option<String>) -> Button {
-    match shortcut {
-        Some(shortcut) => button.shortcut(shortcut),
-        None => button,
-    }
+/// Beside the text of an editor.
+pub fn line_numbers(tokens: &Tokens) -> GutterStyle {
+    GutterStyle::default()
+        .with_gap(px(18.))
+        .with_line_number_color(tokens.dim)
 }
 
 impl Render for Console {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = cx.tokens();
-        let numbers = GutterStyle::default()
-            .with_gap(px(18.))
-            .with_line_number_color(tokens.dim);
         let editor = Editor::new(&self.editor)
             .h(gpui::relative(1.))
             .appearance(false)
             .bordered(false)
             .line_height(px(22.))
-            .gutter_style(numbers)
+            .gutter_style(line_numbers(tokens))
             .aria_label("Query");
         let panes = v_resizable("console")
             .with_state(&self.split)
