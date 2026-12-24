@@ -32,7 +32,7 @@ use crate::{
     connections::Backend,
     console::Workers,
     services::{ConnectionList, KnownConnections, Services},
-    sidebar::{NewConnection, SavedConnections},
+    sidebar::{EditedConnection, SavedConnections},
 };
 
 /// Services around a database that does as it is told, with nothing outside a temporary folder.
@@ -148,11 +148,25 @@ impl World {
 
     /// Saves other settings for a connection, as its form does.
     pub fn save(&self, changed: Connection) {
-        let changed = NewConnection {
-            connection: changed,
-            password: None,
-        };
-        self.block_on(self.saved().update(changed)).unwrap();
+        let saved = self.saved();
+        self.block_on(async {
+            let edited = EditedConnection {
+                before: saved.store.load(changed.id).await.unwrap(),
+                now: changed,
+                password: None,
+            };
+            saved.update(edited).await.unwrap();
+        });
+    }
+
+    pub fn refuse_to_delete_connections(&self) {
+        rusqlite::Connection::open(self.folder.path().join("datawicket.db"))
+            .unwrap()
+            .execute_batch(
+                "create trigger refuse before delete on connections
+                 begin select raise(abort, 'refused'); end",
+            )
+            .unwrap();
     }
 
     pub fn saved(&self) -> SavedConnections {

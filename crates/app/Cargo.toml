@@ -34,6 +34,7 @@ tray-icon.workspace = true
 [dev-dependencies]
 async-trait.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
+rusqlite.workspace = true
 tempfile.workspace = true
 testcontainers.workspace = true
 time = { workspace = true, features = ["macros"] }

@@ -35,6 +35,8 @@ pub enum AppError {
     WindowNotRestored(#[source] StoreError),
     #[error("The change to your connections could not be saved: {0}")]
     ConnectionsNotChanged(#[source] StoreError),
+    #[error("It was changed while this form was open. Close the form and edit it again.")]
+    ConnectionChangedMeanwhile,
     #[error("The Keychain cannot be used: {0}")]
     Secrets(#[from] SecretsError),
     #[error("Your saved connections could not be opened: {0}")]

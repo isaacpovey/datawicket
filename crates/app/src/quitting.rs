@@ -127,7 +127,7 @@ mod tests {
         load_saved, saved_window,
         services::Services,
         shell::{SavedLayout, SavedTab, TabKind},
-        sidebar::NewConnection,
+        sidebar::EditedConnection,
         test_world::{World, slow_secrets::SlowSecrets, wait_until},
     };
 
@@ -251,6 +251,7 @@ mod tests {
             sign_in: SignIn::Password,
             ..world.connections[0].clone()
         };
+        let before = world.connections[0].clone();
         let id = changed.id;
         cx.update(|cx| {
             let unfinished = Unfinished {
@@ -259,8 +260,9 @@ mod tests {
             };
             unfinished.finish_on_quit(&services.bridge, cx);
         });
-        let change = saved.clone().update(NewConnection {
-            connection: changed.clone(),
+        let change = saved.clone().update(EditedConnection {
+            before,
+            now: changed.clone(),
             password: Some("hunter2".into()),
         });
         let _change = services.bridge.run(saved.track(change));

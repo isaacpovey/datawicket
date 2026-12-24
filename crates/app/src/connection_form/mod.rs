@@ -164,6 +164,7 @@ pub fn first_draft(subject: Subject, services: &Services, cx: &App) -> Option<Dr
             let origin = Origin {
                 id: ConnectionId::generate(),
                 position: LAST,
+                saved: None,
                 home,
             };
             let engine = services.engines.engines().first()?;

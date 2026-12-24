@@ -1,5 +1,6 @@
 use std::{
     path::PathBuf,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -12,12 +13,15 @@ use tokio::{sync::mpsc, task::JoinError};
 use tokio_util::task::AbortOnDropHandle;
 
 use super::{
-    ConnectionForm, Saved, Subject,
+    ConnectionForm, Saved,
     boxes::{forget, secret},
     steps::{Outcome, Passed, Steps},
     trouble::{Remedy, Trouble},
 };
-use crate::{error::AppError, sidebar::NewConnection};
+use crate::{
+    error::AppError,
+    sidebar::{EditedConnection, NewConnection},
+};
 
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 /// Two AWS profiles, the tunnel, the certificate and the sign-in.
@@ -270,16 +274,25 @@ impl ConnectionForm {
             SignIn::None | SignIn::AwsIam { .. } => None,
         };
         let id = connection.id;
-        let new = NewConnection {
-            connection,
-            password,
-        };
+        let before = self.draft.origin.saved.clone();
         let saved = self.services.saved.clone();
-        let subject = self.subject;
         let saving = self.services.saved.track(async move {
-            match subject {
-                Subject::New(_) => saved.create(new).await,
-                Subject::Saved(_) => saved.update(new).await,
+            match before.map(Arc::unwrap_or_clone) {
+                None => {
+                    let new = NewConnection {
+                        connection,
+                        password,
+                    };
+                    saved.create(new).await
+                }
+                Some(before) => {
+                    let edited = EditedConnection {
+                        before,
+                        now: connection,
+                        password,
+                    };
+                    saved.update(edited).await
+                }
             }
         });
         let saving = self.services.bridge.run(saving);

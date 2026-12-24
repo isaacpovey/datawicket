@@ -3,7 +3,7 @@ use std::sync::Arc;
 use datawicket_core::connection::{Connection, ConnectionId, SignIn};
 use datawicket_runtime::ConnectionError;
 use datawicket_secrets::{SavedPassword, Secrets, SecretsError};
-use datawicket_store::{Connections, Item, MoveItem, StoreError};
+use datawicket_store::{Connections, StoreError};
 use secrecy::SecretString;
 use tokio::sync::Mutex;
 use tokio_util::task::{TaskTracker, task_tracker::TrackedFuture};
@@ -18,7 +18,8 @@ pub const LAST: i64 = i64::MAX;
 pub struct SavedConnections {
     pub store: Connections,
     pub secrets: Arc<dyn Secrets>,
-    /// Two changes at once could leave the password of one with the host of the other.
+    /// Two changes at once could leave the password of one with the host of the other. So this
+    /// is the one lock that is held while waiting for something.
     changing: Arc<Mutex<()>>,
     unfinished: TaskTracker,
 }
@@ -26,6 +27,41 @@ pub struct SavedConnections {
 pub struct NewConnection {
     pub connection: Connection,
     pub password: Option<SecretString>,
+}
+
+/// What a form makes of a connection.
+pub struct EditedConnection {
+    /// As it was saved when the form opened.
+    pub before: Connection,
+    pub now: Connection,
+    /// `None` keeps the saved one, if it is for the same destination.
+    pub password: Option<SecretString>,
+}
+
+impl EditedConnection {
+    /// The sidebar can rename and move a connection while its form is open, so both stay as they
+    /// are saved unless the form changed them. `None` when something else has changed.
+    fn on_top_of(&self, saved: &Connection) -> Option<Connection> {
+        let Self { before, now, .. } = self;
+        let has_same_settings = *before
+            == Connection {
+                name: before.name.clone(),
+                folder: before.folder,
+                position: before.position,
+                ..saved.clone()
+            };
+        has_same_settings.then(|| Connection {
+            name: match now.name == before.name {
+                true => saved.name.clone(),
+                false => now.name.clone(),
+            },
+            folder: match now.folder == before.folder {
+                true => saved.folder,
+                false => now.folder,
+            },
+            ..now.clone()
+        })
+    }
 }
 
 /// A password that was saved or typed for one of them may be sent to the other.
@@ -81,14 +117,9 @@ impl SavedConnections {
         }
     }
 
-    /// The password goes first: a password without a connection could not be found again.
     pub async fn delete(self, id: ConnectionId) -> Result<(), AppError> {
         let _changing = self.changing.lock().await;
-        self.secrets.delete(id).await?;
-        self.store
-            .delete(id)
-            .await
-            .map_err(AppError::ConnectionsNotChanged)
+        self.change_both((id, None), self.store.delete(id)).await
     }
 
     pub async fn duplicate(self, id: ConnectionId) -> Result<(), AppError> {
@@ -122,29 +153,22 @@ impl SavedConnections {
             .map_err(AppError::ConnectionsNotChanged)
     }
 
-    /// Saves all of it or nothing. Without a password, keeps the one that is saved, if it is for
-    /// the same destination.
-    pub async fn update(self, new: NewConnection) -> Result<(), AppError> {
-        let NewConnection {
-            connection,
-            password,
-        } = new;
-        let id = connection.id;
+    pub async fn update(self, edited: EditedConnection) -> Result<(), AppError> {
+        let id = edited.now.id;
         let _changing = self.changing.lock().await;
-        let before = self.load(id).await?;
-        if password.is_none() && keeps_password(&before, &connection) {
+        let saved = self.load(id).await?;
+        let connection = edited
+            .on_top_of(&saved)
+            .ok_or(AppError::ConnectionChangedMeanwhile)?;
+        if edited.password.is_none() && keeps_password(&saved, &connection) {
             return self
-                .change_row(&before, connection)
+                .store
+                .update(connection)
                 .await
                 .map_err(AppError::ConnectionsNotChanged);
         }
-        let old_password = self.secrets.get(id).await?;
-        self.set_password(id, password).await?;
-        if let Err(error) = self.change_row(&before, connection).await {
-            self.set_password(id, old_password).await?;
-            return Err(AppError::ConnectionsNotChanged(error));
-        }
-        Ok(())
+        self.change_both((id, edited.password), self.store.update(connection))
+            .await
     }
 
     async fn load(&self, id: ConnectionId) -> Result<Connection, AppError> {
@@ -154,28 +178,27 @@ impl SavedConnections {
             .map_err(AppError::ConnectionsNotChanged)
     }
 
-    /// Saves all of it or nothing.
     async fn add(&self, new: NewConnection) -> Result<(), AppError> {
         let id = new.connection.id;
-        self.set_password(id, new.password).await?;
-        if let Err(error) = self.store.create(new.connection).await {
-            self.secrets.delete(id).await?;
-            return Err(AppError::ConnectionsNotChanged(error));
-        }
-        Ok(())
+        self.change_both((id, new.password), self.store.create(new.connection))
+            .await
     }
 
-    /// The settings go last: once they are saved, nothing can fail any more.
-    async fn change_row(&self, before: &Connection, now: Connection) -> Result<(), StoreError> {
-        if before.folder != now.folder {
-            let to = MoveItem {
-                item: Item::Connection(now.id),
-                folder: now.folder,
-                position: LAST,
-            };
-            self.store.move_to(to).await?;
-        }
-        self.store.update(now).await
+    /// Changes both or neither. The password goes first: once the settings are saved, nothing can
+    /// fail any more, and a password without a connection could not be found again.
+    async fn change_both(
+        &self,
+        (id, password): (ConnectionId, Option<SecretString>),
+        settings: impl Future<Output = Result<(), StoreError>>,
+    ) -> Result<(), AppError> {
+        let old_password = self.secrets.get(id).await?;
+        self.set_password(id, password).await?;
+        let Err(error) = settings.await else {
+            return Ok(());
+        };
+        let still_needed = old_password.filter(|_| !matches!(error, StoreError::NotFound));
+        self.set_password(id, still_needed).await?;
+        Err(AppError::ConnectionsNotChanged(error))
     }
 
     async fn set_password(
@@ -198,7 +221,8 @@ impl SavedConnections {
 
 #[cfg(test)]
 mod tests {
-    use datawicket_core::connection::{Environment, FolderId, HostPort, Target};
+    use datawicket_core::connection::{Environment, Folder, FolderId, HostPort, Target};
+    use datawicket_store::{Item, MoveItem};
     use secrecy::ExposeSecret;
 
     use super::*;
@@ -226,6 +250,14 @@ mod tests {
         }
     }
 
+    fn edited(before: &Connection, now: Connection, password: Option<&str>) -> EditedConnection {
+        EditedConnection {
+            before: before.clone(),
+            now,
+            password: password.map(Into::into),
+        }
+    }
+
     /// Its host and its password.
     async fn found(saved: &SavedConnections, id: ConnectionId) -> (String, Option<String>) {
         let connection = saved.store.load(id).await.unwrap();
@@ -243,7 +275,8 @@ mod tests {
         let shop = on("localhost");
         let id = shop.id;
         world.block_on(async {
-            let updated = saved.clone().update(with_password(shop, "hunter2")).await;
+            let edited = edited(&shop, shop.clone(), Some("hunter2"));
+            let updated = saved.clone().update(edited).await;
             assert!(matches!(
                 updated,
                 Err(AppError::ConnectionsNotChanged(StoreError::NotFound))
@@ -257,22 +290,98 @@ mod tests {
         let world = World::new(&[]);
         let saved = world.saved();
         let shop = on("localhost");
+        let id = shop.id;
         let changed = Connection {
+            id,
             folder: Some(FolderId::generate()),
             ..on("db.example.com")
         };
-        let changed = Connection {
-            id: shop.id,
-            ..changed
-        };
-        let id = shop.id;
         world.block_on(async {
-            let created = saved.clone().create(with_password(shop, "hunter2")).await;
-            created.unwrap();
-            let updated = saved.clone().update(with_password(changed, "sesame")).await;
-            assert!(updated.is_err());
+            let created = saved.clone().create(with_password(shop.clone(), "hunter2"));
+            created.await.unwrap();
+            let edited = edited(&shop, changed, Some("sesame"));
+            assert!(saved.clone().update(edited).await.is_err());
             let expected = ("localhost".to_owned(), Some("hunter2".to_owned()));
             assert_eq!(found(&saved, id).await, expected);
+        });
+    }
+
+    #[test]
+    fn a_failed_delete_keeps_the_password() {
+        let world = World::new(&[]);
+        let saved = world.saved();
+        let shop = on("localhost");
+        let id = shop.id;
+        world.block_on(async {
+            let created = saved.clone().create(with_password(shop, "hunter2"));
+            created.await.unwrap();
+            world.refuse_to_delete_connections();
+            assert!(saved.clone().delete(id).await.is_err());
+            let expected = ("localhost".to_owned(), Some("hunter2".to_owned()));
+            assert_eq!(found(&saved, id).await, expected);
+        });
+    }
+
+    #[test]
+    fn a_form_from_before_another_change_is_not_saved() {
+        let world = World::new(&[]);
+        let saved = world.saved();
+        let shop = on("localhost");
+        let id = shop.id;
+        let elsewhere = Connection {
+            id,
+            ..on("db.example.com")
+        };
+        let late = Connection {
+            name: "orders".to_owned(),
+            ..shop.clone()
+        };
+        world.block_on(async {
+            let created = saved.clone().create(with_password(shop.clone(), "hunter2"));
+            created.await.unwrap();
+            let first = edited(&shop, elsewhere, Some("sesame"));
+            saved.clone().update(first).await.unwrap();
+            let updated = saved.clone().update(edited(&shop, late, None)).await;
+            assert!(matches!(updated, Err(AppError::ConnectionChangedMeanwhile)));
+            let expected = ("db.example.com".to_owned(), Some("sesame".to_owned()));
+            assert_eq!(found(&saved, id).await, expected);
+        });
+    }
+
+    #[test]
+    fn a_form_leaves_a_new_name_and_folder_alone() {
+        let world = World::new(&[]);
+        let saved = world.saved();
+        let shop = on("localhost");
+        let id = shop.id;
+        let folder = Folder {
+            id: FolderId::generate(),
+            parent: None,
+            name: "old".to_owned(),
+            position: 0,
+        };
+        let in_folder = Some(folder.id);
+        let now = Connection {
+            environment: Environment::Staging,
+            ..shop.clone()
+        };
+        world.block_on(async {
+            saved.store.create(shop.clone()).await.unwrap();
+            saved.store.create_folder(folder).await.unwrap();
+            let to = MoveItem {
+                item: Item::Connection(id),
+                folder: in_folder,
+                position: LAST,
+            };
+            saved.store.move_to(to).await.unwrap();
+            let renamed = saved.clone().rename(id, "orders".to_owned());
+            renamed.await.unwrap();
+            let update = saved.clone().update(edited(&shop, now, None));
+            update.await.unwrap();
+            let found = saved.store.load(id).await.unwrap();
+            assert_eq!(found.name, "orders");
+            assert_eq!(found.folder, in_folder);
+            assert_eq!(found.environment, Environment::Staging);
         });
     }
 
@@ -296,11 +405,7 @@ mod tests {
             assert!(saved.password_for(&renamed).await.unwrap().is_some());
             assert!(saved.password_for(&elsewhere).await.unwrap().is_none());
 
-            let without_password = |connection| NewConnection {
-                connection,
-                password: None,
-            };
-            let update = |connection| saved.clone().update(without_password(connection));
+            let update = |now| saved.clone().update(edited(&shop, now, None));
             update(renamed).await.unwrap();
             assert!(saved.secrets.get(id).await.unwrap().is_some());
             update(elsewhere).await.unwrap();
@@ -344,11 +449,11 @@ mod tests {
             ..world.saved()
         };
         world.block_on(async {
-            saved.store.create(shop).await.unwrap();
-            let one = with_password(Connection { id, ..one }, "one");
-            let two = with_password(Connection { id, ..two }, "two");
+            saved.store.create(shop.clone()).await.unwrap();
+            let one = edited(&shop, Connection { id, ..one }, Some("one"));
+            let two = edited(&shop, Connection { id, ..two }, Some("two"));
             let (one, two) = tokio::join!(saved.clone().update(one), saved.clone().update(two));
-            one.and(two).unwrap();
+            assert_ne!(one.is_ok(), two.is_ok());
             let (host, password) = found(&saved, id).await;
             assert_eq!(host.split('.').next(), password.as_deref());
         });

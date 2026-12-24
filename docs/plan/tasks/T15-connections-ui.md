@@ -22,6 +22,7 @@
 - Production is preselected when the host or name contains `prod`.
 - "Test" shows the steps from T14. An expired session shows "Sign in to AWS" and carries on by itself after signing in. An unknown SSH host shows its fingerprint and asks. A missing tool shows the install command.
 - Editing a connection uses the same form.
+- A form that was opened before another change to the settings is not saved over them. A new name or folder from the sidebar stays, unless the form changed it too.
 - A password only goes to the host, port, user and engine it was given for. When one of them changes, the form asks for it again.
 - Quitting waits for a change to a connection, up to five seconds, so that a new password is not left with the old settings.
 

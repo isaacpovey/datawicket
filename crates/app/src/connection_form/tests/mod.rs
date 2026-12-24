@@ -34,6 +34,7 @@ fn empty(engine: usize) -> Draft {
     let origin = Origin {
         id: ConnectionId::generate(),
         position: 0,
+        saved: None,
         home: PathBuf::from("/Users/me"),
     };
     Draft::new((origin, None), Arc::clone(&engines().engines()[engine]))

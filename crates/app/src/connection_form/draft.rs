@@ -28,6 +28,8 @@ pub struct Draft {
 pub struct Origin {
     pub id: ConnectionId,
     pub position: i64,
+    /// `None` for a new connection.
+    pub saved: Option<Arc<Connection>>,
     /// What `~` stands for.
     pub home: PathBuf,
 }
@@ -160,6 +162,7 @@ impl Draft {
             origin: Origin {
                 id: saved.id,
                 position: saved.position,
+                saved: Some(Arc::new(saved.clone())),
                 home,
             },
             picked: Picked {

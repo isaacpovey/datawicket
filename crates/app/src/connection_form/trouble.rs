@@ -249,7 +249,7 @@ pub fn url_advice(reason: &Unreadable, engines: &[&EngineDescriptor]) -> String 
     };
     match error {
         SpecError::UnknownUrl => {
-            "This is not a complete URL. It looks like scheme://user@host:port/database."
+            "This URL cannot be read. It should look like scheme://user@host:port/database."
         }
         SpecError::MissingUser => {
             "The URL has a password but no user name. Write it as user@ before the host."

@@ -30,7 +30,9 @@ use gpui::{
 
 pub use self::{
     keys::shortcuts,
-    saved_connections::{LAST, NewConnection, SavedConnections, has_same_destination},
+    saved_connections::{
+        EditedConnection, LAST, NewConnection, SavedConnections, has_same_destination,
+    },
 };
 use self::{
     landing::Zone,

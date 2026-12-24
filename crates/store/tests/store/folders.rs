@@ -195,16 +195,31 @@ async fn updating_a_connection_keeps_its_place() {
     let edited = Connection {
         name: "renamed".into(),
         environment: Environment::Production,
+        folder: Some(folder_id(1)),
         ..connection(10)
     };
     connections.update(edited.clone()).await.unwrap();
     assert_eq!(
         connections.load(edited.id).await.unwrap(),
         Connection {
-            folder: Some(folder_id(1)),
             position: 1,
             ..edited
         }
+    );
+}
+
+#[tokio::test]
+async fn updating_a_connection_can_move_it() {
+    let (_test, connections) = sample().await;
+    let edited = Connection {
+        name: "renamed".into(),
+        folder: Some(folder_id(2)),
+        ..connection(10)
+    };
+    connections.update(edited).await.unwrap();
+    assert_eq!(
+        names_in(&connections, Some(folder_id(2))).await,
+        ["shop-11", "renamed"]
     );
 }
 
