@@ -32,35 +32,29 @@ While QuickJS ran inside the app, two kinds of script defeated its limits:
 | Host objects a script holds at a time | 100,000 |
 | Scripts running at a time | 32 |
 
-Before it runs any of the script, the program closes every file it inherited except those two, reads the time zone, and sets its own limits for open files, processes and file size to 0. It cannot raise them again.
+Before it runs any of the script, the program closes every file it inherited except those two and reads the time zone. Two layers then hold a script that finds a bug in QuickJS and takes over its program:
+
+| | App Sandbox | Limits of the process |
+|---|---|---|
+| Comes from | The program's signature, before `main` | The program itself, right before the script |
+| In | Signed builds | Every build |
+| Rename or delete files, make folders, signal other programs | Refused | **Allowed** |
+| Reach macOS services such as the clipboard | **Allowed** | **Allowed** |
+| Read your files, use the network | Refused | Refused: it can open nothing |
+| Read some system files, start programs | **Allowed** | Refused |
+
+- The sandbox needs the bundle id in `sandbox/Info.plist`, which `build.rs` puts into the program, and a signature with `sandbox/entitlements.plist`. An ad hoc signature is enough. macOS makes a folder for it in `~/Library/Containers`.
+- What cargo builds has no such signature, so it runs with the limits only.
+- **A release never runs that way.** The program first asks the system whether the app exists, which only the sandbox refuses, and tells the app the answer. A release build of the app runs no script without a yes, and says `StartError::NotSandboxed`.
 
 ## Known limits
 
-- macOS checks a new program the first time it starts. That took about 0.3 s, once for each version of the app. There is no warm-up.
-- **The limits are not a sandbox.** A script that finds a bug in QuickJS and takes over its program cannot open files or sockets, or start other programs. It can still rename and delete your files, make folders, stop your other programs, use memory until its time is up, and reach macOS services such as the clipboard. It could ignore that the app died and stay behind. The profile below stops all of these, except the use of memory and staying behind.
+- macOS checks a new program the first time it starts. That took 0.3 to 0.4 s, once for each version of the app. There is no warm-up.
+- **Neither layer keeps a script that takes over its program from macOS services that a sandboxed app may use, such as the clipboard.** It can send what it finds nowhere but to the app, as output or in a call that passes the gate.
+- Such a script can also use memory until its time is up. It could ignore that the app died and stay behind, with nothing to reach.
 - What such a script sends to the app is still only what any script may ask for, and passes the gate.
 - A script whose program crashes shows what it printed until then, but not its variables. macOS may write a crash report for it.
 - `TZ` is not passed on. Dates are shown in the zone the Mac is set to.
-
-## Sandbox profile
-
-Tried and not used yet. It is one change in `ScriptProgram::start`: start `/usr/bin/sandbox-exec -p <profile> <program>` in place of the program. If that does not start, the script must be refused with an error of its own, never run without it. Starting a script takes about 10 ms with it. `sandbox-exec` is marked as deprecated by Apple, and the format of profiles is not documented.
-
-With it, the script and process tests of `crates/js` pass on macOS 27.3. The tests in `hostile.rs` that put a shell script in the program's place do not, because the profile stops the shell too.
-
-```scheme
-(version 1)
-(deny default)
-(import "dyld-support.sb")
-(allow process-exec*)
-(allow sysctl-read (sysctl-name "hw.pagesize_compat"))
-(allow file-read* (subpath "/dev/fd"))
-; The time zone
-(allow file-read* (subpath "/private/var/db/timezone") (literal "/private/etc/localtime"))
-(allow file-read-metadata (literal "/etc") (literal "/var"))
-(allow mach-lookup (global-name "com.apple.system.notification_center"))
-(allow ipc-posix-shm-read-data (ipc-posix-name "apple.shm.notification_center"))
-```
 
 ## Done when
 

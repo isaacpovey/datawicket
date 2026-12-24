@@ -9,8 +9,11 @@
 - `DataWicket.app` for Apple Silicon and Intel, with `datawicket-mcp` in `Contents/MacOS`. Name, bundle id and icon come from `packaging/app.toml`. The bundle id must be `BUNDLE_ID` in `crates/mcp-bridge`, or the bridge cannot start the app. Build the `.icns` from `icon/icon.svg`.
 - Put `datawicket-script` (`cargo build --release -p datawicket-js`) in `Contents/MacOS` too, for Apple Silicon and Intel. The app looks for it only next to itself, and runs no script without it.
   - Build it from the same commit as the app. The app refuses a copy whose source differs.
-  - Sign it before the app, with the same team, the identifier `datawicket-script`, the hardened runtime and no entitlements. QuickJS compiles nothing to machine code, so it needs none for that.
-  - Never give it the app's identifier or a Keychain access group. A script that takes it over must not be able to read passwords.
+  - Sign it before the app, with the same team, the hardened runtime and exactly the entitlement in `crates/js/sandbox/entitlements.plist`. That puts it in the App Sandbox. It ran with the hardened runtime in a trial, and needs no other entitlement:
+    `codesign --force --timestamp --options runtime --entitlements crates/js/sandbox/entitlements.plist --sign <identity> Contents/MacOS/datawicket-script`
+  - Do not sign with `--deep`. That would replace its entitlements with those of the app.
+  - Its bundle id is in `crates/js/sandbox/Info.plist` and is part of the binary. Keep it the app's bundle id with `.script` at the end, and never the app's own. Give it no Keychain access group: a script that takes it over must not be able to read passwords.
+  - Check the result: `codesign -d --entitlements -` shows only `com.apple.security.app-sandbox`, and the identifier ends in `.script`. The app refuses to run scripts if the sandbox is missing.
 - Hardened runtime. No entitlements unless something fails without one; note the reason for each.
 - Sign the bridge and the app with the same team, and the bridge with the identifier `datawicket-mcp`. Release builds check the bridge by signature and leave out the debug path check. Leave out `DATAWICKET_DEV_SECRETS` and `DATAWICKET_DEV_LINK_FOLDER` too.
 - Notarize, staple, DMG, Homebrew cask with `datawicket-mcp` linked into `bin`.
@@ -24,5 +27,5 @@
 - [ ] Agents approved in one version still work after updating to the next.
 - [ ] The Keychain does not prompt after an update.
 - [ ] The signed app accepts its own bridge and refuses one signed by another team. T09 could not test this without a certificate.
-- [ ] The signed app runs a MongoDB script on both processors. Without `datawicket-script` it says that the installation is incomplete.
+- [ ] The signed app runs a MongoDB script on Apple Silicon and Intel, also after an update. It refuses to when `datawicket-script` is missing or signed without its entitlement. T29 could test this only with ad hoc signatures.
 - [ ] `codesign --verify --deep --strict` and `spctl --assess` pass in CI.
