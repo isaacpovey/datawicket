@@ -36,11 +36,10 @@ const OF_FIND: [&str; 13] = [
     "skip",
     "sort",
 ];
-const OF_AGGREGATE: [&str; 9] = [
+const OF_AGGREGATE: [&str; 8] = [
     "allowDiskUse",
     "bypassDocumentValidation",
     "collation",
-    "cursor",
     "hint",
     "let",
     "maxTimeMS",
@@ -326,7 +325,12 @@ impl Target {
 pub(super) fn aggregate_command(on: Bson, call: &mut Call) -> Result<Document, HostError> {
     let pipeline = call.arguments.array("an array of stages")?;
     let mut options = call.arguments.options()?;
-    let mut command = doc! { "aggregate": on, "pipeline": pipeline, "cursor": {} };
+    let cursor = match options.take(&["cursor"]).remove("cursor") {
+        None => Document::new(),
+        Some(Bson::Document(cursor)) if cursor.keys().all(|name| name == "batchSize") => cursor,
+        Some(_) => return Err(options.wrong("needs { batchSize: … } as cursor")),
+    };
+    let mut command = doc! { "aggregate": on, "pipeline": pipeline, "cursor": cursor };
     command.extend(options.take(&OF_AGGREGATE));
     options.end()?;
     Ok(command)

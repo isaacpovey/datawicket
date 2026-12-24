@@ -61,13 +61,15 @@ impl Query {
         Ok(())
     }
 
-    /// One more says whether there are others.
+    /// A batch size of the script stays. Otherwise one more says whether there are others.
     pub(super) fn ask_for_no_more_than(&mut self, rows: usize) {
         let batch = i32::try_from(rows.saturating_add(1)).unwrap_or(i32::MAX);
-        if !self.is_find() {
-            self.command.insert("cursor", doc! { "batchSize": batch });
-        } else if !self.command.contains_key("batchSize") {
-            self.command.insert("batchSize", batch);
+        let place = match self.is_find() {
+            true => Some(&mut self.command),
+            false => self.command.get_document_mut("cursor").ok(),
+        };
+        if let Some(place) = place {
+            place.entry("batchSize").or_insert_with(|| batch.into());
         }
     }
 }

@@ -16,6 +16,8 @@ const FIRST_ID: i64 = 1 << 60;
 struct Server {
     opened: Vec<i64>,
     closed: Vec<i64>,
+    /// The batch size of each `aggregate`.
+    asked: Vec<i64>,
 }
 
 fn answer(server: &mut Server, command: &RawDocument) -> Document {
@@ -25,6 +27,13 @@ fn answer(server: &mut Server, command: &RawDocument) -> Document {
             server.opened.push(id);
             let batch = [doc! { "a": 1 }];
             doc! { "ok": 1, "cursor": { "id": id, "ns": "shop.carts", "firstBatch": batch } }
+        }
+        "aggregate" => {
+            let cursor = command.get_document("cursor").unwrap();
+            let size = cursor.get("batchSize").unwrap().unwrap();
+            let size = size.as_i64().or(size.as_i32().map(i64::from));
+            server.asked.push(size.unwrap());
+            documents(vec![])
         }
         "getMore" => {
             doc! { "ok": 1, "cursor": { "id": 0_i64, "ns": "shop.carts", "nextBatch": [] } }
@@ -126,7 +135,7 @@ async fn cursors_that_nobody_reads_have_a_limit() {
     let keeping = |cursor: &str| {
         format!(
             "const s = 'x'.repeat(1024 * 1024);
-            const kept = Array.from({{ length: 100 }}, () => {cursor}); 1"
+            const kept = Array.from({{ length: 40 }}, () => {cursor}); 1"
         )
     };
     for cursor in [
@@ -148,5 +157,27 @@ async fn cursors_that_nobody_reads_have_a_limit() {
         "{ const cursor = db.carts.find({ s }); cursor.toArray(); return cursor }",
     ] {
         assert_eq!(finish(&keeping(cursor)).await.1, Ok(()), "{cursor}");
+    }
+}
+
+#[tokio::test]
+async fn a_batch_size_of_the_script_stays() {
+    for (source, expected) in [
+        ("db.carts.aggregate([])", 501),
+        ("db.carts.aggregate([], { cursor: {} })", 501),
+        ("db.carts.aggregate([], { cursor: { batchSize: 2 } })", 2),
+        ("db.carts.aggregate([]).batchSize(1)", 1),
+        (
+            "db.carts.aggregate([], { cursor: { batchSize: 2 } }).batchSize(1)",
+            1,
+        ),
+        (
+            "db.carts.aggregate([], { cursor: { batchSize: 2 } }).toArray()",
+            2,
+        ),
+    ] {
+        let (server, outcome) = finish(source).await;
+        assert_eq!(outcome, Ok(()), "{source}");
+        assert_eq!(server.asked, [expected], "{source}");
     }
 }

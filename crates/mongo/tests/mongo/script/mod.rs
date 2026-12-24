@@ -246,6 +246,8 @@ const BAD_CALLS: &[&str] = &[
     "db.users.bulkWrite([{ deleteMany: { filter: {}, limit: 1 } }])",
     "db.users.bulkWrite([{ deleteOne: { filter: {} }, deleteMany: { filter: {} } }])",
     "db.users.find({ a: 1 }, {}, { filter: {} })",
+    "db.users.aggregate([], { cursor: { batchSize: 2, unknown: true } })",
+    "db.users.aggregate([], { cursor: 2 })",
     "db.users.find().limit(-1)",
     "db.users.find().sort('a')",
     "db.users.find({ a: /x/g }).next()",
