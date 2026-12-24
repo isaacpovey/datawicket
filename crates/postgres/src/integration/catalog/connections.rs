@@ -157,8 +157,12 @@ async fn never_more_than_four_connections(server: Server) {
     let (shop, console) = with_orders(server).await;
     let operation = console.operation(CLOSE_ALL).await;
     let watcher = client(&shop.server, USER).await;
-    shop.admin.batch_execute(LOCK).await.unwrap();
     let (rows, orders) = (page("true"), table("public", "orders"));
+    console.session.browse(&rows).await.unwrap();
+    console.session.describe(&orders).await.unwrap();
+    console.preview_of(operation.clone()).await.unwrap();
+    assert_eq!(count(&watcher, "true").await, 4);
+    shop.admin.batch_execute(LOCK).await.unwrap();
     let dropped = async {
         for round in 0..30 {
             let moment = Duration::from_millis(100 + round);
