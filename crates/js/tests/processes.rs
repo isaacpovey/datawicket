@@ -44,6 +44,11 @@ fn printed(text: &str) -> ScriptEvent {
     ScriptEvent::Print(text.to_owned())
 }
 
+async fn assert_a_script_runs() {
+    let events = all_events(run(request("print('here')"))).await;
+    assert_eq!(events, [printed("here"), ScriptEvent::Finished(Ok(()))]);
+}
+
 fn output(program: &str, arguments: &[&str]) -> io::Result<String> {
     let output = Command::new(program).args(arguments).output()?;
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
@@ -82,14 +87,14 @@ async fn a_script_that_overflows_the_stack_ends_itself_and_not_the_app() {
         ]
     );
     assert_eq!(script_programs_of(process::id()).unwrap(), [""; 0]);
-
-    let next = all_events(run(request("print('still here')"))).await;
-    assert_eq!(next, [printed("still here"), ScriptEvent::Finished(Ok(()))]);
+    assert_a_script_runs().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_built_in_that_never_returns_ends_at_the_time_limit() {
     let _alone = ALONE.lock().await;
+    // The first start of a new program can take as long as the limit below
+    assert_a_script_runs().await;
     let time_limit = Duration::from_millis(300);
     let started = Instant::now();
     let events = all_events(run(ScriptRequest {
@@ -102,6 +107,7 @@ async fn a_built_in_that_never_returns_ends_at_the_time_limit() {
     assert_eq!(events, [printed("busy"), timed_out]);
     assert!(started.elapsed() < time_limit + PROMPTLY);
     assert_eq!(script_programs_of(process::id()).unwrap(), [""; 0]);
+    assert_a_script_runs().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
