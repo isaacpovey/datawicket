@@ -21,7 +21,7 @@ use super::{
     writes::Written,
 };
 use crate::{
-    catalog::{Namespace, ShellDatabase},
+    catalog::{Namespace, ShellDatabase, can_be_a_database},
     error::malformed_answer,
 };
 
@@ -112,7 +112,7 @@ impl HostObject for Database {
             MEMBER | "getCollection" => {
                 let name = checked_name(call.arguments.text("a name")?)?;
                 call.arguments.end()?;
-                Ok(Reply::Object(Arc::new(Collection(self.target(name)))))
+                Ok(Reply::Object(Arc::new(Collection(self.target(name)?))))
             }
             "getSiblingDB" => {
                 let name = checked_database(call.arguments.text("a name")?)?;
@@ -134,7 +134,7 @@ impl HostObject for Database {
                     source: request.source,
                     database: request.database,
                     command,
-                    room: self.run.room_for(&call)?,
+                    room: self.run.room_for_cursor(&call)?,
                 };
                 Box::pin(start_aggregate(&self.run, query)).await
             }
@@ -148,14 +148,12 @@ impl HostObject for Database {
 }
 
 impl Database {
-    fn target(&self, collection: String) -> Target {
-        Target {
-            run: Arc::clone(&self.run),
-            namespace: Namespace {
-                database: self.name.clone(),
-                collection,
-            },
-        }
+    fn target(&self, collection: String) -> Result<Target, HostError> {
+        let namespace = Namespace {
+            database: self.name.clone(),
+            collection,
+        };
+        Target::on(&self.run, namespace)
     }
 
     fn request(&self, call: &Call, commands: Vec<Document>) -> Request {
@@ -281,7 +279,7 @@ impl Writes {
 }
 
 fn checked_database(name: String) -> Result<String, HostError> {
-    match is_database_name(&name) {
+    match is_database_name(&name) && can_be_a_database(&name) {
         true => Ok(name),
         false => Err(On("a database").wrong("cannot have this name")),
     }

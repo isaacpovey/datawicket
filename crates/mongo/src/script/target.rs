@@ -6,6 +6,7 @@ use mongodb::bson::Document;
 
 use super::{
     arguments::{Arguments, call_text},
+    methods::On,
     run::{OnError, Request, Run},
 };
 use crate::catalog::Namespace;
@@ -40,6 +41,17 @@ impl Call {
 }
 
 impl Target {
+    /// A script can keep any number of these, so the name must not be longer than one can be.
+    pub(super) fn on(run: &Arc<Run>, namespace: Namespace) -> Result<Self, HostError> {
+        if !namespace.fits() {
+            return Err(On("a collection").wrong("cannot have a name this long"));
+        }
+        Ok(Self {
+            run: Arc::clone(run),
+            namespace,
+        })
+    }
+
     pub(super) fn collection(&self) -> &str {
         &self.namespace.collection
     }

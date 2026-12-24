@@ -150,11 +150,15 @@ async fn cursors_that_nobody_reads_have_a_limit() {
             "{cursor}"
         );
     }
+    let many = "const kept = Array.from({ length: 20_000 }, () => db.carts.find()); 1";
+    let (_, outcome) = finish(many).await;
+    assert!(matches!(outcome, Err(EngineError::Query { .. })));
     for cursor in [
         "{ db.carts.find({ s }) }",
         "db.carts.find({ s }).close()",
         "{ const cursor = db.carts.find({ s }); cursor.close(); return cursor }",
         "{ const cursor = db.carts.find({ s }); cursor.toArray(); return cursor }",
+        "{ const cursor = db.carts.find(); try { cursor.limit(s) } catch {}; return cursor }",
     ] {
         assert_eq!(finish(&keeping(cursor)).await.1, Ok(()), "{cursor}");
     }

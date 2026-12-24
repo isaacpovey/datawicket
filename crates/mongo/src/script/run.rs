@@ -45,6 +45,8 @@ const SERVER_GRACE: Duration = Duration::from_secs(1);
 const MAX_OPEN_CURSORS: usize = 20;
 /// What the cursors that nobody read yet may take together, with their filters and sources.
 const WAITING_BYTES: usize = 64 * 1024 * 1024;
+/// More than a cursor takes apart from its arguments, because the names in it have a limit.
+const CURSOR_BYTES: usize = 4 * 1024;
 
 /// What every object of one script shares.
 pub(super) struct Run {
@@ -169,11 +171,20 @@ impl Run {
         turns.acquire_owned().await.or(Err(stop(EngineError::Lost)))
     }
 
-    /// Room for a call that waits until its cursor is read. Dropping it gives the room back.
+    /// Room for a new cursor that waits to be read. Dropping it gives the room back.
+    pub(super) fn room_for_cursor(&self, call: &Call) -> Result<OwnedSemaphorePermit, HostError> {
+        self.room(call.method, CURSOR_BYTES + call.size)
+    }
+
+    /// Room for another call on a cursor that waits.
     pub(super) fn room_for(&self, call: &Call) -> Result<OwnedSemaphorePermit, HostError> {
-        let bytes = u32::try_from(call.size).unwrap_or(u32::MAX);
+        self.room(call.method, call.size)
+    }
+
+    fn room(&self, method: &str, bytes: usize) -> Result<OwnedSemaphorePermit, HostError> {
+        let bytes = u32::try_from(bytes).unwrap_or(u32::MAX);
         let room = Arc::clone(&self.waiting).try_acquire_many_owned(bytes);
-        room.or(Err(On(call.method).wrong(
+        room.or(Err(On(method).wrong(
             "needs too much memory for cursors that are not read. Read or close some first",
         )))
     }

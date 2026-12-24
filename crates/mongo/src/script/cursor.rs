@@ -105,8 +105,9 @@ impl Cursor {
     fn configure(&self, mut call: Call) -> Result<Reply, HostError> {
         match &mut *self.state() {
             State::Waiting(query) => {
-                query.room.merge(self.run.room_for(&call)?);
+                let room = self.run.room_for(&call)?;
                 query.set(&mut call)?;
+                query.room.merge(room);
             }
             State::Reading(_) | State::InUse | State::Finished => {
                 return Err(already_read(call.method));

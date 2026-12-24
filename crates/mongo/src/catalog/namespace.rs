@@ -63,12 +63,17 @@ impl Namespace {
 
     /// `None` when no server can have it.
     pub(super) fn named(database: &str, collection: &str) -> Option<Self> {
-        let fits = can_be_a_database(database)
-            && database.len() + ".".len() + collection.len() <= MAX_BYTES;
-        fits.then(|| Self {
+        let named = Self {
             database: database.to_owned(),
             collection: collection.to_owned(),
-        })
+        };
+        named.fits().then_some(named)
+    }
+
+    /// Whether a server can have names this long.
+    pub(crate) fn fits(&self) -> bool {
+        can_be_a_database(&self.database)
+            && self.database.len() + ".".len() + self.collection.len() <= MAX_BYTES
     }
 
     pub(crate) fn object(&self, kind: ObjectKind) -> ObjectRef {
@@ -109,7 +114,7 @@ impl Namespace {
     }
 }
 
-pub(super) fn can_be_a_database(name: &str) -> bool {
+pub(crate) fn can_be_a_database(name: &str) -> bool {
     name.len() <= MAX_DATABASE_BYTES
 }
 

@@ -268,6 +268,11 @@ const BAD_CALLS: &[&str] = &[
     "db.runCommand({ commitTransaction: 1, txnNumber: 1, autocommit: false })",
     "db.runCommand(5)",
     "db.getCollection('').findOne()",
+    // With the database and a dot, one byte too long
+    "db.getCollection('x'.repeat(251)).findOne()",
+    "db.getCollection('é'.repeat(126)).findOne()",
+    "let long = db.a; for (let i = 0; i < 30; i++) long = long.getCollection('123456789')",
+    "db.getSiblingDB('x'.repeat(65)).a.findOne()",
     "db.getCollection('$cmd').findOne({ dropDatabase: 1 })",
     "db.getSiblingDB('admin.$cmd').x.findOne()",
     "db.getSiblingDB('')",
@@ -358,4 +363,11 @@ async fn a_script_gets_a_guess_before_it_runs() {
         );
         assert_eq!(operation.source, source);
     }
+}
+
+#[tokio::test]
+async fn the_longest_name_that_a_server_takes_is_allowed() {
+    let longest = "x".repeat(250);
+    let found = asked(&format!("db.getCollection('{longest}').findOne()")).await;
+    assert_eq!(found.objects, [collection("shop", &longest)]);
 }

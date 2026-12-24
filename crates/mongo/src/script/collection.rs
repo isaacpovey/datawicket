@@ -194,10 +194,8 @@ impl Target {
                     database: self.namespace.database.clone(),
                     collection: format!("{}.{name}", self.collection()),
                 };
-                Ok(Reply::Object(Arc::new(Collection(Self {
-                    run: Arc::clone(&self.run),
-                    namespace,
-                }))))
+                let collection = Collection(Self::on(&self.run, namespace)?);
+                Ok(Reply::Object(Arc::new(collection)))
             }
             method => Err(On(method).unsupported(instead_of(method))),
         }
@@ -317,7 +315,7 @@ impl Target {
             source: request.source,
             database: request.database,
             command,
-            room: self.run.room_for(call)?,
+            room: self.run.room_for_cursor(call)?,
         })
     }
 }
