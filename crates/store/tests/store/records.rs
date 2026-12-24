@@ -6,7 +6,7 @@ use datawicket_core::{
 use datawicket_store::{
     Approval, ApprovalDecision, Catalog, Catalogs, Connections, History, HistoryEntry, RunOutcome,
     SavedField, SavedObject, SavedQueries, SavedQuery, SavedQueryId, Setting, SettingKey, Settings,
-    StoreError, Tab, TabKind, Tabs,
+    StoreError, Tab, TabChange, TabKind, Tabs,
 };
 use time::{Duration, OffsetDateTime, UtcOffset};
 use uuid::Uuid;
@@ -134,12 +134,14 @@ async fn deleting_a_connection_keeps_text_and_history() {
         ..entry("select 1")
     };
     history.record(by_agent.clone()).await.unwrap();
-    tabs.save(tab(Some(id))).await.unwrap();
+    tabs.apply(vec![TabChange::Save(tab(Some(id)))])
+        .await
+        .unwrap();
     queries.save(query(Some(id))).await.unwrap();
 
     connections.delete(id).await.unwrap();
     assert!(history.load().await.unwrap() == [by_agent]);
-    assert!(tabs.load().await.unwrap() == [tab(None)]);
+    assert!(tabs.load().await.unwrap().tabs == [tab(None)]);
     assert!(queries.load().await.unwrap() == [query(None)]);
 }
 
@@ -177,14 +179,50 @@ async fn saving_again_replaces() {
         text: "select 2".into(),
         ..tab(None)
     };
-    tabs.save(tab(None)).await.unwrap();
-    tabs.save(typed.clone()).await.unwrap();
-    assert!(tabs.load().await.unwrap() == [typed]);
+    tabs.apply(vec![TabChange::Save(tab(None))]).await.unwrap();
+    tabs.apply(vec![TabChange::Save(typed.clone())])
+        .await
+        .unwrap();
+    assert!(tabs.load().await.unwrap().tabs == [typed]);
 
-    tabs.delete(tab(None).id).await.unwrap();
-    assert!(tabs.load::<Vec<u32>>().await.unwrap().is_empty());
+    tabs.apply(vec![TabChange::<Vec<u32>>::Delete(tab(None).id)])
+        .await
+        .unwrap();
+    assert!(tabs.load::<Vec<u32>>().await.unwrap().tabs.is_empty());
     queries.delete(query(None).id).await.unwrap();
     assert!(queries.load().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn tabs_are_saved_together_or_not_at_all() {
+    let test = TestStore::new().await;
+    let tabs = Tabs::new(test.store.clone());
+    let [one, other] = [1, 2].map(|number| Tab {
+        id: TabId(Uuid::from_u128(number)),
+        ..tab(None)
+    });
+    let before = vec![one.clone(), other.clone()];
+    let save_all = |all: Vec<_>| tabs.apply(all.into_iter().map(TabChange::Save).collect());
+    save_all(before.clone()).await.unwrap();
+    test.execute(
+        "create trigger full before insert on tabs when new.text = 'too much'
+         begin select raise(abort, 'full'); end",
+    );
+    let [edited, failing] = [(one, "select 2"), (other, "too much")].map(|(tab, text)| Tab {
+        text: text.to_owned(),
+        ..tab
+    });
+    assert!(save_all(vec![edited, failing]).await.is_err());
+    assert!(tabs.load().await.unwrap().tabs == before);
+}
+
+#[tokio::test]
+async fn a_tab_whose_connection_is_gone_keeps_its_text() {
+    let test = TestStore::new().await;
+    let tabs = Tabs::new(test.store.clone());
+    let saved = tabs.apply(vec![TabChange::Save(tab(Some(connection_id(1))))]);
+    saved.await.unwrap();
+    assert!(tabs.load().await.unwrap().tabs == [tab(None)]);
 }
 
 #[tokio::test]
@@ -222,21 +260,48 @@ async fn settings_keep_their_type() {
 }
 
 #[tokio::test]
-async fn errors_do_not_repeat_saved_text() {
+async fn a_tab_that_cannot_be_read_costs_only_itself() {
     let test = TestStore::new().await;
     let tabs = Tabs::new(test.store.clone());
-    let unsaved_filter = Tab {
-        id: tab(None).id,
-        position: 0,
-        connection: None,
-        kind: TabKind("data".into()),
-        text: String::new(),
-        state: "status = 'paid'".to_owned(),
+    let ids = [1, 2, 3, 4].map(|number| TabId(Uuid::from_u128(number)));
+    for id in ids {
+        tabs.apply(vec![TabChange::Save(Tab { id, ..tab(None) })])
+            .await
+            .unwrap();
+    }
+    let change = |id: TabId, change: &str| {
+        test.execute(&format!("update tabs set {change} where id = '{}'", id.0));
     };
-    tabs.save(unsaved_filter).await.unwrap();
-    let Err(error) = tabs.load::<Vec<u32>>().await else {
-        panic!("a string loaded as a list");
+    change(ids[1], "text = cast(x'ff' as text)");
+    change(ids[2], "state = 'private {'");
+    change(ids[3], "id = 'private words'");
+
+    let saved = tabs.load::<Vec<u32>>().await.unwrap();
+    let without_state = Tab {
+        id: ids[2],
+        state: vec![],
+        ..tab(None)
     };
+    assert!(saved.tabs == [tab(None), without_state]);
+    let unreadable: Vec<_> = saved.unreadable.iter().map(|tab| tab.id).collect();
+    assert_eq!(unreadable, [Some(ids[1]), None]);
+    assert!(!format!("{:?}", saved.unreadable).contains("private"));
+
+    let again = tabs.load::<Vec<u32>>().await.unwrap();
+    assert_eq!(again.unreadable.len(), 2);
+}
+
+#[tokio::test]
+async fn errors_do_not_repeat_saved_json() {
+    const FILTER: SettingKey = SettingKey("filter");
+    let test = TestStore::new().await;
+    let settings = Settings::new(test.store.clone());
+    let filter = Setting {
+        key: FILTER,
+        value: "status = 'paid'".to_owned(),
+    };
+    settings.save(filter).await.unwrap();
+    let error = settings.load::<Vec<u32>>(FILTER).await.unwrap_err();
     assert!(!format!("{error:?}").contains("paid"));
 }
 
@@ -269,14 +334,16 @@ async fn text_ids_survive_saving_again() {
         ..tab(None)
     };
     connections.create(connection.clone()).await.unwrap();
-    tabs.save(tab.clone()).await.unwrap();
+    tabs.apply(vec![TabChange::Save(tab.clone())])
+        .await
+        .unwrap();
     for _ in 0..2 {
         let loaded = connections.load(connection.id).await.unwrap();
         assert_eq!(loaded.engine, connection.engine);
         connections.update(loaded).await.unwrap();
 
-        let loaded = tabs.load::<Vec<u32>>().await.unwrap().remove(0);
+        let loaded = tabs.load::<Vec<u32>>().await.unwrap().tabs.remove(0);
         assert_eq!(loaded.kind, tab.kind);
-        tabs.save(loaded).await.unwrap();
+        tabs.apply(vec![TabChange::Save(loaded)]).await.unwrap();
     }
 }

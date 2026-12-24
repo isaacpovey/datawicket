@@ -84,8 +84,8 @@ impl TryFrom<&str> for Logo {
     /// Takes the `logo` key of an engine's descriptor.
     fn try_from(key: &str) -> Result<Self, UnknownLogo> {
         match key {
-            "postgresql" => Ok(Self::PostgreSql),
-            "mongodb" => Ok(Self::MongoDb),
+            "postgres" => Ok(Self::PostgreSql),
+            "mongo" => Ok(Self::MongoDb),
             _ => Err(UnknownLogo(key.to_owned())),
         }
     }

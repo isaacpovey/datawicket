@@ -12,14 +12,30 @@ use datawicket_secrets::KeychainSealer;
 use datawicket_store::{OpenStore, Store};
 use datawicket_tunnel::{AwsTools, TunnelSettings, Tunnels};
 
-use crate::error::AppError;
+use crate::{error::AppError, services::ConnectionList};
 
 const DATA_FILE: &str = "datawicket.db";
 /// Sealed with a key that is not secret, so its rows look tampered with to every other build.
 const DEVELOPMENT_DATA_FILE: &str = "development.db";
 
+/// What lives outside the windows.
+pub struct Backend {
+    pub connections: Connections,
+    pub engines: EngineRegistry,
+    pub store: Store,
+}
+
+impl Backend {
+    pub fn list(&self) -> ConnectionList {
+        ConnectionList {
+            store: self.store.clone(),
+            engines: self.engines.clone(),
+        }
+    }
+}
+
 /// `folder` has to exist.
-pub async fn open(folder: &Path) -> Result<Connections, AppError> {
+pub async fn open(folder: &Path) -> Result<Backend, AppError> {
     let secrets = datawicket_secrets::open();
     let sealer = KeychainSealer::load(secrets.as_ref()).await?;
     let store = Store::open(OpenStore {
@@ -27,17 +43,23 @@ pub async fn open(folder: &Path) -> Result<Connections, AppError> {
         sealer: Arc::new(sealer),
     })
     .await?;
-    Ok(Connections::new(ConnectionSetup {
-        engines: engines(),
-        store,
+    let engines = engines();
+    let connections = Connections::new(ConnectionSetup {
+        engines: engines.clone(),
+        store: store.clone(),
         secrets,
         aws: AwsProfiles::default(),
         tunnels: Arc::new(Tunnels::new(tunnel_settings()?)),
         clock: Arc::new(SystemClock),
-    }))
+    });
+    Ok(Backend {
+        connections,
+        engines,
+        store,
+    })
 }
 
-fn engines() -> EngineRegistry {
+pub fn engines() -> EngineRegistry {
     EngineRegistry::new(vec![
         Arc::new(PostgresEngine::default()),
         Arc::new(MongoEngine::default()),
@@ -69,4 +91,24 @@ fn tunnel_settings() -> Result<TunnelSettings, AppError> {
 /// says so for an empty path too.
 fn tool_path(name: &'static str) -> PathBuf {
     find_tool(name).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use datawicket_ui::Logo;
+
+    use super::*;
+
+    /// A connection is left out of the list when its engine has none.
+    #[test]
+    fn every_engine_has_a_logo() {
+        for engine in engines().engines() {
+            let descriptor = engine.descriptor();
+            assert!(
+                Logo::try_from(descriptor.logo).is_ok(),
+                "{}",
+                descriptor.name
+            );
+        }
+    }
 }

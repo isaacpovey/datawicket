@@ -11,7 +11,7 @@ use tokio_postgres::Client;
 use crate::{error::PostgresError, table::RowSecurity};
 use contents::Contents;
 use facts::Facts;
-pub(crate) use parse::{Parsed, parse, parse_one, read};
+pub(crate) use parse::{Parsed, is_quick_to_scan, parse, parse_one, read};
 
 /// Enough to make the time per statement small, and few enough for one question to be quick.
 const LOOKED_UP_TOGETHER: usize = 100;

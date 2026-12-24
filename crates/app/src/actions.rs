@@ -3,6 +3,8 @@ use datawicket_ui::{Button, shortcut_text};
 use gpui::{Action, App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, Window, actions};
 use gpui_component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 
+use crate::grid;
+
 actions!(
     datawicket,
     [
@@ -18,6 +20,7 @@ actions!(
         ToggleDetails,
         EditCell,
         OpenRow,
+        ShowDetails,
         CancelEdit,
         CopyCells,
         CopyCellsAs,
@@ -42,6 +45,8 @@ pub struct GoToTab(pub usize);
 
 /// The key context a grid sets, so that plain keys only act on cells.
 const GRID: Option<&str> = Some("Grid");
+
+const EDITOR: Option<&str> = Some("Console > Input");
 
 pub fn init(cx: &mut App) {
     cx.bind_keys(shortcuts());
@@ -79,6 +84,12 @@ fn shortcuts() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-c", CopyCells, GRID),
         KeyBinding::new("alt-cmd-c", CopyCellsAs, GRID),
     ];
+    // The editor has other uses for these keys.
+    let in_an_editor = [
+        KeyBinding::new("cmd-enter", RunStatement, EDITOR),
+        KeyBinding::new("shift-cmd-enter", RunAll, EDITOR),
+        KeyBinding::new("cmd-.", CancelRun, EDITOR),
+    ];
     let tabs = [
         "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9",
     ]
@@ -88,7 +99,9 @@ fn shortcuts() -> Vec<KeyBinding> {
     everywhere
         .into_iter()
         .chain(in_a_grid)
+        .chain(in_an_editor)
         .chain(tabs)
+        .chain(grid::shortcuts())
         .collect()
 }
 

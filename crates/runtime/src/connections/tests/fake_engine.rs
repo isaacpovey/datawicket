@@ -1,6 +1,8 @@
 use std::{
     collections::BTreeSet,
+    iter,
     net::SocketAddr,
+    ops::Range,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -149,6 +151,10 @@ impl Engine for FakeEngine {
             true => Err(SpecError::UnknownUrl),
             false => Ok(()),
         }
+    }
+
+    fn statements(&self, source: &str) -> Vec<Range<usize>> {
+        iter::once(0..source.len()).collect()
     }
 
     async fn connect(&self, request: ConnectRequest) -> Result<Arc<dyn Session>, EngineError> {

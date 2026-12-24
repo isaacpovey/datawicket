@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+integration = []
+
 [dependencies]
 datawicket-aws.workspace = true
 datawicket-core.workspace = true
@@ -20,14 +23,20 @@ gpui_platform.workspace = true
 objc2.workspace = true
 objc2-app-kit = { workspace = true, features = ["NSAlert", "NSApplication", "NSResponder"] }
 objc2-foundation = { workspace = true, features = ["NSString"] }
+serde.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["net", "rt-multi-thread"] }
+time.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "net", "rt-multi-thread", "time"] }
 tokio-util = { workspace = true, features = ["rt"] }
 tray-icon.workspace = true
 
 [dev-dependencies]
+async-trait.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
+testcontainers.workspace = true
+time = { workspace = true, features = ["macros"] }
+tokio-postgres.workspace = true
 
 [lints]
 workspace = true

@@ -9,6 +9,7 @@ use tokio::sync::watch;
 use crate::{
     alert::{self, Afterwards},
     error::AppError,
+    services::Services,
     shell::{SavedLayout, Shell},
 };
 
@@ -21,15 +22,17 @@ enum MainWindow {
 struct MainWindowState {
     window: MainWindow,
     layout: watch::Sender<SavedLayout>,
+    services: Services,
 }
 
 impl Global for MainWindowState {}
 
 /// `layout` holds what the last window looked like, and gets every change to it.
-pub fn init(layout: watch::Sender<SavedLayout>, cx: &mut App) {
+pub fn init(layout: watch::Sender<SavedLayout>, services: Services, cx: &mut App) {
     cx.set_global(MainWindowState {
         window: MainWindow::Closed,
         layout,
+        services,
     });
     cx.set_activation_policy(activation_policy(0));
     cx.on_window_closed(|cx, closed| {
@@ -76,9 +79,10 @@ fn open_new(cx: &mut App) {
     let state = cx.global_mut::<MainWindowState>();
     state.window = MainWindow::Opening;
     let layout = state.layout.clone();
+    let services = state.services.clone();
     let options = window_options(layout.borrow().window);
     let opening = cx.open_window(options, move |window, cx| {
-        let shell = cx.new(|cx| Shell::new(layout, window, cx));
+        let shell = cx.new(|cx| Shell::new((layout, services), window, cx));
         datawicket_ui::window_root(shell, window, cx)
     });
     cx.spawn(async move |cx| {

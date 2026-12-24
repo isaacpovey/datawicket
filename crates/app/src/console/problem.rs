@@ -1,0 +1,198 @@
+use datawicket_core::engine::{EngineError, Refusal};
+use datawicket_runtime::ConnectionError;
+use datawicket_ui::Severity;
+use gpui::SharedString;
+
+use super::{export::ExportError, run_error::RunError};
+
+/// The server writes some of this text, and laying out a lot of it would hold up the window.
+const MESSAGE_CHARACTERS: usize = 2_000;
+
+/// Why there is no result, in words for the person who asked for it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Problem {
+    pub title: SharedString,
+    pub message: SharedString,
+    pub severity: Severity,
+}
+
+impl Problem {
+    pub fn text_changed() -> Self {
+        Self::needs_attention(
+            "Nothing ran",
+            "The text changed before the run started. Run it again.",
+        )
+    }
+
+    pub fn too_long() -> Self {
+        Self::needs_attention(
+            "Nothing ran",
+            "This text is too long to find the statement under the cursor. Select what to run.",
+        )
+    }
+
+    pub fn other_connection() -> Self {
+        Self::needs_attention(
+            "Nothing was exported",
+            "These rows came from another connection, or it was changed since. Run the statement again first.",
+        )
+    }
+
+    pub fn connection_changed() -> Self {
+        Self::needs_attention(
+            "The run was stopped",
+            "The settings of this connection were changed. Look at them before you run it again.",
+        )
+    }
+
+    /// The worker behind the tab stopped without an answer.
+    pub fn no_answer() -> Self {
+        Self::failed(
+            "The run stopped",
+            "It is not known whether the database finished it.",
+        )
+    }
+
+    pub fn of_run(error: &RunError) -> Self {
+        let error = match error {
+            RunError::Connection(error) => error,
+            RunError::ConnectionChanged => return Self::connection_changed(),
+            RunError::NoAnswer => return Self::no_answer(),
+        };
+        match error {
+            ConnectionError::Engine(error) => of_engine(error),
+            ConnectionError::Store(_)
+            | ConnectionError::UnknownEngine(_)
+            | ConnectionError::Settings(_)
+            | ConnectionError::NoPassword
+            | ConnectionError::Secrets(_)
+            | ConnectionError::Aws(_)
+            | ConnectionError::Tunnel(_)
+            | ConnectionError::ClosedWhileOpening => {
+                Self::failed("Could not connect", sentence(&error.to_string()))
+            }
+        }
+    }
+
+    pub fn of_export(error: &ExportError) -> Self {
+        let message = match error {
+            ExportError::Run(RunError::Connection(ConnectionError::Engine(
+                EngineError::Refused(_),
+            ))) => "An export runs the statement again, and this one may change data.".to_owned(),
+            ExportError::Run(error) => return Self::of_run(error).titled("Export failed"),
+            ExportError::File(_) | ExportError::NoRows | ExportError::Incomplete => {
+                sentence(&error.to_string())
+            }
+        };
+        Self::failed("Export failed", message)
+    }
+
+    fn titled(self, title: &'static str) -> Self {
+        Self {
+            title: title.into(),
+            ..self
+        }
+    }
+
+    fn failed(title: &'static str, message: impl Into<SharedString>) -> Self {
+        Self {
+            title: title.into(),
+            message: message.into(),
+            severity: Severity::Failed,
+        }
+    }
+
+    fn needs_attention(title: &'static str, message: impl Into<SharedString>) -> Self {
+        Self {
+            severity: Severity::NeedsAttention,
+            ..Self::failed(title, message)
+        }
+    }
+}
+
+fn of_engine(error: &EngineError) -> Problem {
+    match error {
+        EngineError::Refused(Refusal::Denied | Refusal::NeedsApproval(_)) => {
+            Problem::needs_attention(
+                "This tab is read only",
+                "The statement may change data. Click “Read only” to allow writes in this tab.",
+            )
+        }
+        EngineError::Query { message, code, .. } => {
+            let code = code
+                .as_deref()
+                .map(|code| format!(" ({code})"))
+                .unwrap_or_default();
+            Problem::failed("The query failed", cut(message) + &code)
+        }
+        EngineError::AwsSessionExpired { profile } => Problem::needs_attention(
+            "Your AWS session has expired",
+            format!("Run “aws sso login --profile {profile}”, then run this again."),
+        ),
+        EngineError::Lost => Problem::failed(
+            "The connection was lost",
+            "It is not known whether the database finished this. The next run connects again.",
+        ),
+        EngineError::TimedOut(_) => {
+            Problem::failed("The run took too long", sentence(&error.to_string()))
+        }
+        EngineError::Unreachable { .. }
+        | EngineError::SignInRefused
+        | EngineError::MissingTool(_)
+        | EngineError::Certificate { .. } => {
+            Problem::failed("Could not connect", sentence(&error.to_string()))
+        }
+        EngineError::Cancelled
+        | EngineError::EditConflict
+        | EngineError::Unsupported(_)
+        | EngineError::Driver(_) => {
+            Problem::failed("The query failed", sentence(&error.to_string()))
+        }
+    }
+}
+
+fn cut(text: &str) -> String {
+    text.chars().take(MESSAGE_CHARACTERS).collect()
+}
+
+/// Error texts start with a small letter and have no full stop, so that they can be joined.
+fn sentence(text: &str) -> String {
+    let text = cut(text);
+    let mut rest = text.chars();
+    let Some(first) = rest.next() else {
+        return text;
+    };
+    let end = if text.ends_with(['.', '!', '?']) {
+        ""
+    } else {
+        "."
+    };
+    format!("{}{}{end}", first.to_uppercase(), rest.as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_error_becomes_a_sentence() {
+        for (text, expected) in [
+            ("cannot reach db", "Cannot reach db."),
+            ("Done.", "Done."),
+            ("é", "É."),
+            ("", ""),
+        ] {
+            assert_eq!(sentence(text), expected);
+        }
+    }
+
+    #[test]
+    fn a_long_message_from_the_server_is_cut() {
+        let problem = Problem::of_run(&RunError::from(EngineError::Query {
+            message: "é".repeat(100_000),
+            code: None,
+            position: None,
+        }));
+        assert_eq!(problem.message.chars().count(), MESSAGE_CHARACTERS);
+    }
+}

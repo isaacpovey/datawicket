@@ -11,6 +11,7 @@ mod reader;
 mod rows;
 mod run;
 mod session;
+mod statements;
 mod tab;
 mod table;
 mod time_limit;

@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 use async_trait::async_trait;
 use datawicket_core::{
@@ -12,6 +12,7 @@ use datawicket_core::{
 use crate::{
     connection::{Connector, endpoint},
     session::PostgresSession,
+    statements::statements,
     url,
 };
 
@@ -58,6 +59,10 @@ impl Engine for PostgresEngine {
                 (Route::Direct | Route::AwsSsm { .. }, Tls::Verified { .. }) => Ok(()),
             },
         }
+    }
+
+    fn statements(&self, source: &str) -> Vec<Range<usize>> {
+        statements(source)
     }
 
     async fn connect(&self, request: ConnectRequest) -> Result<Arc<dyn Session>, EngineError> {

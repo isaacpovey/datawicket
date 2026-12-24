@@ -2,28 +2,44 @@ mod actions;
 mod alert;
 mod bridge;
 mod connections;
+mod console;
 mod error;
 mod gallery_window;
+mod grid;
 mod launch;
 mod main_window;
 mod menu_bar;
+mod quitting;
+mod saved_tabs;
+mod services;
 mod shell;
 mod single_copy;
+#[cfg(test)]
+mod test_world;
 
 use std::{env, path::PathBuf};
 
 use datawicket_core::APP_NAME;
-use datawicket_runtime::Connections;
+use datawicket_store::{Connections as ConnectionStore, Store, StoreError, Tabs};
 use datawicket_ui::Assets;
-use gpui::{App, Application, QuitMode};
-use tokio::{runtime::Runtime, sync::watch};
+use gpui::{App, AppContext, Application, QuitMode};
+use tokio::{
+    runtime::Runtime,
+    sync::{mpsc, watch},
+};
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     alert::Afterwards,
     bridge::Bridge,
+    connections::Backend,
+    console::Workers,
     error::AppError,
     launch::Launch,
-    shell::SavedLayout,
+    quitting::{Saving, Unfinished},
+    saved_tabs::{Restored, TabSaver},
+    services::{KnownConnection, KnownConnections, Services},
+    shell::{SavedLayout, SavedTab},
     single_copy::{Claim, FirstCopy, WindowRequests},
 };
 
@@ -49,19 +65,25 @@ fn start() -> Result<(), AppError> {
     }
 }
 
+/// What was saved before the last quit.
+struct Saved {
+    tabs: Restored,
+    connections: Vec<KnownConnection>,
+}
+
 fn run_first_copy(launch: Launch, copy: FirstCopy) -> Result<(), AppError> {
     let FirstCopy {
         lock: _lock,
         requests,
     } = copy;
     let runtime = Runtime::new().map_err(AppError::Runtime)?;
-    let connections = runtime.block_on(connections::open(&app_folder()?))?;
+    let backend = runtime.block_on(connections::open(&app_folder()?))?;
+    let saved = runtime.block_on(load_saved(&backend))?;
     let bridge = Bridge::new(runtime.handle().clone());
     let application = application();
     application.on_reopen(main_window::open);
     application.run(move |cx| {
-        close_on_quit(connections, cx);
-        let opened = set_up(cx).map(|()| {
+        let opened = set_up((backend, saved, &bridge), cx).map(|()| {
             open_window_on_request(requests, &bridge, cx);
             if launch == Launch::WithWindow {
                 main_window::open(cx);
@@ -70,6 +92,13 @@ fn run_first_copy(launch: Launch, copy: FirstCopy) -> Result<(), AppError> {
         quit_on_error(opened, cx);
     });
     Ok(())
+}
+
+async fn load_saved(backend: &Backend) -> Result<Saved, StoreError> {
+    Ok(Saved {
+        tabs: saved_tabs::load(&Tabs::new(backend.store.clone())).await?,
+        connections: backend.list().load().await?,
+    })
 }
 
 fn application() -> Application {
@@ -90,19 +119,65 @@ fn open_gallery(cx: &mut App) -> Result<(), AppError> {
     Ok(())
 }
 
-fn set_up(cx: &mut App) -> Result<(), AppError> {
+fn set_up(
+    (backend, saved, bridge): (Backend, Saved, &Bridge),
+    cx: &mut App,
+) -> Result<(), AppError> {
     datawicket_ui::init(cx)?;
     actions::init(cx);
-    main_window::init(watch::Sender::new(SavedLayout::default()), cx);
+    let list = backend.list();
+    let services = Services {
+        bridge: bridge.clone(),
+        connections: backend.connections,
+        workers: Workers::default(),
+        saved: ConnectionStore::new(backend.store.clone()),
+        known: cx.new(|cx| KnownConnections::new(saved.connections, (list, bridge), cx)),
+    };
+    let Restored { tabs, unreadable } = saved.tabs;
+    let layout = watch::Sender::new(SavedLayout {
+        tabs: tabs.clone(),
+        ..SavedLayout::default()
+    });
+    let unfinished = Unfinished {
+        workers: services.workers.clone(),
+        connections: services.connections.clone(),
+        saving: save_tabs((backend.store, tabs, layout.subscribe()), bridge, cx),
+    };
+    unfinished.finish_on_quit(bridge, cx);
+    main_window::init(layout, services, cx);
+    if !unreadable.is_empty() {
+        let error = AppError::TabsNotRestored(unreadable);
+        alert::show(error, Afterwards::KeepRunning, cx);
+    }
     menu_bar::show(cx)
 }
 
-fn close_on_quit(connections: Connections, cx: &App) {
-    cx.on_app_quit(move |_| {
-        let connections = connections.clone();
-        async move { connections.shut_down().await }
+fn save_tabs(
+    (store, saved, layout): (Store, Vec<SavedTab>, watch::Receiver<SavedLayout>),
+    bridge: &Bridge,
+    cx: &App,
+) -> Saving {
+    let finish = CancellationToken::new();
+    let (failures, mut failed) = mpsc::channel(1);
+    let saver = TabSaver {
+        tabs: Tabs::new(store),
+        saved,
+        layout,
+        finish: finish.clone(),
+        failures,
+    };
+    cx.spawn(async move |cx| {
+        while let Some(error) = failed.recv().await {
+            cx.update(|cx| {
+                alert::show(AppError::TabsNotSaved(error), Afterwards::KeepRunning, cx);
+            });
+        }
     })
     .detach();
+    Saving {
+        finish,
+        saved: bridge.run(saver.save_changes()),
+    }
 }
 
 fn open_window_on_request(requests: WindowRequests, bridge: &Bridge, cx: &App) {

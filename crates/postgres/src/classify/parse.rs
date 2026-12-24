@@ -37,9 +37,7 @@ pub(crate) fn read(source: &str) -> Vec<Parsed> {
 }
 
 fn split(source: &str) -> Option<Vec<(usize, &str)>> {
-    let is_bounded =
-        source.len() <= MAX_SOURCE_BYTES && longest_operator_run(source) <= MAX_OPERATOR_RUN;
-    if !is_bounded {
+    if source.len() > MAX_SOURCE_BYTES || !is_quick_to_scan(source) {
         return None;
     }
     let statements = pg_query::split_with_parser(source).ok()?;
@@ -52,12 +50,10 @@ fn split(source: &str) -> Option<Vec<(usize, &str)>> {
     )
 }
 
-fn longest_operator_run(source: &str) -> usize {
+pub(crate) fn is_quick_to_scan(source: &str) -> bool {
     source
         .split(|character| !OPERATOR_CHARACTERS.contains(character))
-        .map(str::len)
-        .max()
-        .unwrap_or(0)
+        .all(|run| run.len() <= MAX_OPERATOR_RUN)
 }
 
 /// Reads the statement by itself, because that is how the server gets it.
@@ -75,9 +71,7 @@ pub(crate) fn parse_one(statement: &str) -> Option<RawStmt> {
 
 /// Everything that is parsed into a tree goes through here, because of the limits.
 pub(crate) fn parse(sql: &str) -> Option<ParseResult> {
-    let is_bounded =
-        sql.len() <= MAX_STATEMENT_BYTES && longest_operator_run(sql) <= MAX_OPERATOR_RUN;
-    if !is_bounded {
+    if sql.len() > MAX_STATEMENT_BYTES || !is_quick_to_scan(sql) {
         return None;
     }
     let parsed = pg_query::parse(sql, ParserOptions::default()).ok()?;
