@@ -6,6 +6,8 @@ use time::{OffsetDateTime, UtcOffset};
 
 use crate::unfit::Unfit;
 
+const LABEL_LIMIT_CHARS: usize = 40;
+
 /// Writes a value the way it would be typed in a script.
 pub(crate) struct Shown<'a>(pub &'a Value);
 
@@ -126,6 +128,21 @@ fn utc_text(timestamp: OffsetDateTime) -> String {
         utc.minute(),
         utc.second(),
     )
+}
+
+/// One line of source. Characters that cannot be seen are written as escapes, so that a
+/// label cannot hide part of what ran.
+pub(crate) fn label(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let visible: String = words
+        .join(" ")
+        .chars()
+        .map(|c| match c {
+            '"' | '\'' | '\\' => c.to_string(),
+            _ => c.escape_debug().to_string(),
+        })
+        .collect();
+    shorten(&visible, LABEL_LIMIT_CHARS)
 }
 
 /// Cuts text to `limit` characters, ending in `…` when anything was left out.

@@ -1,14 +1,11 @@
 use std::{cell::RefCell, rc::Rc};
 
 use rquickjs::{
-    Ctx, Error, Exception, Function, JsLifetime, Object, Result, function::Constructor,
-    runtime::UserDataGuard,
+    Ctx, Error, Function, JsLifetime, Object, Result, function::Constructor, runtime::UserDataGuard,
 };
 
-use crate::{
-    host_class::HostPrototype,
-    rejections::Rejections,
-    session::{Session, Stopped},
+use super::{
+    host_class::HostPrototype, rejections::Rejections, session::Session,
     value_class::ValuePrototypes,
 };
 
@@ -146,9 +143,4 @@ impl<'js> Intrinsics<'js> {
     pub fn of<'a>(ctx: &'a Ctx<'js>) -> Result<UserDataGuard<'a, Self>> {
         ctx.userdata().ok_or(Error::Unknown)
     }
-}
-
-/// Ends the script. QuickJS does not let a script catch an internal error.
-pub(crate) fn throw_stopped(ctx: &Ctx<'_>, Stopped: Stopped) -> Error {
-    Exception::throw_internal(ctx, "the script was stopped")
 }

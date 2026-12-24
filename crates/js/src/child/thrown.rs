@@ -1,32 +1,36 @@
 use rquickjs::{Ctx, Error, Value as JsValue, function::This};
 
-use crate::{
-    error::ScriptError, intrinsics::Intrinsics, limits::MESSAGE_LIMIT_CHARS, position::Position,
-    read::display_text, show::shorten,
-};
+use super::{intrinsics::Intrinsics, read::display_text};
+use crate::{position::Position, wire::Failure};
 
 pub(crate) const SCRIPT_FILE: &str = "script";
 
 /// Turns what a script threw into an error that points at the user's source.
-pub(crate) fn thrown_error<'js>(
-    ctx: &Ctx<'js>,
-    thrown: &JsValue<'js>,
-    source: &str,
-) -> ScriptError {
+pub(crate) fn thrown_error<'js>(ctx: &Ctx<'js>, thrown: &JsValue<'js>, source: &str) -> Failure {
     if means_out_of_memory(thrown) {
-        return ScriptError::OutOfMemory;
+        return Failure::OutOfMemory;
     }
     match display_text(ctx, std::slice::from_ref(thrown)) {
-        Ok(message) => ScriptError::Thrown {
-            message: shorten(&message, MESSAGE_LIMIT_CHARS),
-            position: thrown_at(ctx, thrown, source),
+        Ok(message) => Failure::Thrown {
+            message,
+            offset: thrown_at(ctx, thrown, source).map(|position| position.offset),
         },
         Err(error) => engine_error(ctx, &error),
     }
 }
 
+impl Failure {
+    /// Points at `start` if it is an error of the script's with no place of its own.
+    pub fn or_at(mut self, start: usize) -> Self {
+        if let Self::Thrown { offset, .. } = &mut self {
+            offset.get_or_insert(start);
+        }
+        self
+    }
+}
+
 /// For a failure while the script's code or a host call runs.
-pub(crate) fn script_error(ctx: &Ctx<'_>, error: &Error, source: &str) -> ScriptError {
+pub(crate) fn script_error(ctx: &Ctx<'_>, error: &Error, source: &str) -> Failure {
     if error.is_exception() {
         thrown_error(ctx, &ctx.catch(), source)
     } else {
@@ -35,15 +39,14 @@ pub(crate) fn script_error(ctx: &Ctx<'_>, error: &Error, source: &str) -> Script
 }
 
 /// For failures outside the script's own code.
-pub(crate) fn engine_error(ctx: &Ctx<'_>, error: &Error) -> ScriptError {
+pub(crate) fn engine_error(ctx: &Ctx<'_>, error: &Error) -> Failure {
     if matches!(error, Error::Allocation) || means_out_of_memory(&ctx.catch()) {
-        ScriptError::OutOfMemory
+        Failure::OutOfMemory
     } else {
-        ScriptError::EngineFailed
+        Failure::EngineFailed
     }
 }
 
-/// The other error a script cannot catch is the session's stop, which the session reports.
 /// QuickJS throws null when it has no memory left for an error. A script that throws null
 /// itself is reported wrongly, which is the rarer case.
 fn means_out_of_memory(thrown: &JsValue<'_>) -> bool {
@@ -69,7 +72,7 @@ mod tests {
     use rquickjs::{Context, Error, Runtime, Value};
 
     use super::{engine_error, script_error};
-    use crate::error::ScriptError;
+    use crate::wire::Failure;
 
     /// How much memory is left when a script fills it up differs between machines, so no
     /// script gets here every time.
@@ -79,13 +82,10 @@ mod tests {
         context.with(|ctx| {
             let null = || Value::new_null(ctx.clone());
             let ended = engine_error(&ctx, &ctx.throw(null()));
-            assert_eq!(ended, ScriptError::OutOfMemory);
+            assert_eq!(ended, Failure::OutOfMemory);
             let ended = script_error(&ctx, &ctx.throw(null()), "");
-            assert_eq!(ended, ScriptError::OutOfMemory);
-            assert_eq!(
-                engine_error(&ctx, &Error::Unknown),
-                ScriptError::EngineFailed
-            );
+            assert_eq!(ended, Failure::OutOfMemory);
+            assert_eq!(engine_error(&ctx, &Error::Unknown), Failure::EngineFailed);
         });
     }
 }

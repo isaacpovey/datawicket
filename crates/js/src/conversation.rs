@@ -1,0 +1,218 @@
+use std::ops::Range;
+
+use datawicket_core::value::Value;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    net::{
+        UnixStream,
+        unix::{OwnedReadHalf, OwnedWriteHalf},
+    },
+    sync::mpsc::Sender,
+    time::timeout,
+};
+
+use crate::{
+    error::{ScriptError, StartError},
+    host::{Global, HostCall, HostError, Reply},
+    limits::{
+        ARGUMENT_LIMIT_BYTES, BUILD, LONGEST_MESSAGE, LONGEST_START, MESSAGE_LIMIT_BYTES,
+        MESSAGE_LIMIT_CHARS, OUTPUT_LIMIT_BYTES, VALUE_DEPTH_LIMIT,
+    },
+    objects::HostObjects,
+    position::Position,
+    run::ScriptEvent,
+    show::{cut_below, label, shorten},
+    unfit::Unfit,
+    wire::{
+        Broken, Failure, FromChild, Handle, LENGTH_BYTES, Question, Room, SentGlobal, SentReply,
+        ToChild, decode, frame,
+    },
+};
+
+/// The app's side of a script that runs in its own program.
+///
+/// It takes one message at a time and carries it out before it reads the next. So a refusal is
+/// final whatever the program sends after it: nobody reads that.
+pub(crate) struct Conversation<'a> {
+    source: &'a str,
+    events: &'a Sender<ScriptEvent>,
+    messages: BufReader<OwnedReadHalf>,
+    answers: OwnedWriteHalf,
+    objects: HostObjects,
+    output_left: usize,
+}
+
+impl From<Broken> for ScriptError {
+    fn from(Broken: Broken) -> Self {
+        Self::EngineFailed
+    }
+}
+
+impl<'a> Conversation<'a> {
+    pub fn over(socket: UnixStream, source: &'a str, events: &'a Sender<ScriptEvent>) -> Self {
+        let (messages, answers) = socket.into_split();
+        Self {
+            source,
+            events,
+            messages: BufReader::new(messages),
+            answers,
+            objects: HostObjects::default(),
+            output_left: OUTPUT_LIMIT_BYTES,
+        }
+    }
+
+    pub async fn hold(mut self, globals: Vec<Global>) -> Result<(), ScriptError> {
+        self.expect_greeting().await?;
+        let globals: Result<_, ScriptError> = globals
+            .into_iter()
+            .map(|global| {
+                Ok(match global {
+                    Global::Object { name, object } => SentGlobal::Object {
+                        name,
+                        object: self.objects.give(object)?,
+                    },
+                    Global::Functions(object) => SentGlobal::Functions(self.objects.give(object)?),
+                })
+            })
+            .collect();
+        let source = self.source.to_owned();
+        let globals = globals?;
+        self.send(&ToChild::Start { source, globals }).await?;
+        loop {
+            match self.next_message().await? {
+                FromChild::Hello(_) => return Err(Broken.into()),
+                FromChild::Call { object, question } => {
+                    let answer = self.call(object, question).await?;
+                    self.send(&ToChild::Answer(answer)).await?;
+                }
+                FromChild::Release(object) => self.objects.take_back(object)?,
+                FromChild::Print(text) => self.emit(ScriptEvent::Print(text)).await?,
+                FromChild::Result { label, value } => self.show(label, value).await?,
+                FromChild::HostResult { label, object } => {
+                    let answer = self.show_object(label, object).await?;
+                    self.send(&ToChild::Answer(answer)).await?;
+                }
+                FromChild::Finished(outcome) => {
+                    return outcome.map_err(|failure| self.explain(failure));
+                }
+            }
+        }
+    }
+
+    async fn expect_greeting(&mut self) -> Result<(), StartError> {
+        match timeout(LONGEST_START, self.next_message()).await {
+            Ok(Ok(FromChild::Hello(build))) if build == BUILD => Ok(()),
+            Ok(Ok(FromChild::Hello(_))) => Err(StartError::OtherVersion),
+            Ok(Ok(_) | Err(Broken)) | Err(_) => Err(StartError::Failed),
+        }
+    }
+
+    /// Waits as long as the script computes, but not for the rest of a message.
+    async fn next_message(&mut self) -> Result<FromChild, Broken> {
+        let begun = self.messages.fill_buf().await.or(Err(Broken))?;
+        if begun.is_empty() {
+            return Err(Broken);
+        }
+        let content = timeout(LONGEST_MESSAGE, self.read_message()).await;
+        let room = Room {
+            bytes: ARGUMENT_LIMIT_BYTES,
+            levels: VALUE_DEPTH_LIMIT,
+        };
+        decode(&content.or(Err(Broken))??, room)
+    }
+
+    async fn read_message(&mut self) -> Result<Vec<u8>, Broken> {
+        let mut length = [0; LENGTH_BYTES];
+        let messages = &mut self.messages;
+        messages.read_exact(&mut length).await.or(Err(Broken))?;
+        let length = usize::from_le_bytes(length);
+        if length > MESSAGE_LIMIT_BYTES {
+            return Err(Broken);
+        }
+        let expected = u64::try_from(length).or(Err(Broken))?;
+        // Grows with what arrives, and not with what was announced
+        let mut content = Vec::new();
+        let mut rest = messages.take(expected);
+        rest.read_to_end(&mut content).await.or(Err(Broken))?;
+        (content.len() == length).then_some(content).ok_or(Broken)
+    }
+
+    async fn send(&mut self, message: &ToChild) -> Result<(), Broken> {
+        self.answers
+            .write_all(&frame(message))
+            .await
+            .or(Err(Broken))
+    }
+
+    async fn call(
+        &mut self,
+        object: Handle,
+        question: Question,
+    ) -> Result<Result<SentReply, String>, ScriptError> {
+        let (object, call) = self.objects.check(object, question)?;
+        Ok(Ok(match thrown_or_stopped(object.call(call).await)? {
+            Ok(Reply::Value(value)) => SentReply::Value(value),
+            Ok(Reply::Object(object)) => SentReply::Object(self.objects.give(object)?),
+            Ok(Reply::Undefined) => SentReply::Undefined,
+            Err(message) => return Ok(Err(message)),
+        }))
+    }
+
+    /// Shows what a host object left at the end of a script stands for, such as the rows of a
+    /// query. They do not pass through the script's program.
+    async fn show_object(
+        &mut self,
+        label: Range<usize>,
+        object: Handle,
+    ) -> Result<Result<SentReply, String>, ScriptError> {
+        let object = self.objects.get(object)?;
+        let call = HostCall {
+            method: object.class().result.ok_or(Broken)?,
+            arguments: Vec::new(),
+        };
+        let value = match thrown_or_stopped(object.call(call).await)? {
+            Ok(Reply::Value(value)) => cut_below(value, VALUE_DEPTH_LIMIT),
+            Ok(Reply::Object(object)) => Unfit::HostObject(object.class().name).into_shown(),
+            Ok(Reply::Undefined) => Unfit::Undefined.into_shown(),
+            Err(message) => return Ok(Err(message)),
+        };
+        self.show(label, value).await?;
+        Ok(Ok(SentReply::Undefined))
+    }
+
+    async fn show(&mut self, range: Range<usize>, value: Value) -> Result<(), ScriptError> {
+        let label = label(self.source.get(range).ok_or(Broken)?);
+        self.emit(ScriptEvent::Result { label, value }).await
+    }
+
+    async fn emit(&mut self, event: ScriptEvent) -> Result<(), ScriptError> {
+        let left = self.output_left.checked_sub(event.size());
+        self.output_left = left.ok_or(ScriptError::TooMuchOutput)?;
+        let sent = self.events.send(event).await;
+        sent.or(Err(ScriptError::Cancelled))
+    }
+
+    fn explain(&self, failure: Failure) -> ScriptError {
+        match failure {
+            Failure::Thrown { message, offset } => ScriptError::Thrown {
+                message: shorten(&message, MESSAGE_LIMIT_CHARS),
+                position: offset.and_then(|offset| Position::at(self.source, offset)),
+            },
+            Failure::NeverSettles => ScriptError::NeverSettles,
+            Failure::OutOfMemory => ScriptError::OutOfMemory,
+            Failure::TooMuchOutput => ScriptError::TooMuchOutput,
+            Failure::EngineFailed => ScriptError::EngineFailed,
+        }
+    }
+}
+
+/// The inner error is for the script, the outer one ends it.
+fn thrown_or_stopped(
+    reply: Result<Reply, HostError>,
+) -> Result<Result<Reply, String>, ScriptError> {
+    match reply {
+        Ok(reply) => Ok(Ok(reply)),
+        Err(HostError::Throw(message)) => Ok(Err(message)),
+        Err(HostError::Stop(reason)) => Err(ScriptError::StoppedByHost(reason)),
+    }
+}

@@ -1,28 +1,24 @@
-//! Runs JavaScript in QuickJS. The host supplies the objects a script can reach.
+//! Runs JavaScript in QuickJS, in a program of its own. The host supplies the objects a script
+//! can reach, and they stay in the app.
 
+mod child;
+mod conversation;
 mod error;
 mod host;
-mod host_class;
-mod host_objects;
-mod intrinsics;
 mod lexing;
 mod limits;
+mod objects;
 mod position;
-mod read;
-mod rejections;
-mod report;
+mod program;
 mod run;
 mod scan;
-mod script;
-mod session;
 mod show;
-mod statements;
-mod thrown;
 mod unfit;
-mod value_class;
-mod write;
+mod wire;
 
-pub use error::ScriptError;
+#[doc(hidden)]
+pub use child::serve_script;
+pub use error::{ScriptError, StartError};
 pub use host::{Global, HostCall, HostClass, HostError, HostObject, Method, Reply};
 pub use limits::SOURCE_LIMIT_BYTES;
 pub use position::Position;

@@ -207,9 +207,9 @@ impl Script {
             | ScriptError::OutOfMemory
             | ScriptError::SourceTooLong
             | ScriptError::TooMuchOutput => query(None)(error.to_string()),
-            ScriptError::TooManyScripts | ScriptError::EngineFailed => {
-                EngineError::Driver(error.to_string())
-            }
+            ScriptError::TooManyScripts
+            | ScriptError::EngineFailed
+            | ScriptError::NotStarted(_) => EngineError::Driver(error.to_string()),
             ScriptError::Cancelled | ScriptError::StoppedByHost(EngineError::Cancelled) => {
                 match self.closed.is_cancelled() {
                     true => EngineError::Lost,

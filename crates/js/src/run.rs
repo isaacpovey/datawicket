@@ -1,28 +1,25 @@
-use std::{rc::Rc, sync::Arc, thread, time::Duration};
+use std::{path::PathBuf, time::Duration};
 
 use datawicket_core::value::Value;
 use tokio::{
-    runtime::Handle,
     select,
     sync::{
-        Semaphore, SetOnce,
+        Semaphore,
         mpsc::{self, Sender},
-        oneshot,
     },
-    time::{Instant, sleep},
+    time::sleep,
 };
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    error::ScriptError,
+    conversation::Conversation,
+    error::{ScriptError, StartError},
     host::Global,
-    host_objects::HostObjects,
-    limits::{EVENT_BUFFER, LIVE_THREAD_LIMIT, STOP_GRACE, THREAD_STACK_BYTES},
-    script::Script,
-    session::{Session, Watch},
+    limits::{EVENT_BUFFER, LIVE_SCRIPT_LIMIT, SOURCE_LIMIT_BYTES},
+    program::{ScriptProgram, installed_program},
 };
 
-static FREE_THREADS: Semaphore = Semaphore::const_new(LIVE_THREAD_LIMIT);
+static SLOTS: Semaphore = Semaphore::const_new(LIVE_SCRIPT_LIMIT);
 
 pub struct ScriptRequest {
     pub source: String,
@@ -58,72 +55,56 @@ impl ScriptEvent {
     }
 }
 
-/// Runs a script on a thread of its own. Dropping the receiver cancels it.
+/// Runs a script in a program of its own. Dropping the receiver cancels it.
 ///
-/// The stream always ends within moments of a cancel or timeout. The thread normally does
-/// too, but a few built-ins, such as a search through very long text, cannot be interrupted.
-/// Such a thread can no longer reach the host and holds none of its objects, but it uses a
-/// processor and counts as a live script until the built-in returns.
+/// The program is killed when the script ends in any way, and is normally gone before the last
+/// event is sent. The host objects are let go of by then too.
 ///
 /// # Panics
 ///
-/// Outside a Tokio runtime with time enabled.
+/// Outside a Tokio runtime with time and I/O enabled.
 pub fn run(request: ScriptRequest) -> mpsc::Receiver<ScriptEvent> {
+    run_in(installed_program(), request)
+}
+
+pub(crate) fn run_in(
+    program: Result<PathBuf, StartError>,
+    request: ScriptRequest,
+) -> mpsc::Receiver<ScriptEvent> {
     let (events, receiver) = mpsc::channel(EVENT_BUFFER);
-    tokio::spawn(supervise(request, events));
+    tokio::spawn(async move {
+        // Reserved first, so a full channel cannot hold back the last event
+        let Ok(last_event) = events.clone().reserve_owned().await else {
+            return;
+        };
+        let outcome = conduct(program, request, &events).await;
+        last_event.send(ScriptEvent::Finished(outcome));
+    });
     receiver
 }
 
-async fn supervise(request: ScriptRequest, events: Sender<ScriptEvent>) {
-    // Reserved first, so a full channel cannot hold back the last event
-    let Ok(last_event) = events.clone().reserve_owned().await else {
-        return;
-    };
-    let watch = Watch {
-        cancel: request.cancel,
-        started: Instant::now(),
-        time_limit: request.time_limit,
-        events: events.downgrade(),
-        stopped: Arc::new(SetOnce::new()),
-        objects: Arc::new(HostObjects::new()),
-    };
-    let script = Script {
-        source: request.source,
-        globals: request.globals,
-    };
-    let result = select! {
-        result = run_on_thread(script, watch.clone()) => result,
-        reason = overdue(&watch) => Err(reason),
-    };
-    last_event.send(ScriptEvent::Finished(result));
-}
-
-async fn run_on_thread(script: Script, watch: Watch) -> Result<(), ScriptError> {
-    let Ok(thread) = FREE_THREADS.try_acquire() else {
+async fn conduct(
+    program: Result<PathBuf, StartError>,
+    request: ScriptRequest,
+    events: &Sender<ScriptEvent>,
+) -> Result<(), ScriptError> {
+    if request.source.len() > SOURCE_LIMIT_BYTES {
+        return Err(ScriptError::SourceTooLong);
+    }
+    let Ok(slot) = SLOTS.try_acquire() else {
         return Err(ScriptError::TooManyScripts);
     };
-    let runtime = Handle::current();
-    let (ended, result) = oneshot::channel();
-    thread::Builder::new()
-        .name("script".to_owned())
-        .stack_size(THREAD_STACK_BYTES)
-        .spawn(move || {
-            let session = Rc::new(Session::new(watch, runtime));
-            let result = script.run(&session);
-            drop(thread);
-            // Nobody waits for the result once the grace period is over
-            drop(ended.send(session.outcome(result)));
-        })
-        .map_err(|_io| ScriptError::EngineFailed)?;
-    result
-        .await
-        // The thread panicked
-        .unwrap_or(Err(ScriptError::EngineFailed))
-}
-
-async fn overdue(watch: &Watch) -> ScriptError {
-    let reason = watch.until_stopped().await;
-    sleep(STOP_GRACE).await;
-    watch.objects.close();
-    reason
+    let out_of_time = sleep(request.time_limit);
+    let (mut program, socket) = ScriptProgram::start(&program?)?;
+    let conversation = Conversation::over(socket, &request.source, events);
+    let outcome = select! {
+        biased;
+        () = request.cancel.cancelled() => Err(ScriptError::Cancelled),
+        () = events.closed() => Err(ScriptError::Cancelled),
+        () = out_of_time => Err(ScriptError::TimedOut(request.time_limit)),
+        outcome = conversation.hold(request.globals) => outcome,
+        () = program.until_long_gone() => Err(ScriptError::EngineFailed),
+    };
+    program.end(slot).await;
+    outcome
 }

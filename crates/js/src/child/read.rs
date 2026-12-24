@@ -6,14 +6,17 @@ use rquickjs::{
 };
 use time::OffsetDateTime;
 
-use crate::{
-    error::ScriptError,
+use super::{
     host_class::HostHandle,
-    intrinsics::{Intrinsics, throw_stopped},
-    limits::VALUE_DEPTH_LIMIT,
-    show::{BoundedText, Shown},
-    unfit::{ReadError, Step, Unfit},
+    intrinsics::Intrinsics,
+    read_error::{ReadError, Step},
     value_class::ValueObject,
+};
+use crate::{
+    limits::{OUTPUT_LIMIT_BYTES, VALUE_DEPTH_LIMIT},
+    show::{BoundedText, Shown},
+    unfit::Unfit,
+    wire::Failure,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -77,10 +80,9 @@ pub(crate) fn display_text<'js>(
     ctx: &Ctx<'js>,
     values: &[JsValue<'js>],
 ) -> rquickjs::Result<String> {
-    let intrinsics = Intrinsics::of(ctx)?;
     let mut line = BoundedText {
         text: String::new(),
-        limit: intrinsics.session.output_left(),
+        limit: OUTPUT_LIMIT_BYTES,
     };
     for (index, value) in values.iter().enumerate() {
         let separator = if index == 0 { "" } else { " " };
@@ -100,7 +102,7 @@ fn throw_undisplayed(ctx: &Ctx<'_>, error: ReadError) -> Error {
         return error.throw(ctx, "value");
     }
     match Intrinsics::of(ctx) {
-        Ok(intrinsics) => throw_stopped(ctx, intrinsics.session.stop(ScriptError::TooMuchOutput)),
+        Ok(intrinsics) => intrinsics.session.finish(Err(Failure::TooMuchOutput)),
         Err(error) => error,
     }
 }
@@ -111,16 +113,12 @@ impl<'a, 'js> Reader<'a, 'js> {
             ctx,
             intrinsics,
             purpose,
-            output_left: intrinsics.session.output_left(),
+            output_left: OUTPUT_LIMIT_BYTES,
             ancestors: Vec::new(),
         }
     }
 
     fn read(&mut self, value: &JsValue<'js>) -> Result<Value, ReadError> {
-        self.intrinsics
-            .session
-            .check()
-            .map_err(ReadError::Stopped)?;
         self.spend(size_of::<Value>())?;
         match (self.purpose, self.read_exact(value)) {
             (Purpose::Display, Err(ReadError::Unfit { reason, .. })) => self.shown(reason),

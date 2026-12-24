@@ -20,8 +20,7 @@ pub enum ScriptError {
     OutOfMemory,
     #[error("the script is too long")]
     SourceTooLong,
-    /// Nothing ran. Threads of stopped scripts count for as long as they are stuck in a
-    /// built-in that cannot be interrupted.
+    /// Nothing ran.
     #[error("too many scripts are running")]
     TooManyScripts,
     #[error("the script printed or returned too much")]
@@ -32,18 +31,24 @@ pub enum ScriptError {
     TimedOut(Duration),
     #[error(transparent)]
     StoppedByHost(EngineError),
+    /// The script's program crashed, or said something it never says while it works.
     #[error("the script engine failed")]
     EngineFailed,
+    #[error(transparent)]
+    NotStarted(#[from] StartError),
 }
 
-impl ScriptError {
-    /// Points at `offset` if it is an error of the script's with no place of its own.
-    pub(crate) fn or_at(mut self, source: &str, offset: usize) -> Self {
-        if let Self::Thrown { position, .. } = &mut self
-            && position.is_none()
-        {
-            *position = Position::at(source, offset);
-        }
-        self
-    }
+/// Nothing ran, and no script will until this is put right.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum StartError {
+    #[error(
+        "the program that runs scripts is missing. Reinstall DataWicket, or run `cargo build -p datawicket-js` in a checkout"
+    )]
+    Missing,
+    #[error("the program that runs scripts could not be started, or ended at once")]
+    Failed,
+    #[error(
+        "the program that runs scripts belongs to another version. Restart DataWicket, or run `cargo build -p datawicket-js` in a checkout"
+    )]
+    OtherVersion,
 }
