@@ -207,6 +207,22 @@ mod tests {
         assert_eq!(arrived.offset(), moment.offset());
     }
 
+    /// The memory of a message is counted by what its lists hold, so they must hold no more.
+    #[test]
+    fn a_list_takes_no_more_memory_than_its_items() {
+        for length in [1, 3, 5] {
+            let items = vec![Value::Null; length];
+            let fields = vec![(String::new(), Value::Null); length];
+            let Value::Array(items) = sent(Value::Array(items)) else {
+                panic!("expected a list");
+            };
+            let Value::Document(fields) = sent(Value::Document(fields)) else {
+                panic!("expected a document");
+            };
+            assert_eq!([items.capacity(), fields.capacity()], [length; 2]);
+        }
+    }
+
     #[test]
     fn numbers_keep_every_bit() {
         for number in [-0.0, f64::NAN, -f64::NAN] {

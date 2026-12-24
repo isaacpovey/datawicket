@@ -131,8 +131,8 @@ impl<'a> Decoder<'a> {
     ) -> Result<Vec<T>, Broken> {
         let count = self.length()?;
         self.spend(count.checked_mul(size_of::<T>()).ok_or(Broken)?)?;
-        // Not reserved: a sender can claim many items and send none
-        let mut items = Vec::new();
+        // A list that grows takes more than was counted for it
+        let mut items = Vec::with_capacity(count);
         for _ in 0..count {
             items.push(decode(self)?);
         }
