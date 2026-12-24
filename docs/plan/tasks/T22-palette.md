@@ -23,6 +23,17 @@
 **Where the mock-up does not hold**
 - The hints at the bottom name what the keys do now, so "open data" reads "show in sidebar" until T20, and "structure" is missing until T21.
 
+## Known limits
+
+The names of all connections stay in memory while the app runs. Measured with ten connections and six columns for each table (release build, Apple M3 Pro):
+
+| Tables in each connection | Added memory | Time to load all ten |
+|---|---|---|
+| 500 (normal) | 9 MB | 0.02 s |
+| 50,000 (extreme) | 360 MB | 1.6 s |
+
+Letting go of the names while no window is open is a separate issue.
+
 ## Done when
 
 - [ ] Matches the mock-up in both themes.

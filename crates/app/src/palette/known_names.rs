@@ -124,12 +124,12 @@ fn follow_one(
     let mut names = source.bridge.stream(|sender| {
         let source = source.clone();
         async move {
-            let Some(names) = source.saved_names((id, saved)).await.transpose() else {
-                return source.fetch_when_opened(id, sender).await;
-            };
-            if sender.send(names).await.is_ok() {
-                source.fetch_when_opened(id, sender).await;
+            if let Some(names) = source.saved_names((id, saved)).await.transpose()
+                && sender.send(names).await.is_err()
+            {
+                return;
             }
+            source.fetch_when_opened(id, sender).await;
         }
     });
     cx.spawn(async move |known, cx| {

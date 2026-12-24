@@ -82,6 +82,11 @@ impl Names {
         }
         names.folded = folded(&names.text);
         names.objects = objects.into_iter().map(|it| it.object).collect();
+        // They stay for as long as the app runs, and up to half of what they hold is spare.
+        names.text.shrink_to_fit();
+        names.folded.shrink_to_fit();
+        names.lines.shrink_to_fit();
+        names.objects.shrink_to_fit();
         names
     }
 
