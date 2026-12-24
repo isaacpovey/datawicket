@@ -113,7 +113,8 @@ pub trait Session: Send + Sync {
     async fn run(&self, request: RunRequest) -> Result<RunHandle, EngineError>;
 
     /// Counts and samples what a change would touch. Never changes data.
-    async fn preview(&self, operation: &Operation) -> Result<Preview, EngineError>;
+    /// Calls `gate.admit` before every query it builds.
+    async fn preview(&self, request: PreviewRequest) -> Result<Preview, EngineError>;
 
     fn plan_edits(&self, edits: &[RowEdit]) -> Result<Vec<PlannedEdit>, EngineError>;
 
@@ -138,6 +139,11 @@ pub struct Prepared {
     /// False for scripts, where later operations depend on earlier results.
     /// The gate sees the real operations while the script runs.
     pub complete: bool,
+}
+
+pub struct PreviewRequest {
+    pub operation: Operation,
+    pub gate: Arc<dyn Gate>,
 }
 
 pub struct EditRequest {

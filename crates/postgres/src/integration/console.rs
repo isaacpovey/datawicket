@@ -1,7 +1,7 @@
 use std::{
     num::NonZeroU64,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
@@ -24,37 +24,7 @@ use secrecy::SecretString;
 use tokio_util::sync::CancellationToken;
 
 use super::server::{PASSWORD, Server, USER};
-use crate::{
-    PostgresEngine,
-    classify::{AssumeHighRisk, Classified, Classifier},
-};
-
-/// Splits at every `;` outside `$$`, which is enough for these tests until #11.
-struct SplitAtSemicolons;
-
-#[async_trait]
-impl Classifier for SplitAtSemicolons {
-    async fn classify(&self, source: &str) -> Result<Vec<Classified>, EngineError> {
-        let ends = source
-            .match_indices(';')
-            .map(|(at, _)| at + 1)
-            .filter(|end| source[..*end].matches("$$").count().is_multiple_of(2))
-            .chain([source.len()]);
-        let mut statements = vec![];
-        let mut start = 0;
-        for end in ends {
-            let classified = AssumeHighRisk.classify(&source[start..end]).await?;
-            statements.extend(
-                classified
-                    .into_iter()
-                    .filter(|statement| !statement.operation.source.trim().is_empty())
-                    .map(|statement| Classified { start, ..statement }),
-            );
-            start = end;
-        }
-        Ok(statements)
-    }
-}
+use crate::PostgresEngine;
 
 pub struct FixedPassword {
     password: &'static str,
@@ -88,6 +58,37 @@ pub struct AllowEverything;
 impl Gate for AllowEverything {
     async fn admit(&self, _operation: &Operation) -> Result<(), Refusal> {
         Ok(())
+    }
+}
+
+/// Refuses everything after the first few.
+pub struct Admits {
+    first: usize,
+    asked: Mutex<Vec<Operation>>,
+}
+
+impl Admits {
+    pub fn first(first: usize) -> Arc<Self> {
+        Arc::new(Self {
+            first,
+            asked: Mutex::default(),
+        })
+    }
+
+    pub fn asked(&self) -> Vec<Operation> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl Gate for Admits {
+    async fn admit(&self, operation: &Operation) -> Result<(), Refusal> {
+        let mut asked = self.asked.lock().unwrap();
+        asked.push(operation.clone());
+        match asked.len() <= self.first {
+            true => Ok(()),
+            false => Err(Refusal::Denied),
+        }
     }
 }
 
@@ -133,7 +134,7 @@ impl Console {
     }
 
     pub async fn connect(request: ConnectRequest) -> Result<Self, EngineError> {
-        let engine = PostgresEngine::with_classifier(Arc::new(SplitAtSemicolons));
+        let engine = PostgresEngine::default();
         Ok(Self {
             session: engine.connect(request).await?,
             tab: TabId::generate(),

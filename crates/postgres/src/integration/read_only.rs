@@ -2,6 +2,7 @@ use datawicket_core::{
     engine::{EngineError, RunRequest},
     value::Value,
 };
+use tokio_postgres::error::SqlState;
 
 use super::{
     console::{Console, Outcome},
@@ -14,8 +15,6 @@ on_each_version!(
     no_way_out_of_the_transaction,
     no_transaction_of_the_user,
 );
-
-const READ_ONLY_TRANSACTION: &str = "25006";
 
 impl Console {
     /// The gate of a request allows everything.
@@ -46,7 +45,7 @@ async fn the_server_refuses_writes(server: Server) {
     ] {
         assert_eq!(
             console.read(source).await.code(),
-            READ_ONLY_TRANSACTION,
+            SqlState::READ_ONLY_SQL_TRANSACTION.code(),
             "{source}"
         );
         assert_eq!(

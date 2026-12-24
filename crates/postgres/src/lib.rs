@@ -1,15 +1,21 @@
 mod classify;
 mod connection;
 mod decode;
+mod edits;
+mod encode;
 mod engine;
 mod error;
 mod outbox;
+mod preview;
 mod reader;
 mod rows;
 mod run;
 mod session;
 mod tab;
+mod table;
+mod time_limit;
 mod tls;
+mod tree;
 mod url;
 
 #[cfg(test)]

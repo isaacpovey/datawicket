@@ -1,6 +1,6 @@
 use std::{error::Error, io, time::Duration};
 
-use datawicket_core::engine::EngineError;
+use datawicket_core::engine::{EngineError, Refusal};
 use tokio_postgres::error::{DbError, ErrorPosition, Severity, SqlState};
 
 #[derive(Debug, thiserror::Error)]
@@ -19,6 +19,37 @@ pub(crate) enum PostgresError {
     Parameters,
     #[error("the server lost the query's portal")]
     MissingPortal,
+    #[error("SQL that cannot be written again")]
+    NotRebuilt,
+    #[error("{0}")]
+    NotEditable(&'static str),
+    #[error("the row is not what it was")]
+    Conflict,
+    #[error(transparent)]
+    Refused(#[from] Refusal),
+}
+
+/// For queries the user did not write. The time limit was given to the server as
+/// `statement_timeout`.
+pub(crate) fn during_own_query(error: &PostgresError, time_limit: Duration) -> EngineError {
+    if let PostgresError::Server(error) = error
+        && error.code() == Some(&SqlState::QUERY_CANCELED)
+    {
+        return EngineError::TimedOut(time_limit);
+    }
+    let error = error.during(&Attempt {
+        source: "",
+        start: 0,
+        time_limit,
+    });
+    let EngineError::Query { message, code, .. } = error else {
+        return error;
+    };
+    EngineError::Query {
+        message,
+        code,
+        position: None,
+    }
 }
 
 /// Where and when a statement ran, to make sense of what the server says about it.
@@ -34,7 +65,14 @@ impl PostgresError {
     pub(crate) fn leaves_connection_usable(&self) -> bool {
         match self {
             Self::Server(error) => error.as_db_error().is_some_and(|error| !is_fatal(error)),
-            Self::Cancelled | Self::TimedOut | Self::OpenTransaction | Self::Parameters => true,
+            Self::Cancelled
+            | Self::TimedOut
+            | Self::OpenTransaction
+            | Self::Parameters
+            | Self::NotRebuilt
+            | Self::NotEditable(_)
+            | Self::Conflict
+            | Self::Refused(_) => true,
             Self::Unresponsive | Self::MissingPortal => false,
         }
     }
@@ -48,7 +86,11 @@ impl PostgresError {
             Self::Cancelled => EngineError::Cancelled,
             Self::TimedOut => EngineError::TimedOut(attempt.time_limit),
             Self::Unresponsive => EngineError::Lost,
-            Self::OpenTransaction | Self::Parameters => EngineError::Unsupported(self.to_string()),
+            Self::OpenTransaction | Self::Parameters | Self::NotRebuilt | Self::NotEditable(_) => {
+                EngineError::Unsupported(self.to_string())
+            }
+            Self::Conflict => EngineError::EditConflict,
+            Self::Refused(refusal) => EngineError::Refused(refusal.clone()),
             Self::MissingPortal => EngineError::Driver(self.to_string()),
         }
     }

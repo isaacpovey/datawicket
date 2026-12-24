@@ -11,10 +11,9 @@ use datawicket_core::{
     connection::{Route, SignIn, TabId, Target},
     edit::{PlannedEdit, RowEdit},
     engine::{
-        ConnectRequest, EditRequest, EngineError, Prepared, Preview, RunHandle, RunRequest,
-        ServerInfo, Session, SpecError,
+        ConnectRequest, EditRequest, EngineError, Prepared, Preview, PreviewRequest, RunHandle,
+        RunRequest, ServerInfo, Session, SpecError,
     },
-    operation::Operation,
 };
 use mongodb::{
     Client,
@@ -232,7 +231,7 @@ impl Session for MongoSession {
         unsupported("scripts")
     }
 
-    async fn preview(&self, _operation: &Operation) -> Result<Preview, EngineError> {
+    async fn preview(&self, _request: PreviewRequest) -> Result<Preview, EngineError> {
         unsupported("previews")
     }
 

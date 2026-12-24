@@ -1,12 +1,20 @@
 //! Tests against real servers. They need Docker.
 
 mod console;
+mod edited_values;
+mod edits;
+mod generated;
+mod in_session;
+mod labels;
 mod memory;
 mod notices;
+mod preview;
+mod preview_bounds;
 mod read_only;
 mod run;
 mod server;
 mod sign_in;
+mod stale_edits;
 mod statement;
 mod tls;
 mod types;

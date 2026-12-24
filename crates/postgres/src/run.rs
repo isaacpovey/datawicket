@@ -14,7 +14,7 @@ use tokio_postgres::{
 use uuid::Uuid;
 
 use crate::{
-    classify::{Classified, Classifier},
+    classify::{Parsed, statements},
     connection::{CONNECT_TIMEOUT, Connection, Link},
     decode::type_name,
     error::{Attempt, PostgresError},
@@ -31,10 +31,9 @@ impl Run {
     pub(crate) async fn on(
         mut self,
         connection: &mut Connection,
-        classifier: &dyn Classifier,
     ) -> Result<RunSummary, EngineError> {
         let started = Instant::now();
-        let statements = classifier.classify(&self.request.source).await?;
+        let statements = statements(self.request.source.clone()).await;
         let mut runner = Runner {
             request: &self.request,
             reader: &mut self.reader,
@@ -87,8 +86,11 @@ impl Runner<'_> {
     async fn run(
         &mut self,
         client: &mut Client,
-        (index, Classified { operation, start }): (usize, Classified),
+        (index, statement): (usize, Parsed),
     ) -> Result<(), EngineError> {
+        self.time_left = self.request.limits.time;
+        let start = statement.start;
+        let operation = self.label(client, statement).await?;
         self.admit(&operation).await?;
         let source = operation.source.clone();
         self.reader
@@ -98,18 +100,7 @@ impl Runner<'_> {
         let started = Instant::now();
         self.time_left = self.request.limits.time;
         let outcome = self.execute(client, &source).await;
-        if let Err(error) = &outcome
-            && !error.leaves_connection_usable()
-        {
-            self.link.cut();
-        }
-        let affected = outcome.map_err(|error| {
-            error.during(&Attempt {
-                source: &source,
-                start,
-                time_limit: self.request.limits.time,
-            })
-        })?;
+        let affected = outcome.map_err(|error| self.fail(&error, (&source, start)))?;
         let took = started.elapsed();
         self.reader
             .report(RunEvent::OperationDone {
@@ -119,6 +110,29 @@ impl Runner<'_> {
             })
             .await;
         Ok(())
+    }
+
+    /// The connection is the one that runs the statement, after the statements before it.
+    async fn label(
+        &mut self,
+        client: &Client,
+        statement: Parsed,
+    ) -> Result<Operation, EngineError> {
+        let start = statement.start;
+        self.watch(Notices::Drop, statement.label(client))
+            .await
+            .map_err(|error| self.fail(&error, ("", start)))
+    }
+
+    fn fail(&mut self, error: &PostgresError, (source, start): (&str, usize)) -> EngineError {
+        if !error.leaves_connection_usable() {
+            self.link.cut();
+        }
+        error.during(&Attempt {
+            source,
+            start,
+            time_limit: self.request.limits.time,
+        })
     }
 
     async fn admit(&self, operation: &Operation) -> Result<(), EngineError> {
