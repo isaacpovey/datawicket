@@ -12,11 +12,12 @@ use gpui_component::ThemeStyled;
 use super::{
     Suggestion,
     card::{Card, Part},
-    completion::{Completion, List},
+    completion::Completion,
     keys::{
         AcceptSuggestion, CONTEXT, CONTEXT_WITH_LIST, CloseSuggestions, NextSuggestion,
         PreviousSuggestion, ShowSuggestions,
     },
+    list::List,
     typing::Reason,
 };
 use crate::search_list::Step;
@@ -129,11 +130,25 @@ impl Completion {
         let shown = list.found.len().min(MOST_ROWS);
         let height = std::iter::repeat_n(ROW_HEIGHT, shown).sum::<Pixels>();
         let rows = div()
-            .flex_none()
-            .w(width(&list.found))
             .p(LIST_PADDING)
             .child(rows.track_scroll(&list.scroll).h(height));
         let line = cx.tokens().line;
+        let note = list.note.clone().map(|note| {
+            div()
+                .px(px(16.))
+                .py(px(8.))
+                .border_t_1()
+                .border_color(line)
+                .text_size(px(11.5))
+                .text_color(cx.tokens().dim)
+                .truncate()
+                .child(note)
+        });
+        let rows = div()
+            .flex_none()
+            .w(width(&list.found))
+            .child(rows)
+            .children(note);
         let popup = div()
             .flex()
             .child(rows)

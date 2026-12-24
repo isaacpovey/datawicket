@@ -19,6 +19,7 @@ mod script_view;
 mod statement;
 #[cfg(test)]
 mod tests;
+mod underline;
 mod view;
 mod words;
 mod work;
@@ -61,10 +62,11 @@ use self::{
     problem::Problem,
     results::Results,
     runner::{Runner, session_key},
+    underline::Failed,
     work::Work,
 };
 use crate::{
-    complete::{Completion, Names, OpenTable, Stale},
+    complete::{Completion, HintsChanged, Names, OpenTable, Stale},
     error::AppError,
     grid::{Csv, Formats, Grid, Json, Layout, TabSeparated},
     playground::{Layout as DocumentsAs, Script},
@@ -92,6 +94,7 @@ pub struct Console {
     work: Option<Work>,
     shown: Option<Shown>,
     problem: Option<Problem>,
+    failed: Option<Failed>,
     /// Said beside the result until the next run.
     exported: Option<String>,
     layout: Layout,
@@ -100,7 +103,7 @@ pub struct Console {
     split: Entity<ResizableState>,
     /// What the runs since the last look at the names may have changed.
     stale: Stale,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 6],
     _writes_changed: Task<()>,
 }
 
@@ -115,8 +118,7 @@ struct Link {
     access: Access,
     runner: Runner,
     state: watch::Receiver<ConnectionState>,
-    /// Only for languages with suggestions.
-    names: Option<Entity<Names>>,
+    names: Entity<Names>,
     _changes: [Task<()>; 2],
 }
 
@@ -184,6 +186,9 @@ impl Console {
         let tables = cx.subscribe(&completion, |console, _, OpenTable(table), cx| {
             console.open_table(table.clone(), cx);
         });
+        let hints = cx.subscribe(&completion, |console, _, _: &HintsChanged, cx| {
+            console.underline(cx);
+        });
         let writes = Writes::default();
         let mut console = Self {
             services,
@@ -199,17 +204,15 @@ impl Console {
             work: None,
             shown: None,
             problem: None,
+            failed: None,
             exported: None,
             layout: Layout::Table,
             documents_as: DocumentsAs::Tree,
             split: cx.new(|_| ResizableState::default()),
-            _subscriptions: [edits, known, queries, suggestions, tables],
+            _subscriptions: [edits, known, queries, suggestions, tables, hints],
         };
         if let Some(connection) = saved.connection {
-            console.connect_to(connection, cx);
-            if let Some(link) = &mut console.link {
-                link.database = saved.database.clone();
-            }
+            console.connect_to((connection, saved.database.clone()), cx);
         }
         console
     }
@@ -291,6 +294,7 @@ impl Console {
 
     fn text_changed(&mut self, cx: &mut Context<Self>) {
         self.revision += 1;
+        self.failed = None;
         self.editor.update(cx, |editor, _| {
             if let Some(diagnostics) = editor.diagnostics_mut() {
                 diagnostics.clear();
@@ -309,11 +313,13 @@ impl Console {
         match known.read(cx).find(id) {
             Some(now) if is_same_place(&link.connection, &now.saved) => {}
             Some(_) => {
-                let was_working = self.work.is_some();
+                let changed = Problem::connection_changed();
+                // The run can have ended because of this change before it was known here
+                let was_stopped = self.work.is_some() || self.problem.as_ref() == Some(&changed);
                 self.clear();
-                self.connect_to(id, cx);
+                self.connect_to((id, None), cx);
                 cx.emit(ContentChanged);
-                self.problem = was_working.then(Problem::connection_changed);
+                self.problem = was_stopped.then_some(changed);
             }
             None => {
                 self.link = None;
@@ -335,7 +341,7 @@ impl Console {
             return;
         }
         self.clear();
-        self.connect_to(connection, cx);
+        self.connect_to((connection, None), cx);
         cx.emit(ContentChanged);
         cx.notify();
     }
@@ -349,7 +355,11 @@ impl Console {
     }
 
     /// Nothing is opened before the first run.
-    fn connect_to(&mut self, connection: ConnectionId, cx: &mut Context<Self>) {
+    fn connect_to(
+        &mut self,
+        (connection, database): (ConnectionId, Option<String>),
+        cx: &mut Context<Self>,
+    ) {
         let Some(known) = self.services.known.read(cx).find(connection) else {
             return;
         };
@@ -361,19 +371,15 @@ impl Console {
         let runner = Runner::start(&self.services, connection.clone(), self.writes.clone());
         let state = self.services.connections.state(session_key(&connection));
         let suggested = &self.services.suggested;
-        let names = match language {
-            Language::Sql => Some(suggested.update(cx, |all, cx| all.on(&connection, cx))),
-            Language::JavaScript => None,
-        };
+        let names = suggested.update(cx, |all, cx| all.on((&connection, language), cx));
         self.stale = Stale::Usage;
         self.completion.update(cx, |completion, cx| {
-            completion.set_language(language);
-            completion.suggest_from(names.clone(), cx);
+            completion.suggest_from(Some(names.clone()), cx);
         });
         self.link = Some(Link {
             access: Access::at_first(connection.environment),
             connection,
-            database: None,
+            database,
             databases: vec![],
             _changes: [
                 redraw_on_change(state.clone(), cx),
@@ -383,6 +389,7 @@ impl Console {
             state,
             names,
         });
+        self.suggest_in_database(cx);
     }
 
     fn returns(&self, cx: &App) -> Returns {

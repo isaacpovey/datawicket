@@ -118,6 +118,9 @@ fn editor_colors(tokens: &Tokens) -> Result<HighlightThemeStyle, serde_json::Err
         "editor.active_line_number": tokens.text.to_hex(),
         "error": tokens.red.to_hex(),
         "warning": tokens.amber.to_hex(),
+        "hint": tokens.dim.to_hex(),
+        "hint.background": tokens.popover.to_hex(),
+        "hint.border": tokens.strong_line.to_hex(),
         "syntax": {
             "keyword": color(tokens.code_keyword),
             "string": color(tokens.code_string),

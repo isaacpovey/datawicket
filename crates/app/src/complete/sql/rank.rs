@@ -1,110 +1,39 @@
-use std::cmp::Reverse;
-
 use datawicket_postgres::written_name;
 
 use super::{
-    Usage,
     offer::{Offer, SubjectOf, Writes},
     word::WordAtCursor,
 };
 use crate::complete::{
     Insertion, Suggestion, SuggestionKind,
-    matching::{Fit, Typed},
+    matching::Typed,
+    rank::{self, Ranked, Usage, matched},
 };
 
-/// Nobody scrolls further than this.
-const MOST_SUGGESTIONS: usize = 200;
+impl Ranked for Offer<'_> {
+    fn kind(&self) -> SuggestionKind {
+        self.kind
+    }
 
-/// The smallest goes first.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-struct Rank {
-    group: Group,
-    fit: Fit,
-    kind: SuggestionKind,
-    reach: Reach,
-    /// The most used goes first.
-    usage: Reverse<u32>,
-    /// The shorter it is, the more of it was typed.
-    length: usize,
-    position: usize,
-}
+    fn label(&self) -> &str {
+        &self.label
+    }
 
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-enum Reach {
-    Direct,
-    /// Only with its schema.
-    OtherSchema,
-}
+    fn name_start(&self) -> usize {
+        self.name
+    }
 
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-enum Group {
-    Answer,
-    Exact,
-    Name,
-    Keyword,
+    fn length(&self, _: &str) -> usize {
+        self.label.len() - self.name
+    }
 }
 
 /// Best first.
 pub fn best(offers: Vec<Offer<'_>>, word: &WordAtCursor, usage: &Usage) -> Vec<Suggestion> {
     let typed = Typed::new(&word.typed);
-    let mut ranked: Vec<_> = offers
-        .into_iter()
-        .enumerate()
-        .filter_map(|(position, offer)| {
-            let rank = rank((&offer, position), &typed, usage)?;
-            Some((rank, offer))
-        })
-        .collect();
-    ranked.sort_unstable_by(|(one, _), (other, _)| one.cmp(other));
-    ranked
-        .into_iter()
-        .take(MOST_SUGGESTIONS)
-        .filter_map(|(_, offer)| suggestion(offer, word, &typed))
+    rank::best((offers, &typed), usage)
+        .filter_map(|offer| suggestion(offer, word, &typed))
         .collect()
-}
-
-/// `None` when it is not what was typed.
-fn rank((offer, position): (&Offer<'_>, usize), typed: &Typed, usage: &Usage) -> Option<Rank> {
-    let name = &offer.label[offer.name..];
-    let fits = [typed.fit(name), typed.fit(&offer.label)];
-    let fit = fits.into_iter().flatten().min()?;
-    let group = match (offer.kind, fit) {
-        (SuggestionKind::Answer, _) => Group::Answer,
-        (_, Fit::Exact) => Group::Exact,
-        // Too many of these have the letters somewhere.
-        (SuggestionKind::Function | SuggestionKind::Keyword, Fit::Scattered) => {
-            return None;
-        }
-        (SuggestionKind::Keyword, _) => Group::Keyword,
-        (SuggestionKind::Column | SuggestionKind::Table | SuggestionKind::Function, _) => {
-            Group::Name
-        }
-    };
-    let reach = match offer.kind {
-        SuggestionKind::Table if offer.name > 0 => Reach::OtherSchema,
-        SuggestionKind::Table
-        | SuggestionKind::Answer
-        | SuggestionKind::Column
-        | SuggestionKind::Function
-        | SuggestionKind::Keyword => Reach::Direct,
-    };
-    Some(Rank {
-        group,
-        fit,
-        kind: offer.kind,
-        reach,
-        usage: Reverse(usage.of(name)),
-        length: match offer.kind {
-            // Keywords are in a better order already.
-            SuggestionKind::Keyword => 0,
-            _ if typed.is_empty() => 0,
-            SuggestionKind::Answer
-            | SuggestionKind::Column
-            | SuggestionKind::Table
-            | SuggestionKind::Function => name.len(),
-        },
-        position,
-    })
 }
 
 /// `None` when its name cannot be written.
@@ -134,14 +63,9 @@ fn suggestion(offer: Offer<'_>, word: &WordAtCursor, typed: &Typed) -> Option<Su
             )
         }
     };
-    let (start, name) = match typed.fit(&label[offer.name..]) {
-        Some(_) => (offer.name, &label[offer.name..]),
-        None => (0, &*label),
-    };
-    let matched = typed.matched(name).into_iter();
     Some(Suggestion {
         kind: offer.kind,
-        matched: matched.map(|it| start + it.start..start + it.end).collect(),
+        matched: matched((&label, offer.name), typed),
         detail: offer.detail.into_owned(),
         inserts: Insertion {
             replaces: word.replaces.clone(),

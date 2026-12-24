@@ -14,6 +14,7 @@ use mongodb::{bson::doc, error::ErrorKind};
 use tokio::time::Instant;
 
 pub(super) use cache::{Age, Sample, Samples, Wanted};
+pub use values::EXAMPLES;
 pub(super) use values::Sampled;
 pub(crate) use values::type_name;
 

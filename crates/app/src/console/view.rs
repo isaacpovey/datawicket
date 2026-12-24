@@ -193,7 +193,7 @@ impl Console {
         let problem = self
             .link
             .as_ref()
-            .and_then(|link| link.names.as_ref()?.read(cx).problem.as_ref())
+            .and_then(|link| link.names.read(cx).problem.as_ref())
             .map(|problem| format!("· {problem}"));
         div()
             .flex()

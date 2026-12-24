@@ -5,8 +5,8 @@ use std::{
 
 use datawicket_core::{
     catalog::{
-        CatalogObject, Enforces, Field, IndexKey, ObjectDetail, ObjectKind, ObjectRef,
-        RelationSource, ValueRange,
+        CatalogObject, CompletionObject, Enforces, Field, IndexKey, ObjectDetail, ObjectKind,
+        ObjectRef, RelationSource, ValueRange,
     },
     engine::{EngineError, Session},
     value::Value,
@@ -201,6 +201,8 @@ async fn completes(session: &dyn Session) {
     let fields: Vec<_> = asked.objects.iter().map(|it| it.fields.len()).collect();
     // Of `events`, one for each property that any type of event has
     assert_eq!(fields, [14, 9]);
+    let is_sampled = |it: &CompletionObject| it.sampled_documents == Some(1_000);
+    assert!(asked.objects.iter().all(is_sampled));
     let from: Vec<_> = asked
         .relations
         .iter()

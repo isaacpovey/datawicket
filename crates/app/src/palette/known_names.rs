@@ -322,7 +322,7 @@ fn within(most_bytes: usize, names: &CompletionData) -> Vec<SavedObject> {
 }
 
 /// Leaves out the example values, which must not reach the disk.
-fn saved(CompletionObject { object, fields }: &CompletionObject) -> SavedObject {
+fn saved(CompletionObject { object, fields, .. }: &CompletionObject) -> SavedObject {
     let fields = fields.iter().map(|field| SavedField {
         path: field.path.clone(),
         types: field.types.iter().map(|share| share.name.clone()).collect(),

@@ -61,6 +61,13 @@ impl Console {
         database.filter(|earlier| self.database(cx).as_ref() != Some(earlier))
     }
 
+    /// After every change to [`Self::database`].
+    pub(super) fn suggest_in_database(&self, cx: &mut Context<Self>) {
+        let database = self.database(cx).unwrap_or_default();
+        self.completion
+            .update(cx, |completion, cx| completion.set_database(database, cx));
+    }
+
     fn name_of(&self, chosen: Option<&String>, cx: &App) -> Option<String> {
         match self.connection(cx)?.engine.descriptor().databases {
             DatabaseChoice::OnePerConnection => None,
@@ -82,6 +89,7 @@ impl Console {
         }
         if let Some(link) = &mut self.link {
             link.database = Some(name);
+            self.suggest_in_database(cx);
             cx.emit(ContentChanged);
             cx.notify();
         }

@@ -1,18 +1,23 @@
 use std::{collections::HashMap, sync::Arc};
 
 use datawicket_core::{
-    catalog::ObjectRef,
+    catalog::{CompletionData, ObjectRef},
     connection::{Connection, ConnectionId},
+    engine::Language,
 };
 use datawicket_runtime::{ConnectionError, ConnectionState, Connections};
 use datawicket_store::{History, StoreError};
 use gpui::{AppContext, Context, Entity, EventEmitter, Subscription, Task, WeakEntity};
 use thiserror::Error;
-use tokio::task::JoinError;
+use tokio::{sync::Semaphore, task::JoinError};
 
 use super::{
     details::{Detail, Details},
-    sql::{Catalog, TableDetail, Usage},
+    known::{Known, count_uses},
+    mongo::Shape,
+    rank::Usage,
+    samples::Samples,
+    sql::TableDetail,
 };
 use crate::{
     bridge::Bridge,
@@ -20,6 +25,9 @@ use crate::{
     palette::{FetchedNames, KnownNames, NotFetched},
     sidebar::person,
 };
+
+/// How many samples a server takes at the same time.
+const AT_ONCE: usize = 4;
 
 /// What suggestions are made from.
 #[derive(Clone)]
@@ -40,11 +48,14 @@ pub struct SuggestedNames {
 /// What can be suggested on one connection. Shared by the tabs on it.
 pub struct Names {
     connection: Connection,
+    language: Language,
     sources: Suggesting,
-    pub catalog: Arc<Catalog>,
+    pub known: Known,
     pub usage: Arc<Usage>,
     pub problem: Option<NamesError>,
     details: Details,
+    samples: Samples,
+    sampling: Arc<Semaphore>,
     _reading_catalog: Task<()>,
     _reading_usage: Task<()>,
     _fetched: Subscription,
@@ -60,11 +71,11 @@ pub enum Stale {
 
 #[derive(Debug, Error)]
 pub enum NamesError {
-    #[error("The tables to suggest could not be loaded: {0}")]
+    #[error("The names to suggest could not be loaded: {0}")]
     NotFetched(#[from] NotFetched),
     #[error("Your history could not be read for suggestions: {0}")]
     History(#[from] StoreError),
-    #[error("Loading the tables to suggest stopped: {0}")]
+    #[error("Loading the names to suggest stopped: {0}")]
     Stopped(#[from] JoinError),
 }
 
@@ -72,6 +83,11 @@ pub enum NamesError {
 pub struct CatalogChanged;
 
 impl EventEmitter<CatalogChanged> for Names {}
+
+/// The fields in this collection can be suggested now.
+pub struct SampleTaken(pub ObjectRef);
+
+impl EventEmitter<SampleTaken> for Names {}
 
 impl SuggestedNames {
     pub fn new(sources: Suggesting) -> Self {
@@ -81,14 +97,19 @@ impl SuggestedNames {
         }
     }
 
-    pub fn on(&mut self, connection: &Connection, cx: &mut Context<Self>) -> Entity<Names> {
+    pub fn on(
+        &mut self,
+        (connection, language): (&Connection, Language),
+        cx: &mut Context<Self>,
+    ) -> Entity<Names> {
         let open = self.open.get(&connection.id).and_then(WeakEntity::upgrade);
         if let Some(names) = open
             && is_same_place(&names.read(cx).connection, connection)
         {
             return names;
         }
-        let names = cx.new(|cx| Names::new(connection.clone(), self.sources.clone(), cx));
+        let names =
+            cx.new(|cx| Names::new((connection.clone(), language), self.sources.clone(), cx));
         self.open.insert(connection.id, names.downgrade());
         names
     }
@@ -96,12 +117,19 @@ impl SuggestedNames {
 
 impl Names {
     /// Never opens the connection, because typing should not make anybody sign in.
-    fn new(connection: Connection, sources: Suggesting, cx: &mut Context<Self>) -> Self {
+    fn new(
+        (connection, language): (Connection, Language),
+        sources: Suggesting,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut names = Self {
-            catalog: Arc::default(),
+            known: Known::new(CompletionData::default(), language),
+            language,
             usage: Arc::default(),
             problem: None,
             details: Details::default(),
+            samples: Samples::default(),
+            sampling: Arc::new(Semaphore::new(AT_ONCE)),
             _reading_catalog: Task::ready(()),
             _reading_usage: Task::ready(()),
             _fetched: cx.subscribe(&sources.known, |names, _, fetched, cx| {
@@ -132,12 +160,13 @@ impl Names {
             Ok(found) => Arc::clone(found),
             Err(error) => return self.fail(error.clone().into(), cx),
         };
-        let building = async move { Catalog::new(Arc::unwrap_or_clone(found)) };
+        let language = self.language;
+        let building = async move { Known::new(Arc::unwrap_or_clone(found), language) };
         let building = self.sources.bridge.run(building);
         self._reading_catalog = cx.spawn(async move |names, cx| {
             let built = building.await;
             let taken = names.update(cx, |names, cx| match built {
-                Ok(catalog) => names.take_catalog(catalog, cx),
+                Ok(known) => names.take_names(known, cx),
                 Err(error) => names.fail(error.into(), cx),
             });
             // The last tab on the connection was closed.
@@ -145,9 +174,10 @@ impl Names {
         });
     }
 
-    fn take_catalog(&mut self, catalog: Catalog, cx: &mut Context<Self>) {
-        self.catalog = Arc::new(catalog);
+    fn take_names(&mut self, known: Known, cx: &mut Context<Self>) {
+        self.known = known;
         self.details.clear();
+        self.samples.clear();
         self.problem = None;
         cx.emit(CatalogChanged);
         cx.notify();
@@ -165,7 +195,7 @@ impl Names {
             known.fetch_again(self.connection.id);
         }
         let history = self.sources.history.clone();
-        let reading = load_usage(history, self.connection.id);
+        let reading = load_usage(history, (self.connection.id, self.language));
         let reading = self.sources.bridge.run(reading);
         self._reading_usage = cx.spawn(async move |names, cx| {
             let usage = reading.await;
@@ -177,6 +207,60 @@ impl Names {
             // The last tab on the connection was closed.
             taken.unwrap_or(());
         });
+    }
+
+    /// Asks for the fields in these collections, unless the connection is closed or somebody asked
+    /// already. [`SampleTaken`] says when one is here.
+    pub fn take_samples(&mut self, wanted: Vec<ObjectRef>, cx: &Context<Self>) {
+        if !self.is_open() {
+            return;
+        }
+        for object in wanted {
+            if self.samples.lacks(&object) {
+                let work = self.take_sample(object.clone(), cx);
+                let now = cx.background_executor().now();
+                self.samples.ask(object, (now, work));
+            }
+        }
+    }
+
+    fn take_sample(&self, object: ObjectRef, cx: &Context<Self>) -> Task<()> {
+        let sources = (self.sources.connections.clone(), Arc::clone(&self.sampling));
+        let sample = load_sample(sources, (self.connection.id, object.clone()));
+        let sample = self.sources.bridge.run(sample);
+        cx.spawn(async move |names, cx| {
+            let sample = sample.await;
+            let taken = names.update(cx, |names, cx| match sample {
+                Ok(Ok(Sample::Taken(shape))) => names.add_sample((object, shape), cx),
+                Ok(Ok(Sample::ConnectionClosed)) => names.samples.forget(&object),
+                // Nobody asked for it, and the suggestions do without.
+                Ok(Err(_)) | Err(_) => {}
+            });
+            // The last tab on the connection was closed.
+            taken.unwrap_or(());
+        })
+    }
+
+    fn add_sample(
+        &mut self,
+        (object, shape): (ObjectRef, Option<Arc<Shape>>),
+        cx: &mut Context<Self>,
+    ) {
+        if let Known::Script { samples, .. } = &mut self.known {
+            Arc::make_mut(samples).insert(object.clone(), shape);
+            cx.emit(SampleTaken(object));
+        }
+    }
+
+    /// What there is to suggest from, without samples that are too old.
+    pub fn up_to_date(&mut self, cx: &Context<Self>) -> Known {
+        let old = self.samples.expire(cx.background_executor().now());
+        if let Known::Script { samples, .. } = &mut self.known
+            && !old.is_empty()
+        {
+            Arc::make_mut(samples).retain(|object, _| !old.contains(object));
+        }
+        self.known.clone()
     }
 
     pub fn detail(&self, object: &ObjectRef) -> Option<&Detail> {
@@ -222,10 +306,33 @@ async fn load_detail(
     Ok(Some(TableDetail::new(detail)))
 }
 
-async fn load_usage(history: History, connection: ConnectionId) -> Result<Usage, StoreError> {
+enum Sample {
+    /// Without a shape when the collection is empty, or this user may not read it.
+    Taken(Option<Arc<Shape>>),
+    ConnectionClosed,
+}
+
+async fn load_sample(
+    (connections, sampling): (Connections, Arc<Semaphore>),
+    (connection, object): (ConnectionId, ObjectRef),
+) -> Result<Sample, ConnectionError> {
+    // Fails only when it is closed, which it never is.
+    let _sampling = sampling.acquire().await;
+    let Some(session) = connections.already_open(person(connection)).await? else {
+        return Ok(Sample::ConnectionClosed);
+    };
+    let found = session.completion_data(Some(&[object])).await?;
+    let shape = found.objects.first().and_then(Shape::of);
+    Ok(Sample::Taken(shape.map(Arc::new)))
+}
+
+async fn load_usage(
+    history: History,
+    (connection, language): (ConnectionId, Language),
+) -> Result<Usage, StoreError> {
     let mut usage = Usage::default();
     for source in &history.load_recent_sources(connection).await? {
-        usage.add(source);
+        count_uses(source, (language, &mut usage));
     }
     Ok(usage)
 }

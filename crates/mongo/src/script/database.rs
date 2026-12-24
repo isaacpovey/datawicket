@@ -50,7 +50,7 @@ const OF_COLLECTION: [&str; 17] = [
 /// These put a command in a session or transaction, which is the driver's business.
 const OF_THE_DRIVER: [&str; 4] = ["autocommit", "lsid", "startTransaction", "txnNumber"];
 
-static DATABASE: HostClass = HostClass {
+pub(super) static DATABASE: HostClass = HostClass {
     name: "Database",
     methods: &[
         method("getCollection", &["name"]),
@@ -80,8 +80,9 @@ static DATABASE: HostClass = HostClass {
     result: None,
 };
 
-fn instead_of(method: &str) -> &'static str {
-    match method {
+/// What to use for a method that mongosh has and a script here does not. `None` for the others.
+pub(super) fn instead_of(method: &str) -> Option<&'static str> {
+    Some(match method {
         "createUser" => "Use db.runCommand({ createUser: … })",
         "createView" => "Use db.createCollection(name, { viewOn: …, pipeline: … })",
         "currentOp" => "Use db.getSiblingDB(\"admin\").aggregate([{ $currentOp: {} }])",
@@ -92,8 +93,9 @@ fn instead_of(method: &str) -> &'static str {
         "serverStatus" => "Use db.adminCommand({ serverStatus: 1 })",
         "stats" => "Use db.runCommand({ dbStats: 1 })",
         "version" => "Use db.runCommand({ buildInfo: 1 })",
-        _ => "",
-    }
+        "getMongo" | "watch" => "",
+        _ => return None,
+    })
 }
 
 pub(super) struct Database {
@@ -143,7 +145,7 @@ impl HostObject for Database {
             "adminCommand" => Box::pin(self.run_command(call, "admin")).await,
             "createCollection" => Box::pin(self.create_collection(call)).await,
             "dropDatabase" => Box::pin(self.drop_database(call)).await,
-            method => Err(On(method).unsupported(instead_of(method))),
+            method => Err(On(method).unsupported(instead_of(method).unwrap_or_default())),
         }
     }
 }

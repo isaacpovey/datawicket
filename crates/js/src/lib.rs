@@ -23,7 +23,9 @@ pub use calls::{FoundCall, find_calls};
 #[doc(hidden)]
 pub use child::serve_script;
 pub use error::{ScriptError, StartError};
-pub use host::{Global, HostCall, HostClass, HostError, HostObject, Method, Reply};
+pub use host::{
+    Global, HostCall, HostClass, HostError, HostObject, ITERATION_METHODS, Method, Reply,
+};
 pub use limits::SOURCE_LIMIT_BYTES;
 pub use position::Position;
 pub use run::{ScriptEvent, ScriptRequest, run};

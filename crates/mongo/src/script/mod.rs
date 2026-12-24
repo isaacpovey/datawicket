@@ -19,6 +19,7 @@ mod raw_cursors;
 mod results;
 mod run;
 mod schema;
+mod script_object;
 mod statements;
 mod target;
 mod types;
@@ -39,10 +40,12 @@ use tokio::{
 };
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
+pub use label::known_operators;
 pub(crate) use label::{Label, READS_COLLECTION, filter_label, label, only_reads};
 pub(crate) use perform::{count, write_error};
 pub(crate) use prepare::prepare;
 pub(crate) use run::is_unanswered;
+pub use script_object::ScriptObject;
 pub(crate) use statements::Reach;
 
 use crate::error::Failures;

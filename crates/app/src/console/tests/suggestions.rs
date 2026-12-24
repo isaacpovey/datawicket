@@ -10,7 +10,7 @@ use tokio::runtime::Runtime;
 
 use super::{super::OpenQuery, *};
 use crate::{
-    complete::{sql::tests::shop, typing::Reason},
+    complete::{Known, sql::tests::shop, typing::Reason},
     test_world::{FakeDatabase, connection, script_connection, with_postgres::Server},
 };
 
@@ -31,7 +31,7 @@ impl Open<'_> {
         self.cx.run_until_parked();
     }
 
-    fn text(&mut self) -> String {
+    pub(super) fn text(&mut self) -> String {
         self.console
             .read_with(self.cx, |console, cx| console.text(cx).to_string())
     }
@@ -46,13 +46,13 @@ impl Open<'_> {
     }
 
     #[track_caller]
-    fn type_and_wait(&mut self, typed: &str) -> Vec<String> {
+    pub(super) fn type_and_wait(&mut self, typed: &str) -> Vec<String> {
         self.cx.simulate_input(typed);
         self.wait_for_list()
     }
 
     #[track_caller]
-    fn wait_for_list(&mut self) -> Vec<String> {
+    pub(super) fn wait_for_list(&mut self) -> Vec<String> {
         for _ in 0..1_000 {
             self.cx.run_until_parked();
             if let Some(found) = self.suggested() {
@@ -92,29 +92,30 @@ impl Open<'_> {
 
 /// In any schema.
 fn knows_table(console: &Console, name: &str, cx: &App) -> bool {
-    let names = console.link.as_ref().unwrap().names.as_ref().unwrap();
-    let names = names.read(cx);
-    names
-        .catalog
-        .tables
-        .iter()
-        .any(|table| table.name() == name)
+    let names = console.link.as_ref().unwrap().names.read(cx);
+    let Known::Sql(catalog) = &names.known else {
+        return false;
+    };
+    catalog.tables.iter().any(|table| table.name() == name)
 }
 
 #[gpui::test]
-fn only_sql_has_suggestions(cx: &mut TestAppContext) {
+fn what_is_suggested_depends_on_the_language(cx: &mut TestAppContext) {
     let sql = connection(Environment::Development);
     let scripts = script_connection(Environment::Development);
     let (sql_id, scripts_id) = (sql.id, scripts.id);
     let world = World::of(vec![sql, scripts]);
     let mut open = open(&world, "", cx);
-    open.write("sel");
-    for (id, has_list) in [(sql_id, true), (scripts_id, false), (sql_id, true)] {
+    for (id, text, first) in [
+        (sql_id, "sel", "select"),
+        (scripts_id, "db.runC", "runCommand"),
+        (sql_id, "sel", "select"),
+    ] {
         open.console
             .update(open.cx, |console, cx| console.switch_to(id, cx));
+        open.write(text);
         open.cx.simulate_keystrokes("ctrl-space");
-        open.cx.run_until_parked();
-        assert_eq!(open.suggested().is_some(), has_list);
+        assert_eq!(open.wait_for_list()[0], first);
     }
 }
 

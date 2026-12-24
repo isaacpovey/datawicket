@@ -45,6 +45,17 @@ pub struct Method {
     pub parameters: &'static [&'static str],
 }
 
+/// What every class with a [`HostClass::next_item`] has besides its own methods.
+pub const ITERATION_METHODS: [Method; 2] = [FOR_EACH, MAP];
+pub(crate) const FOR_EACH: Method = Method {
+    name: "forEach",
+    parameters: &["visit"],
+};
+pub(crate) const MAP: Method = Method {
+    name: "map",
+    parameters: &["change"],
+};
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct HostCall {
     pub method: &'static str,

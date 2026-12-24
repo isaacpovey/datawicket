@@ -1,18 +1,21 @@
-use std::{ops::Range, rc::Rc, sync::Arc, time::Duration};
+use std::{ops::Range, sync::Arc, time::Duration};
 
-use datawicket_core::{catalog::ObjectRef, engine::Language};
+use datawicket_core::catalog::ObjectRef;
 use gpui::{
     App, AppContext, AsyncApp, Context, Entity, EventEmitter, Pixels, Point, ScrollStrategy,
-    Subscription, Task, UniformListScrollHandle, WeakEntity, Window, px,
+    Subscription, Task, WeakEntity, Window, px,
 };
 use gpui_component::input::{EditorState, InputEvent, InputHitArea};
 
 use super::{
-    Insertion, Named, Subject, Suggestion,
+    Answer, Insertion, Named, Subject, Suggestion,
     card::{Card, Part},
     details::Detail,
-    names::{CatalogChanged, Names},
-    sql::{CompleteRequest, NameRequest, card, complete, named_at},
+    hinting::Hinting,
+    known::{Cursor, Known},
+    list::List,
+    names::{CatalogChanged, Names, SampleTaken},
+    sql::{NameRequest, named_at},
     typing::{Edit, Reason, Seen, edit, shows},
 };
 use crate::{console::SEARCHED_BYTES, search_list::Step};
@@ -27,29 +30,42 @@ const NEAR: Pixels = px(8.);
 /// The suggestions in one editor, and what it says about the name under the pointer.
 pub struct Completion {
     pub(super) editor: Entity<EditorState>,
-    language: Language,
     names: Option<Entity<Names>>,
+    /// The one that a run starts in. Empty where a connection has only one.
+    pub(super) database: String,
     seen: Seen,
     list: Option<List>,
     /// Ends with the next edit, so what it finds always fits the text.
     asking: Option<Asking>,
+    lacks: Option<Lacks>,
+    pub(super) hinting: Hinting,
     pointed: Option<Named>,
     pointing: Option<Task<()>>,
     opening: Option<Task<()>>,
     _editor_changes: [Subscription; 2],
-    _names_changes: Option<[Subscription; 2]>,
+    _names_changes: Option<[Subscription; 3]>,
 }
 
 struct Asking {
     reason: Reason,
+    cause: Cause,
     _work: Task<()>,
 }
 
-pub struct List {
-    pub found: Rc<[Suggestion]>,
-    pub selected: usize,
-    pub scroll: UniformListScrollHandle,
-    _describe: Option<Task<()>>,
+/// Why the list is made again. The later ones change more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Cause {
+    /// More fields are known. What the list has is still right.
+    Fields,
+    /// There are other names.
+    Names,
+    Text,
+}
+
+/// Samples that would have made the last answer better.
+struct Lacks {
+    reason: Reason,
+    samples: Vec<ObjectRef>,
 }
 
 /// Somebody clicked on its name.
@@ -71,20 +87,18 @@ impl Completion {
         Self {
             seen: seen(&editor, cx),
             editor,
-            language: Language::Sql,
             names: None,
+            database: String::new(),
             list: None,
             asking: None,
+            lacks: None,
+            hinting: Hinting::default(),
             pointed: None,
             pointing: None,
             opening: None,
             _editor_changes: [edits, moves],
             _names_changes: None,
         }
-    }
-
-    pub fn set_language(&mut self, language: Language) {
-        self.language = language;
     }
 
     /// Without names there are only keywords, and what the text itself names.
@@ -94,23 +108,42 @@ impl Completion {
             let ask_again = cx.subscribe(names, |completion, _, _: &CatalogChanged, cx| {
                 completion.catalog_changed(cx);
             });
-            [redraw, ask_again]
+            let add_fields = cx.subscribe(names, |completion, _, SampleTaken(object), cx| {
+                completion.sample_taken(object, cx);
+            });
+            [redraw, ask_again, add_fields]
         });
         self.names = names;
         // What was found so far is on the other connection.
         self.opening = None;
         self.leave(cx);
         self.close(cx);
+        self.hint_anew(cx);
+    }
+
+    /// The names in the text mean something else from now on.
+    pub fn set_database(&mut self, database: String, cx: &mut Context<Self>) {
+        if self.database != database {
+            self.database = database;
+            self.close(cx);
+            self.hint_anew(cx);
+        }
     }
 
     fn catalog_changed(&mut self, cx: &mut Context<Self>) {
         // It may not be there any more.
         self.leave(cx);
-        let asked = self.asking.as_ref().map(|asking| asking.reason);
-        let shown = self.list.as_ref().map(|_| Reason::Asked);
-        if let Some(reason) = asked.or(shown) {
-            self.ask(reason, cx);
+        self.ask_again(Cause::Names, cx);
+        self.hint_anew(cx);
+    }
+
+    fn sample_taken(&mut self, object: &ObjectRef, cx: &mut Context<Self>) {
+        let lacks = self.lacks.as_ref();
+        let is_lacked = lacks.is_some_and(|lacks| lacks.samples.contains(object));
+        if is_lacked || self.asking.is_some() {
+            self.ask_again(Cause::Fields, cx);
         }
+        self.hint_soon(cx);
     }
 
     fn text_changed(&mut self, cx: &mut Context<Self>) {
@@ -118,6 +151,8 @@ impl Completion {
         let before = std::mem::replace(&mut self.seen, now);
         self.leave(cx);
         self.asking = None;
+        self.lacks = None;
+        self.hint_after_typing_at(now.cursor, cx);
         let editor = self.editor.read(cx);
         if now == before || editor.is_composing() {
             return self.close(cx);
@@ -136,67 +171,99 @@ impl Completion {
         if now.length == self.seen.length && now.cursor != self.seen.cursor {
             self.seen = now;
             self.close(cx);
+            self.hint_about_typed(cx);
         }
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.asking = None;
+        self.lacks = None;
         if self.list.take().is_some() {
             cx.notify();
         }
     }
 
     pub fn ask(&mut self, reason: Reason, cx: &mut Context<Self>) {
-        match self.language {
-            Language::Sql => {}
-            // Its suggestions are ticket 19.
-            Language::JavaScript => return self.close(cx),
+        self.ask_because((reason, Cause::Text), cx);
+    }
+
+    /// For the same text. Names that come after a run open no list on their own.
+    fn ask_again(&mut self, cause: Cause, cx: &mut Context<Self>) {
+        let asking = self.asking.as_ref();
+        let asking = asking.map(|asking| (asking.reason, asking.cause.max(cause)));
+        let shown = self.list.as_ref().map(|_| (Reason::Asked, cause));
+        let lacks = self.lacks.as_ref().filter(|_| cause == Cause::Fields);
+        let lacking = lacks.map(|lacks| (lacks.reason, cause));
+        if let Some(asked) = asking.or(shown).or(lacking) {
+            self.ask_because(asked, cx);
         }
+    }
+
+    fn ask_because(&mut self, (reason, cause): (Reason, Cause), cx: &mut Context<Self>) {
         let editor = self.editor.read(cx);
-        let (text, cursor) = (editor.text().clone(), editor.cursor());
+        let (text, offset) = (editor.text().clone(), editor.cursor());
         if text.len() > SEARCHED_BYTES {
             return self.close(cx);
         }
-        let (catalog, usage) = match &self.names {
-            Some(names) => {
-                let names = names.read(cx);
-                (Arc::clone(&names.catalog), Arc::clone(&names.usage))
-            }
-            None => Default::default(),
-        };
-        let found = cx.background_spawn(async move {
+        let usage = self.names.as_ref().map(|names| &names.read(cx).usage);
+        let usage = usage.map(Arc::clone).unwrap_or_default();
+        let (known, database) = (self.known(cx), self.database.clone());
+        let answer = cx.background_spawn(async move {
             let text = text.to_string();
-            let found = complete(CompleteRequest {
+            let cursor = Cursor {
                 text: &text,
-                cursor,
-                catalog: &catalog,
-                usage: &usage,
-            });
-            shows(reason, &found, &text).then_some(found)
+                offset,
+                database: &database,
+            };
+            let mut answer = known.complete(cursor, &usage);
+            if !shows(reason, &answer.suggestions, &text) {
+                answer.suggestions.clear();
+            }
+            answer
         });
         let work = cx.spawn(async move |completion, cx| {
-            let found = found.await;
+            let answer = answer.await;
             // The tab was closed.
             completion
-                .update(cx, |completion, cx| completion.show(found, cx))
+                .update(cx, |completion, cx| completion.show(answer, cx))
                 .unwrap_or(());
         });
         self.asking = Some(Asking {
             reason,
+            cause,
             _work: work,
         });
     }
 
-    fn show(&mut self, found: Option<Vec<Suggestion>>, cx: &mut Context<Self>) {
-        self.asking = None;
-        self.list = found.map(|found| List {
-            found: found.into(),
-            selected: 0,
-            scroll: UniformListScrollHandle::new(),
-            _describe: None,
-        });
+    pub(super) fn known(&self, cx: &mut App) -> Known {
+        let names = self.names.as_ref();
+        let known = names.map(|names| names.update(cx, |names, cx| names.up_to_date(cx)));
+        known.unwrap_or_default()
+    }
+
+    fn show(&mut self, answer: Answer, cx: &mut Context<Self>) {
+        let Some(Asking { reason, cause, .. }) = self.asking.take() else {
+            return;
+        };
+        let Answer {
+            suggestions,
+            note,
+            unsampled,
+        } = answer;
+        let before = self.list.take().filter(|_| cause != Cause::Text);
+        let has_any = !suggestions.is_empty();
+        self.list = has_any.then(|| List::new((suggestions, note), before));
+        let samples = unsampled.clone();
+        self.lacks = Some(Lacks { reason, samples });
+        self.take_samples(unsampled, cx);
         self.describe_selected(cx);
         cx.notify();
+    }
+
+    pub(super) fn take_samples(&self, wanted: Vec<ObjectRef>, cx: &mut Context<Self>) {
+        if let Some(names) = &self.names {
+            names.update(cx, |names, cx| names.take_samples(wanted, cx));
+        }
     }
 
     pub fn list(&self) -> Option<&List> {
@@ -205,7 +272,8 @@ impl Completion {
 
     /// Not while the list is for the text before the last edit.
     pub fn takes_keys(&self) -> bool {
-        self.list.is_some() && self.asking.is_none()
+        let asking = self.asking.as_ref();
+        self.list.is_some() && asking.is_none_or(|asking| asking.cause == Cause::Fields)
     }
 
     pub fn step(&mut self, step: Step, cx: &mut Context<Self>) {
@@ -229,7 +297,7 @@ impl Completion {
         };
         let selected = list.found.get(list.selected);
         let subject = selected.and_then(|selected| selected.subject.clone());
-        list._describe = subject.map(|subject| {
+        list.describing = subject.map(|subject| {
             cx.spawn(async move |completion, cx| {
                 cx.background_executor().timer(SELECTION_RESTS).await;
                 // The tab was closed.
@@ -259,6 +327,8 @@ impl Completion {
         if !self.takes_keys() {
             return;
         }
+        self.asking = None;
+        self.lacks = None;
         let list = self.list.take();
         let accepted = list.and_then(|list| list.found.get(position).cloned());
         let Some(Suggestion { inserts, .. }) = accepted else {
@@ -347,10 +417,13 @@ impl Completion {
         let Some(names) = &self.names else {
             return Task::ready(None);
         };
+        // Names in a script have no card.
+        let Known::Sql(catalog) = names.read(cx).known.clone() else {
+            return Task::ready(None);
+        };
         if text.len() > SEARCHED_BYTES {
             return Task::ready(None);
         }
-        let catalog = Arc::clone(&names.read(cx).catalog);
         cx.background_executor().spawn(async move {
             named_at(NameRequest {
                 text: &text.to_string(),
@@ -372,7 +445,7 @@ impl Completion {
             Some(Detail::Known(detail)) => Some(detail),
             Some(Detail::Loading { .. } | Detail::Failed) | None => None,
         };
-        let mut card = card(subject, (&names.catalog, known))?;
+        let mut card = names.known.card(subject, known)?;
         if matches!(detail, Some(Detail::Failed)) {
             card.parts
                 .push(Part::words("Its indexes could not be loaded."));

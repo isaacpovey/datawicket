@@ -48,7 +48,7 @@ const OF_AGGREGATE: [&str; 8] = [
     "writeConcern",
 ];
 
-static COLLECTION: HostClass = HostClass {
+pub(super) static COLLECTION: HostClass = HostClass {
     name: "Collection",
     methods: &[
         method("find", &["filter", "projection", "options"]),
@@ -101,8 +101,9 @@ static COLLECTION: HostClass = HostClass {
     result: None,
 };
 
-fn instead_of(method: &str) -> &'static str {
-    match method {
+/// What to use for a method that mongosh has and a script here does not. `None` for the others.
+pub(super) fn instead_of(method: &str) -> Option<&'static str> {
+    Some(match method {
         "count" => "Use countDocuments",
         "ensureIndex" => "Use createIndex",
         "explain" => "Use explain() on the cursor, as in find().explain()",
@@ -117,8 +118,9 @@ fn instead_of(method: &str) -> &'static str {
         "stats" => "Use db.runCommand({ collStats: … })",
         "update" => "Use updateOne, updateMany or replaceOne",
         "validate" => "Use db.runCommand({ validate: … })",
-        _ => "",
-    }
+        "watch" => "",
+        _ => return None,
+    })
 }
 
 pub(super) struct Collection(pub Target);
@@ -197,7 +199,7 @@ impl Target {
                 let collection = Collection(Self::on(&self.run, namespace)?);
                 Ok(Reply::Object(Arc::new(collection)))
             }
-            method => Err(On(method).unsupported(instead_of(method))),
+            method => Err(On(method).unsupported(instead_of(method).unwrap_or_default())),
         }
     }
 

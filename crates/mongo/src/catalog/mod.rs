@@ -17,6 +17,7 @@ pub(crate) use browse::{Browsing, Literal, ReadsOnly, bracketed, literal};
 pub(crate) use error::CatalogError;
 pub(crate) use namespace::{Namespace, ShellDatabase, can_be_a_database};
 pub(crate) use read::{Call, TIME_LIMIT};
+pub use sample::EXAMPLES;
 pub(crate) use sample::type_name;
 pub(crate) use view::{JavaScript, javascript_in_any};
 

@@ -14,7 +14,8 @@ use super::{
 };
 use crate::value::to_value;
 
-const EXAMPLES: usize = 5;
+/// How many different values a field shows at most. With this many, there can be more.
+pub const EXAMPLES: usize = 5;
 /// More than are shown, to look for the documents they may point to.
 const KEPT_EXAMPLES: usize = 10;
 const ID: &str = "_id";
