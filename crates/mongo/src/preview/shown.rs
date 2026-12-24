@@ -222,16 +222,16 @@ fn inside<'a>(value: &'a Value, name: &str) -> Place<'a> {
     if let Value::Document(_) = value {
         return field(value, name).map_or(Place::Missing, Place::Holds);
     }
-    match (value, index(name)) {
-        (Value::Array(items), Some(index)) => items.get(index).map_or(Place::Missing, Place::Holds),
-        _ => Place::Blocked,
-    }
+    let (Value::Array(items), Some(index)) = (value, index(name)) else {
+        return Place::Blocked;
+    };
+    items.get(index).map_or(Place::Missing, Place::Holds)
 }
 
-/// `01` is a name and not an index.
+/// The server takes `01` as an index too, but not `+1`.
 fn index(name: &str) -> Option<usize> {
-    let index = name.parse::<usize>().ok()?;
-    (index.to_string() == name).then_some(index)
+    let is_index = name.bytes().all(|byte| byte.is_ascii_digit());
+    is_index.then(|| name.parse().ok())?
 }
 
 fn field<'a>(document: &'a Value, name: &str) -> Option<&'a Value> {

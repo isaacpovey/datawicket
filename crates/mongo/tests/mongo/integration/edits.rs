@@ -223,6 +223,14 @@ fn changed_meanwhile() -> Vec<(&'static str, Bson, Document)> {
         ("a/b", bson!(1), doc! { "a": { "b": 2 } }),
         ("a/0/b", bson!(1), doc! { "a": [{ "b": 2 }, { "b": 1 }] }),
         ("a/1", bson!(1), doc! { "a": [1] }),
+        // Nothing can be put in there any more
+        ("a/b", bson!(1), doc! { "a": 3 }),
+        ("a/b", Bson::Null, doc! { "a": 3 }),
+        ("a/b", Bson::Null, doc! { "a": null }),
+        ("a/b", Bson::Null, doc! { "a": ["x"] }),
+        ("a/0", Bson::Null, doc! { "a": 3 }),
+        ("a/-1", bson!(3), doc! { "a": [3] }),
+        ("a/b/c", Bson::Null, doc! { "a": { "b": 3 } }),
     ]
 }
 
@@ -242,6 +250,8 @@ fn unchanged() -> Vec<(&'static str, Bson, Document)> {
         ("a", regex.clone().into(), doc! { "a": regex }),
         ("a/b", bson!(1), doc! { "a": { "b": 1 } }),
         ("a/b", Bson::Null, doc! { "a": {} }),
+        ("a/b", Bson::Null, doc! {}),
+        ("a/1", Bson::Null, doc! { "a": [1] }),
         ("a/0/b", bson!(1), doc! { "a": [{ "b": 1 }, { "b": 2 }] }),
         ("a/0", bson!(1), doc! { "a": { "0": 1 } }),
         ("a/b c/d-e", bson!(1), doc! { "a": { "b c": { "d-e": 1 } } }),

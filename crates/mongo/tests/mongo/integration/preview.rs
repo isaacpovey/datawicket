@@ -61,7 +61,53 @@ async fn previews_change_nothing(version: &str) {
         EngineError::Refused(Refusal::Denied)
     );
     assert_eq!(playground.fingerprint().await, before);
+    as_the_server_does(&playground).await;
     a_slow_count(&playground).await;
+}
+
+/// The document, the update, and whether the server refuses it.
+const UPDATES: [(&str, &str, bool); 14] = [
+    ("n: NumberLong('5')", "$inc: { n: 0.5 }", false),
+    ("n: 0.5", "$inc: { n: NumberLong('5') }", false),
+    (
+        "n: NumberLong('9007199254740993')",
+        "$inc: { n: 0.5 }",
+        false,
+    ),
+    ("n: 2147483647", "$inc: { n: 1 }", false),
+    ("n: { a: 1 }", "$inc: { 'n.b': 1 }", false),
+    ("n: [1]", "$set: { 'n.2': 1 }", false),
+    ("n: { b: { c: 3 } }", "$set: { 'n.b': 1 }", false),
+    ("n: 3", "$unset: { 'n.b': '' }", false),
+    ("n: 3", "$inc: { 'n.b': 1 }", true),
+    ("n: 3", "$set: { 'n.b': 1 }", true),
+    ("n: null", "$set: { 'n.b': 1 }", true),
+    ("n: [1]", "$set: { 'n.b': 1 }", true),
+    ("n: [1]", "$set: { 'n.01': 1 }", false),
+    ("n: [1]", "$set: { 'n.+1': 1 }", true),
+];
+
+/// What a preview says about a field is what the server then does with it. It shows the update
+/// itself when the server refuses that.
+async fn as_the_server_does(playground: &Playground) {
+    for (document, update, is_refused) in UPDATES {
+        let source = format!("db.one.updateOne({{}}, {{ {update} }})");
+        let fill =
+            format!("db.one.deleteMany({{ _id: 1 }}); db.one.insertOne({{ _id: 1, {document} }})");
+        playground.run(&fill).await.outcome.unwrap();
+        let mut preview = playground.preview(&source).await.unwrap();
+        let after = preview.sample.remove(0).after.unwrap().remove(1);
+        let is_update =
+            matches!(&after, Value::Tagged { type_name, .. } if type_name == "expression");
+        assert_eq!(is_update, is_refused, "{document} {update}: {after:?}");
+
+        let updated = playground.run(&source).await.outcome;
+        assert_eq!(updated.is_err(), is_refused, "{document} {update}");
+        // The same change once more would start from what is there now
+        let mut now = playground.preview(&source).await.unwrap();
+        let now = now.sample.remove(0).before.remove(1);
+        assert!(is_refused || now == after, "{document} {update}: {now:?}");
+    }
 }
 
 async fn changed_fields(playground: &Playground) {

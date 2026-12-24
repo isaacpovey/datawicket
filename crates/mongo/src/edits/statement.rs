@@ -17,6 +17,11 @@ const ID: &str = "_id";
 /// A collection can have rules by which `"Ada"` equals `"ada"`. Those would find a document that
 /// somebody else has changed.
 const EXACT: &str = "simple";
+const DOCUMENT: &str = "$$ROOT";
+const OUTER: &str = "$$outer";
+/// Stands for a field that cannot be there. An edit that starts from this very value fails on
+/// the server instead.
+const NOWHERE: Bson = Bson::MinKey;
 
 /// The command that saves one edit, and how somebody would type it.
 #[derive(Debug, PartialEq)]
@@ -188,24 +193,32 @@ fn has_value(field: &Bson, before: &Value) -> Result<Bson, EngineError> {
     .into())
 }
 
-/// `$set` takes a number in a path as an index in an array, and as a name anywhere else.
+/// `$set` takes a number in a path as an index in an array, and as a name anywhere else. It
+/// makes a field in an object, or where there is nothing yet, and fails on any other value.
 fn field_at(path: &[String]) -> Bson {
-    path.iter().fold("$$ROOT".into(), |outer, name| {
-        let named = |outer: Bson| doc! { "$getField": { "field": name, "input": outer } };
-        let Ok(index) = name.parse::<i32>() else {
-            return named(outer).into();
-        };
-        let outer_name = "$$outer";
-        doc! { "$let": {
-            "vars": { "outer": outer },
-            "in": { "$cond": [
-                { "$isArray": outer_name },
-                { "$arrayElemAt": [outer_name, index] },
-                named(outer_name.into()),
+    path.iter().fold(DOCUMENT.into(), |outer, name| {
+        let field = |outer: &Bson| doc! { "$getField": { "field": name, "input": outer } };
+        if outer.as_str() == Some(DOCUMENT) {
+            return field(&outer).into();
+        }
+        let inner = doc! { "$cond": [
+            { "$in": [{ "$type": OUTER }, ["object", "missing"]] },
+            field(&OUTER.into()),
+            NOWHERE,
+        ] };
+        let inner = match index(name) {
+            Some(index) => doc! { "$cond": [
+                { "$isArray": OUTER }, { "$arrayElemAt": [OUTER, index] }, inner,
             ] },
-        } }
-        .into()
+            None => inner,
+        };
+        doc! { "$let": { "vars": { "outer": outer }, "in": inner } }.into()
     })
+}
+
+fn index(name: &str) -> Option<i32> {
+    let is_index = name.bytes().all(|byte| byte.is_ascii_digit());
+    is_index.then(|| name.parse().ok())?
 }
 
 fn shell_text(value: &Bson) -> Result<String, EngineError> {
