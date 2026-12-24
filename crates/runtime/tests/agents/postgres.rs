@@ -3,6 +3,7 @@ use std::sync::Arc;
 use datawicket_core::{connection::Environment, engine::Matched, operation::Risk, value::Value};
 use datawicket_postgres::PostgresEngine;
 use datawicket_runtime::{ChangeEnding, Counted, DenyReason, OperationPreview, Outcome};
+use serde_json::json;
 use testcontainers::{GenericImage, ImageExt, core::IntoContainerPort};
 
 use tokio::time::timeout;
@@ -27,6 +28,26 @@ async fn each_ending_belongs_to_its_own_statement(app: &App) {
     };
     let expected = [done(2), done(1), done(0), done(1)];
     assert_eq!(endings(&result.changes.listed), expected);
+}
+
+async fn an_agent_is_helped_with_names(app: &App) {
+    let shop = json!({ "connection": "shop" });
+    let objects = app.calls(("list_objects", shop)).await;
+    assert_eq!(objects["objects"][0]["name"], "public.orders");
+    let orders = json!({ "connection": "shop", "object": "orders" });
+    let detail = app.calls(("describe_object", orders)).await;
+    assert_eq!(detail["fields"][1]["name"], "sent");
+    assert_eq!(detail["fields"][1]["types"], json!(["boolean"]));
+    for (query, column, meant) in [
+        ("select id,\n o.snt from orders o", 2, "sent"),
+        ("select 1 from\npublic.ordrs", 1, "public.orders"),
+    ] {
+        let run = json!({ "connection": "shop", "query": query, "reason": "to test" });
+        let failed = app.calls(("run_query", run)).await;
+        assert_eq!(failed["error"]["line"], 2);
+        assert_eq!(failed["error"]["column"], column);
+        assert_eq!(failed["did_you_mean"], meant);
+    }
 }
 
 async fn an_agent_works_with_postgres(version: &str) {
@@ -59,6 +80,7 @@ async fn an_agent_works_with_postgres(version: &str) {
     assert_eq!(result.changes.listed[0].ending, ending);
     assert_eq!(app.done(COUNT).await.sets[0].rows, counted(4));
 
+    an_agent_is_helped_with_names(&app).await;
     each_ending_belongs_to_its_own_statement(&app).await;
 
     // A transaction that is left open does not wait for the agent's next request.

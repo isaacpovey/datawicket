@@ -3,10 +3,12 @@ use std::sync::Arc;
 use datawicket_access::{Access, Decision, Effect, Levels, Reason, Request, TemporaryGrant};
 use datawicket_core::{
     agent::AgentIdentity,
-    connection::{AgentId, ConnectionId},
+    connection::{AgentId, Connection, ConnectionId},
     operation::Operation,
 };
-use datawicket_store::{Agent, AgentUse, Area, Checked, Setting, SettingKey, StoreError};
+use datawicket_store::{
+    AccessLevels, Agent, AgentUse, Area, Checked, Setting, SettingKey, StoreError,
+};
 use serde::{Deserialize, Serialize};
 use time::{Duration, OffsetDateTime};
 use tokio::sync::broadcast::{
@@ -37,11 +39,16 @@ pub enum AgentAccess {
 
 /// Everything saved that decides about one agent on one connection.
 pub(super) struct Standing {
-    pub access: AgentAccess,
-    pub agent: Option<Agent>,
-    pub connection: ConnectionId,
-    pub levels: Levels,
-    pub grants: Vec<TemporaryGrant>,
+    rights: Rights,
+    connection: ConnectionId,
+    grants: Vec<TemporaryGrant>,
+}
+
+/// What is saved about one agent and all connections.
+pub(super) struct Rights {
+    access: AgentAccess,
+    agent: Option<Agent>,
+    levels: Vec<AccessLevels>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,17 +113,23 @@ impl Desk {
     pub(super) async fn current(&self, request: &StoredRequest) -> Result<Standing, Failure> {
         let standing = self.standing(request.agent, request.connection.id).await?;
         if standing.agent().is_ok() {
-            self.still_same(request).await?;
+            self.still_same(&request.connection).await?;
         }
         Ok(standing)
     }
 
-    pub(super) async fn still_same(&self, request: &StoredRequest) -> Result<(), Failure> {
-        match self.saved.load(request.connection.id).await {
-            Ok(saved) if saved.is_same_apart_from_its_place(&request.connection) => Ok(()),
-            Ok(_) | Err(StoreError::NotFound | StoreError::Tampered) => {
-                Err(Failure::ConnectionChanged)
-            }
+    pub(super) async fn still_same(&self, before: &Connection) -> Result<(), Failure> {
+        let now = self.saved_connection(before.id).await?;
+        match now.is_same_apart_from_its_place(before) {
+            true => Ok(()),
+            false => Err(Failure::ConnectionChanged),
+        }
+    }
+
+    pub(super) async fn saved_connection(&self, id: ConnectionId) -> Result<Connection, Failure> {
+        match self.saved.load(id).await {
+            Ok(saved) => Ok(saved),
+            Err(StoreError::NotFound | StoreError::Tampered) => Err(Failure::ConnectionChanged),
             Err(error) => Err(error.into()),
         }
     }
@@ -126,18 +139,22 @@ impl Desk {
         agent: AgentId,
         connection: ConnectionId,
     ) -> Result<Standing, StoreError> {
-        let agents = self.trusted_agents().await?;
-        let levels = self.saved.load_levels().await?.into_iter();
-        let levels = levels
-            .filter_map(trusted)
-            .find(|levels| levels.connection == connection);
+        let rights = self.rights(agent).await?;
         let grants = self.agents.load_temporary_grants().await?;
         Ok(Standing {
+            rights,
+            connection,
+            grants: grants.into_iter().filter_map(trusted).collect(),
+        })
+    }
+
+    pub(super) async fn rights(&self, agent: AgentId) -> Result<Rights, StoreError> {
+        let agents = self.trusted_agents().await?;
+        let levels = self.saved.load_levels().await?;
+        Ok(Rights {
             access: self.agent_access().await?,
             agent: agents.into_iter().find(|saved| saved.id == agent),
-            connection,
-            levels: levels.map_or(UNTRUSTED_LEVELS, |saved| saved.levels),
-            grants: grants.into_iter().filter_map(trusted).collect(),
+            levels: levels.into_iter().filter_map(trusted).collect(),
         })
     }
 }
@@ -149,9 +166,9 @@ pub(super) fn trusted<T, Id>(checked: Checked<T, Id>) -> Option<T> {
     }
 }
 
-impl Standing {
+impl Rights {
     /// The agent, if it may see the connection at all.
-    pub(super) fn agent(&self) -> Result<&Agent, DenyReason> {
+    pub(super) fn agent(&self, connection: ConnectionId) -> Result<&Agent, DenyReason> {
         let agent = match (self.access, &self.agent) {
             (AgentAccess::Paused, _) => return Err(DenyReason::Paused),
             (AgentAccess::On, None) => return Err(DenyReason::AgentRemoved),
@@ -160,10 +177,23 @@ impl Standing {
         if agent.blocked {
             return Err(DenyReason::AgentBlocked);
         }
-        if !agent.connections.contains(&self.connection) {
+        if !agent.connections.contains(&connection) {
             return Err(DenyReason::Rule(Reason::ConnectionHidden));
         }
         Ok(agent)
+    }
+
+    pub(super) fn levels(&self, connection: ConnectionId) -> Levels {
+        let mut levels = self.levels.iter();
+        let levels = levels.find(|levels| levels.connection == connection);
+        levels.map_or(UNTRUSTED_LEVELS, |saved| saved.levels)
+    }
+}
+
+impl Standing {
+    /// The agent, if it may see the connection at all.
+    pub(super) fn agent(&self) -> Result<&Agent, DenyReason> {
+        self.rights.agent(self.connection)
     }
 
     pub(super) fn judge(
@@ -179,7 +209,7 @@ impl Standing {
             agent: agent.id,
             visible: &agent.connections,
             connection: self.connection,
-            levels: self.levels,
+            levels: self.rights.levels(self.connection),
             grants: &self.grants,
             operation,
             now,

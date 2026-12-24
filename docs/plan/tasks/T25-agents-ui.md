@@ -15,7 +15,9 @@
 - Temporary access is worded as what it allows: "May change data until 14:30", or "May read and change data until 14:30" where Read is set to Ask.
 - Blocked agents are in a closed section with Unblock.
 - **What agents can do**: connections by folder against Read, Change data and High risk, each set to Allow, Ask or Deny. Saves at once. Setting Production to Allow for Change data or High risk asks to confirm. Any change to a connection's levels ends the temporary access to it, for all agents.
-- "Connect an agent" shows the command for Claude Code, Codex and Cursor, with a copy button and an Install button (T24).
+- Start the broker, and serve agents with `serve_agents` until the app quits. Call `LinkServer::bind` inside the Tokio runtime.
+- "Connect an agent" shows the command for Claude Code, Codex and Cursor, with a copy button and an Install button. `Install::plan` of the library `datawicket_mcp` gives the change to show, and `Change::apply` makes it. The first only reads, the second writes a file or runs a program, so call both away from the UI thread. Show the whole `description`. It and `InstallError::NotPutBack` can hold keys from an old entry, so never log them. Find `claude` and `codex` with `find_tool`, because an app started from Finder has a short `PATH`.
+- `Broker::expired_sessions` says when an agent needs the user to sign in to AWS. Show it as a notification with the button, for example "Claude Code needs you to sign in to AWS (reader)". It comes at most once every ten minutes for a profile.
 - "Pause all agents", with a bar across the page while paused. Say that it also ends all temporary access, which does not come back afterwards.
 - Rows that failed their seal check say "This access was changed outside DataWicket" and offer to set it again.
 - No rule editor, conditions or extra settings.

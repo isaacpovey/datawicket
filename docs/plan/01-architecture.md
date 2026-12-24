@@ -41,12 +41,12 @@
 | `datawicket-runtime` | Connection manager, broker, MCP tools | everything above |
 | `datawicket-ui` | Theme, icons and reusable components | core, access, gpui, gpui-component |
 | `datawicket` (bin) | Windows, views, menu bar, engine registry | everything |
-| `datawicket-mcp` (bin) | stdio to socket | link |
+| `datawicket-mcp` (bin and lib) | stdio to socket. The library adds DataWicket to Claude Code, Codex and Cursor, for the app and for `--install` | link, core |
 
 Folders are `crates/<name without datawicket->`. The programs are `crates/app`, `crates/mcp-bridge` and `crates/js/src/main.rs`.
 
 Rules:
-- Only the `datawicket` binary names specific engines, in one registry function. The views of documents also use the text functions of `datawicket-mongo`, because mongosh syntax and extended JSON are how we write a document of any engine.
+- Only the `datawicket` binary names specific engines, in one registry function. The views of documents and the answers to agents also use the text functions of `datawicket-mongo`, because mongosh syntax and extended JSON are how we write a document of any engine.
 - UI code never branches on an engine id. It asks `EngineDescriptor` (language, logo, sign-ins, routes, whether AWS IAM needs a region, whether a run gives rows or documents, whether a run can choose its database) or the data (`Rows` or `Documents`).
 - `Engine::statements` reads the whole source, so the UI calls it away from its own thread.
 - The engines know nothing about agents. They call `gate.admit`.
@@ -188,7 +188,10 @@ Compiled together on macOS 27 with cargo 1.100:
 | nix | 0.31.4 | no features. Closes the files that a script's program inherited |
 | tree-sitter, tree-sitter-javascript | 0.27.3, 0.23.1 | The grammar must be the version gpui-component uses. Two copies would clash at link time |
 | pg_query | 18.1.0 | Postgres's own parser |
-| rmcp | 3.17.0 | features `server`, `transport-async-rw` |
+| rmcp | 3.17.0 | no default features, which bring in macros and `chrono`; `server`, `transport-async-rw` |
+| strsim | 0.11.1 | The nearest name, for agents. Already used by mongodb |
+| jsonc-parser | 0.34.2 | feature `cst`. Changes Cursor's config and keeps its comments and order |
+| toml | 1.2.3 | Already used by other crates. Shows what Codex's config says now, before it is replaced |
 | russh | 0.67.1 | crypto from `aws-lc-rs`, default features off |
 | rusqlite | 0.44.0 | features `bundled`, `fallible_uint` |
 | aws-config, aws-sdk-rds | 1.15.0, 1.171.0 | Without `credentials-process`: the SDK runs the command through a shell, with no limits, and puts its output in errors |

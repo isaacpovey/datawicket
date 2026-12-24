@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     questions::begin,
-    scene::{ALLOW, ASK, Scene, verified},
+    scene::{ALLOW, ASK, Scene, soon_enough, verified},
 };
 use crate::{
     broker::{
@@ -148,7 +148,7 @@ async fn ten_calls_wait_for_a_result_at_once() {
     let scene = Scene::with(ASK).await;
     let request = scene.pending("change orders").await;
     let client = scene.client();
-    let calls = (0..11).map(|_| client.result(request));
+    let calls = (0..11).map(|_| client.result((request, soon_enough())));
     let answers = futures_util::future::join_all(calls).await;
     let refused = |answer: &Result<_, _>| matches!(answer, Err(BrokerError::TooManyWaiting));
     assert_eq!(answers.iter().filter(|it| refused(it)).count(), 1);

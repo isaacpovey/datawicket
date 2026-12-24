@@ -2,15 +2,19 @@
 
 mod broker;
 mod connections;
+mod mcp;
 
 pub use broker::{
     AgentAccess, AgentClient, AgentFailure, AgentRequest, AgentResult, Answer, AskedOperation,
     Broker, BrokerError, BrokerSetup, Change, ChangeEnding, Changes, ConsentAnswer, ConsentId,
-    ConsentVerdict, Counted, DecideError, DenyReason, Extent, Failure, NamedValue, ObjectOf,
-    OperationPreview, Outcome, PendingApproval, PendingConsent, QuestionId, RowSet, Sample,
-    StoredRequest, Verdict, VisibleConnection, WhyAsked,
+    ConsentVerdict, Counted, DecideError, DenyReason, ExpiredSession, Extent, Failure, NamedValue,
+    ObjectOf, OperationPreview, Outcome, PendingApproval, PendingConsent, QuestionId, RowSet,
+    Sample, StoredRequest, Verdict, VisibleConnection, WhyAsked,
 };
 pub use connections::{
     Clock, ConnectionError, ConnectionSetup, ConnectionState, ConnectionTest, Connections,
     ConsoleGate, EngineRegistry, OpenEdit, Owner, PassedStep, SessionKey, Step, SystemClock,
 };
+pub use mcp::McpServer;
+#[cfg(target_os = "macos")]
+pub use mcp::serve_agents;

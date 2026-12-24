@@ -9,6 +9,7 @@ use datawicket_mongo::MongoEngine;
 use datawicket_runtime::{
     AgentFailure, ChangeEnding, ConsoleGate, Extent, OperationPreview, Outcome, PendingApproval,
 };
+use serde_json::json;
 use testcontainers::{GenericImage, ImageExt, core::IntoContainerPort};
 use tokio::{
     sync::Mutex,
@@ -116,6 +117,18 @@ async fn a_script_is_only_counted_when_that_is_true(app: &App) {
     assert_eq!(endings(&result.changes.listed), done);
 }
 
+async fn an_agent_reads_extended_json(app: &App) {
+    let id = "new ObjectId('0a0a0a0a0a0a0a0a0a0a0a0a')";
+    let query = format!("[{{ _id: {id}, n: NumberDecimal('0.10') }}]");
+    let run = json!({ "connection": "shop", "query": query, "reason": "to test" });
+    let result = app.calls(("run_query", run)).await;
+    let expected = json!([{
+        "_id": { "$oid": "0a0a0a0a0a0a0a0a0a0a0a0a" },
+        "n": { "$numberDecimal": "0.10" },
+    }]);
+    assert_eq!(result["values"][0]["value"], expected);
+}
+
 async fn an_agent_works_with_mongo(version: &str) {
     let _alone = SCRIPTS.lock().await;
     let image = GenericImage::new("mongo", version)
@@ -159,6 +172,7 @@ async fn an_agent_works_with_mongo(version: &str) {
     let indexes = "print(db.carts.getIndexes().length, db.carts.countDocuments())";
     assert_eq!(app.done(indexes).await.output, ["2 3"]);
 
+    an_agent_reads_extended_json(&app).await;
     each_ending_belongs_to_its_own_command(&app).await;
     a_person_and_an_agent_share_the_scripts(&app).await;
     app.shut_down().await;

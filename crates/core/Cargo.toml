@@ -14,5 +14,8 @@ tokio.workspace = true
 tokio-util.workspace = true
 uuid.workspace = true
 
+[dev-dependencies]
+time = { workspace = true, features = ["macros"] }
+
 [lints]
 workspace = true

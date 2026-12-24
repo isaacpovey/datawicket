@@ -6,6 +6,7 @@ pub mod edit;
 pub mod engine;
 pub mod operation;
 pub mod seal;
+pub mod text;
 pub mod value;
 
 pub const APP_NAME: &str = "DataWicket";

@@ -15,13 +15,14 @@ use super::{
     Broker, Desk,
     check::Draft,
     consent::SheetEnds,
-    error::{AgentFailure, BrokerError},
+    error::{AgentFailure, BrokerError, Failure},
+    expired::ExpiredSession,
     outcome::Outcome,
     requests::{Asker, Call},
 };
 
 /// How long a call waits before it says how far it got. Agents give up after a minute.
-pub(super) const ANSWERS_WITHIN: Duration = Duration::from_secs(50);
+pub(crate) const ANSWERS_WITHIN: Duration = Duration::from_secs(50);
 
 /// One agent program for as long as it is connected. Dropping this stops everything that runs for
 /// it, except what the person approved.
@@ -42,6 +43,8 @@ pub struct AgentRequest {
     pub reason: String,
     /// Lowered to what agents get at most.
     pub limits: Limits,
+    /// Lowered to 50 seconds from now.
+    pub answer_by: Instant,
 }
 
 impl Broker {
@@ -57,18 +60,23 @@ impl Broker {
 }
 
 impl AgentClient {
-    /// Answers within 50 seconds, if only that it runs or that the person was asked. Giving up on
-    /// the call before then stops the run, unless the person was asked about it.
+    /// Answers by the time that the request names, if only that it runs or that the person was
+    /// asked. Giving up on the call before then stops the run, unless the person was asked about
+    /// it.
     pub async fn submit(
         &self,
         request: AgentRequest,
     ) -> Result<Outcome<AgentFailure>, BrokerError> {
-        let deadline = Instant::now() + ANSWERS_WITHIN;
+        let deadline = request.answer_by.min(Instant::now() + ANSWERS_WITHIN);
         let request = request.within_limits()?;
         let desk = &self.desk;
         let active = (&self.caller.identity, Call::Active);
         let active = desk.requests.begin_call(active)?;
         let agent = self.agent(deadline).await?;
+        // Without time to say what became of it, nobody could ask for it later.
+        if deadline <= Instant::now() {
+            return Err(AgentFailure::TimedOut(ANSWERS_WITHIN).into());
+        }
         let (id, ended) = active.into_request(Asker {
             agent: agent.id,
             connection: request.connection,
@@ -84,13 +92,14 @@ impl AgentClient {
         let unanswered = gone.drop_guard();
         let outcome = desk.requests.wait_for((id, ended, Some(deadline))).await;
         unanswered.disarm();
-        Ok(outcome.ok_or(BrokerError::UnknownRequest)?.for_agent())
+        Ok(self.tell(outcome.ok_or(BrokerError::UnknownRequest)?))
     }
 
-    /// Waits up to 50 seconds. Only for the agent that asked, and only while it may still see
-    /// the connection.
-    pub async fn result(&self, id: RequestId) -> Result<Outcome<AgentFailure>, BrokerError> {
-        let deadline = Instant::now() + ANSWERS_WITHIN;
+    /// Only for the agent that asked, and only while it may still see the connection.
+    pub async fn result(
+        &self,
+        (id, answer_by): (RequestId, Instant),
+    ) -> Result<Outcome<AgentFailure>, BrokerError> {
         let desk = &self.desk;
         let waiting = (&self.caller.identity, Call::ForResult);
         let _waiting = desk.requests.begin_call(waiting)?;
@@ -102,11 +111,34 @@ impl AgentClient {
         if agent != Some(asker.agent) {
             return Err(BrokerError::UnknownRequest);
         }
-        let outcome = desk.requests.wait((id, Some(deadline))).await;
+        let outcome = desk.requests.wait((id, Some(answer_by))).await;
         let standing = desk.standing(asker.agent, asker.connection).await?;
         standing.agent().map_err(BrokerError::Denied)?;
-        let outcome = outcome.ok_or(BrokerError::UnknownRequest)?;
-        Ok(outcome.for_agent())
+        Ok(self.tell(outcome.ok_or(BrokerError::UnknownRequest)?))
+    }
+
+    pub(super) fn hears(&self, failure: Failure) -> AgentFailure {
+        self.announce_expired_session(&failure);
+        failure.into()
+    }
+
+    fn tell(&self, outcome: Outcome) -> Outcome<AgentFailure> {
+        if let Outcome::Failed { error, .. } = &outcome {
+            self.announce_expired_session(error);
+        }
+        outcome.for_agent()
+    }
+
+    /// An agent can only pass on that the person has to sign in, so the person hears it too.
+    fn announce_expired_session(&self, failure: &Failure) {
+        if let Some(profile) = failure.expired_profile() {
+            let session = ExpiredSession {
+                profile: profile.to_owned(),
+                agent: self.caller.name.clone(),
+            };
+            let now = self.desk.clock.now();
+            self.desk.expired_sessions.announce((session, now));
+        }
     }
 }
 

@@ -131,10 +131,15 @@ impl Desk {
             connection: request.connection.id,
             owner: Owner::Agent(request.agent),
         };
-        let session = self.connections.open(key).await;
-        // It opened what was saved by then.
-        self.still_same(request).await?;
-        session.map_err(Failure::Opening)
+        let opened = self.connections.open_with_settings(key).await;
+        // Also when opening failed, because the change can be the reason.
+        self.still_same(&request.connection).await?;
+        let (session, connection) = opened.map_err(Failure::Opening)?;
+        // It can have been changed and changed back.
+        match connection.is_same_apart_from_its_place(&request.connection) {
+            true => Ok(session),
+            false => Err(Failure::ConnectionChanged),
+        }
     }
 }
 

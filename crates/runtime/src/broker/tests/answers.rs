@@ -5,7 +5,7 @@ use datawicket_core::operation::Risk;
 use datawicket_store::ApprovalDecision;
 use tokio::time::sleep;
 
-use super::scene::{ALLOW, ASK, CAREFUL, READ_ONLY, Scene};
+use super::scene::{ALLOW, ASK, CAREFUL, READ_ONLY, Scene, soon_enough};
 use crate::{
     broker::{
         AgentAccess, Answer, Broker, BrokerSetup, DecideError, DenyReason, Outcome,
@@ -344,7 +344,7 @@ async fn restarting_forgets_requests_and_grants_but_not_agents() {
     });
     assert!(broker.approvals().borrow().is_empty());
     let client = broker.client(super::scene::caller(&scene.agent.identity));
-    client.result(request).await.unwrap_err();
+    client.result((request, soon_enough())).await.unwrap_err();
     // Known, without a connect sheet, and asked about changes again.
     let outcome = client.submit(scene.request("change orders")).await.unwrap();
     assert!(matches!(outcome, Outcome::Pending { .. }));

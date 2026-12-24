@@ -15,19 +15,23 @@ use datawicket_core::{
 };
 use datawicket_runtime::{
     AgentClient, AgentFailure, AgentRequest, AgentResult, Answer, Broker, BrokerSetup, Change,
-    ChangeEnding, ConnectionSetup, Connections, EngineRegistry, OperationPreview, Outcome, Owner,
-    PendingApproval, SessionKey, SystemClock, Verdict,
+    ChangeEnding, ConnectionSetup, Connections, EngineRegistry, McpServer, OperationPreview,
+    Outcome, Owner, PendingApproval, SessionKey, SystemClock, Verdict,
 };
 use datawicket_secrets::{KeychainSealer, MemorySecrets, SavedPassword, Secrets};
 use datawicket_store::{Agent, Agents, Connections as SavedConnections, OpenStore, Store};
 use datawicket_tunnel::{AwsTools, TunnelSettings, Tunnels};
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use testcontainers::{
     ContainerAsync, ContainerRequest, GenericImage, ImageExt, core::ExecCommand,
     runners::AsyncRunner,
 };
 use time::OffsetDateTime;
-use tokio::time::{sleep, timeout};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, duplex, split},
+    time::{Instant, sleep, timeout},
+};
 
 pub const USER: &str = "shop";
 pub const PASSWORD: &str = "correct horse battery";
@@ -78,8 +82,9 @@ impl Server {
 
 /// The broker with one agent that may see one connection.
 pub struct App {
-    broker: Broker,
+    mcp: McpServer,
     client: AgentClient,
+    caller: Caller,
     connections: Connections,
     agents: Agents,
     agent: AgentId,
@@ -112,8 +117,9 @@ impl App {
         let agents = Agents::new(store.clone());
         let agent = agent(id);
         agents.save(agent.clone()).await.unwrap();
+        let engines = EngineRegistry::new(vec![engine]);
         let connections = Connections::new(ConnectionSetup {
-            engines: EngineRegistry::new(vec![engine]),
+            engines: engines.clone(),
             store: store.clone(),
             secrets,
             aws: AwsProfiles::in_files(AwsFiles {
@@ -130,7 +136,8 @@ impl App {
         });
         Self {
             client: broker.client(caller(&agent)),
-            broker,
+            mcp: McpServer { broker, engines },
+            caller: caller(&agent),
             connections,
             agents,
             agent: agent.id,
@@ -145,6 +152,7 @@ impl App {
             source: source.to_owned(),
             reason: "to answer a question about orders".to_owned(),
             limits: limits(),
+            answer_by: Instant::now() + SOON,
         };
         let submitted = self.client.submit(request);
         timeout(SOON, submitted).await.unwrap().unwrap()
@@ -157,18 +165,46 @@ impl App {
     /// Sends it, and approves what the person is asked about it once everything was counted.
     pub async fn approved(&self, source: &str) -> (Arc<PendingApproval>, Arc<AgentResult>) {
         let approve = async {
-            let mut approvals = self.broker.approvals();
+            let mut approvals = self.mcp.broker.approvals();
             let asked = approvals.wait_for(|waiting| waiting.first().is_some_and(is_counted));
             let question = Arc::clone(&timeout(SOON, asked).await.unwrap().unwrap()[0]);
             let answer = Answer {
                 question: question.id,
                 verdict: Verdict::RunOnce,
             };
-            self.broker.decide(answer).await.unwrap();
+            self.mcp.broker.decide(answer).await.unwrap();
             question
         };
         let (question, outcome) = tokio::join!(approve, self.submit(source));
         (question, done(outcome))
+    }
+
+    /// What an agent reads that connects only for this call.
+    pub async fn calls(&self, (tool, arguments): (&str, Value)) -> Value {
+        let (ours, theirs) = duplex(1024 * 1024);
+        let (server, caller) = (self.mcp.clone(), self.caller.clone());
+        tokio::spawn(async move { server.serve((caller, theirs)).await });
+        let hello = json!({
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": { "name": "agent", "version": "1" },
+        });
+        let call = json!({ "name": tool, "arguments": arguments });
+        let (read, mut write) = split(ours);
+        let mut answers = BufReader::new(read).lines();
+        for message in [
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": hello }),
+            json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": call }),
+        ] {
+            let line = format!("{message}\n");
+            write.write_all(line.as_bytes()).await.unwrap();
+        }
+        answers.next_line().await.unwrap();
+        let answer = timeout(SOON, answers.next_line()).await.unwrap();
+        let answer: Value = serde_json::from_str(&answer.unwrap().unwrap()).unwrap();
+        let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+        serde_json::from_str(text.lines().last().unwrap()).unwrap()
     }
 
     pub async fn remove_agent(&self) {

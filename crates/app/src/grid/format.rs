@@ -3,13 +3,13 @@ use std::{
     sync::Arc,
 };
 
-use datawicket_core::{engine::Column, value::Value};
-
-use super::{
-    json::{write_json, write_quoted},
-    selection::Block,
-    text::full_text,
+use datawicket_core::{
+    engine::Column,
+    text::{write_json, write_quoted},
+    value::Value,
 };
+
+use super::{selection::Block, text::full_text};
 
 /// Shared, because a grid that gets more rows during a copy needs a list of its own.
 pub type Row = Arc<[Value]>;

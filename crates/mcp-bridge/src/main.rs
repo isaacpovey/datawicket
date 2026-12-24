@@ -1,4 +1,6 @@
 use std::{
+    env,
+    ffi::OsStr,
     fs::File,
     io::{self, Write},
     os::{fd::AsFd, unix::net::UnixStream},
@@ -9,6 +11,7 @@ use std::{
 };
 
 use datawicket_link::connect_to_app;
+use datawicket_mcp::{AgentProgram, Install, InstallError, Plan};
 
 /// Must match the app bundle, or `open` cannot find it.
 const BUNDLE_ID: &str = "io.github.isaacpovey.datawicket";
@@ -23,12 +26,24 @@ enum BridgeError {
     NotStarted,
     #[error("the DataWicket app started but did not answer")]
     NoAnswer,
-    #[error("copying messages failed: {0}")]
-    Copy(#[from] io::Error),
+    #[error("usage: datawicket-mcp [--install claude|codex|cursor]")]
+    Usage,
+    #[error("there is no home folder")]
+    NoHome,
+    #[error(transparent)]
+    Install(#[from] InstallError),
+    #[error("reading or writing failed: {0}")]
+    Io(#[from] io::Error),
 }
 
 fn main() -> ExitCode {
-    match reach_app().and_then(|app| Ok(copy_both_ways(app)?)) {
+    let arguments: Vec<_> = env::args_os().skip(1).collect();
+    let ended = match &*arguments {
+        [] => reach_app().and_then(|app| Ok(copy_both_ways(app)?)),
+        [install, agent] if install == "--install" => ask_and_install(agent),
+        _ => Err(BridgeError::Usage),
+    };
+    match ended {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             // Standard output belongs to the agent's protocol. There is nowhere left to report
@@ -37,6 +52,46 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn ask_and_install(agent: &OsStr) -> Result<(), BridgeError> {
+    let agent = match agent.to_str() {
+        Some("claude") => AgentProgram::Claude {
+            program: "claude".into(),
+        },
+        Some("codex") => AgentProgram::Codex {
+            program: "codex".into(),
+        },
+        Some("cursor") => AgentProgram::Cursor,
+        Some(_) | None => return Err(BridgeError::Usage),
+    };
+    let install = Install {
+        agent,
+        bridge: env::current_exe()?,
+        home: env::home_dir().ok_or(BridgeError::NoHome)?,
+    };
+    let mut out = io::stdout();
+    let change = match install.plan()? {
+        Plan::AlreadyInstalled => {
+            return Ok(writeln!(
+                out,
+                "DataWicket is there already. Nothing was changed."
+            )?);
+        }
+        Plan::Change(change) => change,
+    };
+    write!(out, "{}\n\nGo on? [y/N] ", change.description)?;
+    out.flush()?;
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer)?;
+    match answer.trim() {
+        "y" | "Y" | "yes" => {
+            change.apply()?;
+            writeln!(out, "Done. Start the agent again to use DataWicket.")?;
+        }
+        _ => writeln!(out, "Nothing was changed.")?,
+    }
+    Ok(())
 }
 
 fn reach_app() -> Result<UnixStream, BridgeError> {

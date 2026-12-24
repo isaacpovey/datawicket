@@ -127,6 +127,17 @@ impl Failure {
             false => Self::Running(error),
         }
     }
+
+    pub(super) fn expired_profile(&self) -> Option<&str> {
+        match self {
+            Self::Opening(error) => error.expired_profile(),
+            Self::Running(EngineError::AwsSessionExpired { profile }) => Some(profile),
+            Self::Running(_)
+            | Self::ConnectionChanged
+            | Self::TooManyOperations
+            | Self::Store(_) => None,
+        }
+    }
 }
 
 impl From<Failure> for AgentFailure {

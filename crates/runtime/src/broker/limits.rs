@@ -7,7 +7,7 @@ use super::{AgentRequest, BrokerError};
 const LONGEST_SOURCE: usize = 1024 * 1024;
 /// In characters. For what an agent and a person write to each other.
 const LONGEST_TEXT: usize = 1000;
-const MOST_ROWS: NonZeroU64 = NonZeroU64::MIN.saturating_add(199);
+pub(crate) const MOST_ROWS: NonZeroU64 = NonZeroU64::MIN.saturating_add(199);
 const MOST_BYTES: NonZeroU64 = NonZeroU64::MIN.saturating_add(100 * 1024 - 1);
 /// For a whole run, and for opening a connection and reading a source before one.
 pub(super) const MOST_TIME: Duration = Duration::from_mins(5);
