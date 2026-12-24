@@ -5,15 +5,14 @@ use datawicket_js::{HostError, Reply};
 use mongodb::bson::{Bson, Document, RawDocumentBuf, doc};
 
 use super::{
-    arguments::{Options, wrong},
+    arguments::Options,
     ids::ID,
+    methods::On,
     perform::{Answer, write_error},
     run::OnError,
+    statements::{Delete, Reach, Replacement, Update},
     target::{Call, Target, document},
-    writes::{
-        OF_DELETE, OF_REPLACEMENT, OF_UPDATE, Reach, Written, is_replacement, length, number,
-        operators, returned,
-    },
+    writes::{Written, length, number, returned},
 };
 
 const BULK_WRITE: &str = "bulkWrite";
@@ -190,7 +189,7 @@ fn insert(new: Document) -> Statement {
 fn statement(operation: Bson) -> Result<Statement, HostError> {
     let malformed = || {
         let what = "needs operations such as { updateOne: { filter: …, update: … } }";
-        wrong(BULK_WRITE, what)
+        On(BULK_WRITE).wrong(what)
     };
     let Bson::Document(operation) = operation else {
         return Err(malformed());
@@ -207,45 +206,40 @@ fn statement(operation: Bson) -> Result<Statement, HostError> {
         "replaceOne" => replace(&mut parts)?,
         "deleteOne" => delete(&mut parts, Reach::One)?,
         "deleteMany" => delete(&mut parts, Reach::Many)?,
-        other => return Err(wrong(BULK_WRITE, &format!("has no operation {other}"))),
+        other => return Err(On(BULK_WRITE).wrong(&format!("has no operation {other}"))),
     };
     parts.end()?;
     Ok(statement)
 }
 
 fn update(parts: &mut Options, reach: Reach) -> Result<Statement, HostError> {
-    let filter = parts.document("filter")?;
-    let update = operators(parts.required("update")?)
-        .ok_or_else(|| parts.wrong("needs operators such as $set in an update"))?;
-    let mut document = parts.take(&OF_UPDATE);
-    document.extend(doc! { "q": filter, "u": update, "multi": reach == Reach::Many });
+    let update = Update {
+        filter: parts.document("filter")?,
+        update: parts.required("update")?,
+        reach,
+    };
     Ok(Statement {
         kind: Kind::Update,
-        document,
+        document: update.with(parts)?,
     })
 }
 
 fn replace(parts: &mut Options) -> Result<Statement, HostError> {
-    let filter = parts.document("filter")?;
-    let new = parts.document("replacement")?;
-    if !is_replacement(&new) {
-        return Err(parts.wrong("needs a whole document as replacement"));
-    }
-    let mut document = parts.take(&OF_REPLACEMENT);
-    document.extend(doc! { "q": filter, "u": new, "multi": false });
+    let replacement = Replacement {
+        filter: parts.document("filter")?,
+        new: parts.document("replacement")?,
+    };
     Ok(Statement {
         kind: Kind::Update,
-        document,
+        document: replacement.with(parts)?,
     })
 }
 
 fn delete(parts: &mut Options, reach: Reach) -> Result<Statement, HostError> {
     let filter = parts.document("filter")?;
-    let mut document = parts.take(&OF_DELETE);
-    document.extend(doc! { "q": filter, "limit": reach.limit() });
     Ok(Statement {
         kind: Kind::Delete,
-        document,
+        document: Delete { filter, reach }.with(parts),
     })
 }
 
@@ -265,7 +259,7 @@ fn batches(method: &str, statements: Vec<Statement>) -> Result<Vec<Batch>, HostE
     let mut batches: Vec<Batch> = Vec::new();
     for (start, Statement { kind, document }) in statements.into_iter().enumerate() {
         let raw = RawDocumentBuf::try_from(&document)
-            .or(Err(wrong(method, "has a document that cannot be stored")))?;
+            .or(Err(On(method).wrong("has a document that cannot be stored")))?;
         let bytes = raw.as_bytes().len();
         let last = batches.last_mut().filter(|batch| {
             batch.kind == kind

@@ -4,7 +4,7 @@ use mongodb::bson::{RawArray, RawDocument};
 use super::{
     Catalog,
     error::CatalogError,
-    namespace::{CollectionKind, Namespace, shell_database},
+    namespace::{CollectionKind, Namespace, ShellDatabase},
     read::Reader,
 };
 use crate::value::{quoted, to_shell_text, to_value};
@@ -24,7 +24,10 @@ impl Catalog {
         let options = listed
             .get_document("options")
             .or(Err(CatalogError::Malformed))?;
-        let database = shell_database(&namespace.database, &self.default_database);
+        let database = ShellDatabase {
+            name: &namespace.database,
+            default: &self.default_database,
+        };
         view(options, &namespace.collection)
             .map(|arguments| Some(format!("{database}.createView({arguments})")))
     }

@@ -1,3 +1,5 @@
+use std::fmt::{self, Display, Formatter};
+
 use datawicket_core::catalog::{ObjectKind, ObjectRef};
 use mongodb::bson::{RawDocument, RawDocumentBuf, doc};
 
@@ -78,7 +80,10 @@ impl Namespace {
 
     /// As in a script. `db.stats` is a method, so a collection is never written like that.
     pub(crate) fn in_shell(&self, default_database: &str) -> String {
-        let database = shell_database(&self.database, default_database);
+        let database = ShellDatabase {
+            name: &self.database,
+            default: default_database,
+        };
         format!("{database}.getCollection({})", quoted(&self.collection))
     }
 
@@ -108,10 +113,18 @@ pub(super) fn can_be_a_database(name: &str) -> bool {
     name.len() <= MAX_DATABASE_BYTES
 }
 
-pub(crate) fn shell_database(database: &str, default_database: &str) -> String {
-    match database == default_database {
-        true => "db".to_owned(),
-        false => format!("db.getSiblingDB({})", quoted(database)),
+/// A database as a script names it, where `db` is the default one.
+pub(crate) struct ShellDatabase<'a> {
+    pub name: &'a str,
+    pub default: &'a str,
+}
+
+impl Display for ShellDatabase<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self.name == self.default {
+            true => f.write_str("db"),
+            false => write!(f, "db.getSiblingDB({})", quoted(self.name)),
+        }
     }
 }
 

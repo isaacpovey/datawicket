@@ -6,13 +6,12 @@ use datawicket_js::{HostCall, HostClass, HostError, HostObject, Reply};
 use mongodb::bson::{Bson, Document, RawDocument, doc};
 
 use super::{
-    arguments::wrong,
     collection::{
         Collection, aggregate_command, checked_name, first_batch, start_aggregate, text,
         whole_answer,
     },
     label::is_database_name,
-    methods::{method, unsupported},
+    methods::{On, method},
     perform::{Answer, count, script_value},
     query::Query,
     raw_cursors::ReadsOn,
@@ -22,7 +21,7 @@ use super::{
     writes::Written,
 };
 use crate::{
-    catalog::{Namespace, shell_database},
+    catalog::{Namespace, ShellDatabase},
     error::malformed_answer,
 };
 
@@ -62,7 +61,6 @@ static DATABASE: HostClass = HostClass {
         method("adminCommand", &["command"]),
         method("createCollection", &["name", "options"]),
         method("dropDatabase", &[]),
-        // Not supported
         method("createUser", &[]),
         method("createView", &[]),
         method("currentOp", &[]),
@@ -144,7 +142,7 @@ impl HostObject for Database {
             "adminCommand" => Box::pin(self.run_command(call, "admin")).await,
             "createCollection" => Box::pin(self.create_collection(call)).await,
             "dropDatabase" => Box::pin(self.drop_database(call)).await,
-            method => Err(unsupported(method, instead_of(method))),
+            method => Err(On(method).unsupported(instead_of(method))),
         }
     }
 }
@@ -161,7 +159,10 @@ impl Database {
     }
 
     fn request(&self, call: &Call, commands: Vec<Document>) -> Request {
-        let on = shell_database(&self.name, &self.run.default_database);
+        let on = ShellDatabase {
+            name: &self.name,
+            default: &self.run.default_database,
+        };
         Request {
             summary: format!("{} {}", call.method, self.name),
             source: format!("{on}.{}", call.text),
@@ -282,6 +283,6 @@ impl Writes {
 fn checked_database(name: String) -> Result<String, HostError> {
     match is_database_name(&name) {
         true => Ok(name),
-        false => Err(wrong("a database", "cannot have this name")),
+        false => Err(On("a database").wrong("cannot have this name")),
     }
 }

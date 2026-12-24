@@ -10,21 +10,12 @@ use super::{
     ids::ID,
     perform::{Answer, count, script_value, write_error},
     run::stop,
+    statements::{
+        Delete, NEEDS_REPLACEMENT, Reach, Replacement, Update, is_replacement, operators,
+    },
     target::{Call, Target, document},
 };
 use crate::{error::malformed_answer, value::sent_value};
-
-/// Options that belong to one statement of an `update` or `delete` command.
-pub(super) const OF_UPDATE: [&str; 5] = ["arrayFilters", "collation", "hint", "sort", "upsert"];
-pub(super) const OF_REPLACEMENT: [&str; 4] = ["collation", "hint", "sort", "upsert"];
-pub(super) const OF_DELETE: [&str; 2] = ["collation", "hint"];
-
-/// How many documents a statement may change.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Reach {
-    One,
-    Many,
-}
 
 /// What a `findOneAnd…` method does with the document it finds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,13 +95,13 @@ impl Target {
 
     pub(super) async fn update(&self, mut call: Call, reach: Reach) -> Result<Reply, HostError> {
         let arguments = &mut call.arguments;
-        let filter = arguments.document("filter")?;
-        let update = operators(arguments.required("update")?).ok_or_else(|| {
-            arguments.wrong("needs operators such as $set, or replaceOne for a whole document")
-        })?;
+        let update = Update {
+            filter: arguments.document("filter")?,
+            update: arguments.required("update")?,
+            reach,
+        };
         let mut options = arguments.options()?;
-        let mut statement = options.take(&OF_UPDATE);
-        statement.extend(doc! { "q": filter, "u": update, "multi": reach == Reach::Many });
+        let statement = update.with(&mut options)?;
         let command = self.update_command(statement, options)?;
         self.run
             .ask(self.request(&call, vec![command]), updated)
@@ -119,11 +110,12 @@ impl Target {
 
     pub(super) async fn replace_one(&self, mut call: Call) -> Result<Reply, HostError> {
         let arguments = &mut call.arguments;
-        let filter = arguments.document("filter")?;
-        let new = replacement(arguments)?;
+        let replacement = Replacement {
+            filter: arguments.document("filter")?,
+            new: arguments.document("a document")?,
+        };
         let mut options = arguments.options()?;
-        let mut statement = options.take(&OF_REPLACEMENT);
-        statement.extend(doc! { "q": filter, "u": new, "multi": false });
+        let statement = replacement.with(&mut options)?;
         let command = self.update_command(statement, options)?;
         self.run
             .ask(self.request(&call, vec![command]), updated)
@@ -145,8 +137,7 @@ impl Target {
     pub(super) async fn delete(&self, mut call: Call, reach: Reach) -> Result<Reply, HostError> {
         let filter = call.arguments.document("filter")?;
         let mut options = call.arguments.options()?;
-        let mut statement = options.take(&OF_DELETE);
-        statement.extend(doc! { "q": filter, "limit": reach.limit() });
+        let statement = Delete { filter, reach }.with(&mut options);
         let mut command = self.write("delete", &mut options)?;
         command.extend(options.take(&["let"]));
         options.end()?;
@@ -225,16 +216,6 @@ impl Target {
     }
 }
 
-impl Reach {
-    /// As a `delete` command has it.
-    pub(super) fn limit(self) -> i32 {
-        match self {
-            Self::One => 1,
-            Self::Many => 0,
-        }
-    }
-}
-
 fn updated(reply: &RawDocument) -> Result<Answer, HostError> {
     let written = Written::of(reply)?;
     Ok(Answer {
@@ -266,25 +247,12 @@ fn wants_new(options: &mut Options) -> Result<bool, HostError> {
     Ok(options.flag("returnNewDocument")?.unwrap_or(is_new))
 }
 
-/// `None` for a whole document, which would replace the one that is there.
-pub(super) fn operators(update: Bson) -> Option<Bson> {
-    let is_pipeline = update.as_array().is_some_and(|stages| !stages.is_empty());
-    let is_operators = update.as_document().is_some_and(|update| {
-        !update.is_empty() && update.keys().all(|name| name.starts_with('$'))
-    });
-    (is_pipeline || is_operators).then_some(update)
-}
-
 fn replacement(arguments: &mut Arguments) -> Result<Document, HostError> {
     let new = arguments.document("a document")?;
     match is_replacement(&new) {
         true => Ok(new),
-        false => Err(arguments.wrong("needs a whole document, without operators such as $set")),
+        false => Err(arguments.wrong(NEEDS_REPLACEMENT)),
     }
-}
-
-pub(super) fn is_replacement(document: &Document) -> bool {
-    !document.keys().any(|name| name.starts_with('$'))
 }
 
 /// A value on its way to the server, as the script gets it back.

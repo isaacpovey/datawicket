@@ -29,54 +29,44 @@ struct Read {
     fields: &'static str,
 }
 
-const fn read(name: &'static str, subject: Subject, fields: &'static str) -> Read {
+/// Reads without any fields of its own.
+const fn read(name: &'static str, subject: Subject) -> Read {
     Read {
         name,
         subject,
-        fields,
+        fields: "",
+    }
+}
+
+impl Read {
+    const fn with(self, fields: &'static str) -> Self {
+        Self { fields, ..self }
     }
 }
 
 /// The commands that only read, with every field they are known to have.
 const READS: [Read; 17] = [
-    read(
-        "find",
-        Subject::Collection,
+    read("find", Subject::Collection).with(
         "allowDiskUse allowPartialResults awaitData batchSize collation filter hint let limit max
          min noCursorTimeout projection returnKey showRecordId singleBatch skip sort tailable",
     ),
-    read(
-        "aggregate",
-        Subject::CollectionOrNumber,
-        "allowDiskUse bypassDocumentValidation collation cursor explain hint let pipeline",
-    ),
-    read(
-        "count",
-        Subject::Collection,
-        "collation hint limit query skip",
-    ),
-    read("distinct", Subject::Collection, "collation hint key query"),
-    read("listIndexes", Subject::CollectionItself, "cursor"),
-    read("collStats", Subject::CollectionItself, "scale"),
-    read(
-        "listCollections",
-        Subject::Anything,
-        "authorizedCollections cursor filter nameOnly",
-    ),
-    read("dbStats", Subject::Anything, "freeStorage scale"),
-    read(
-        "listDatabases",
-        Subject::Anything,
-        "authorizedDatabases filter nameOnly",
-    ),
-    read("ping", Subject::Anything, ""),
-    read("hello", Subject::Anything, ""),
-    read("isMaster", Subject::Anything, ""),
-    read("ismaster", Subject::Anything, ""),
-    read("buildInfo", Subject::Anything, ""),
-    read("buildinfo", Subject::Anything, ""),
-    read("connectionStatus", Subject::Anything, "showPrivileges"),
-    read("serverStatus", Subject::Anything, ""),
+    read("aggregate", Subject::CollectionOrNumber)
+        .with("allowDiskUse bypassDocumentValidation collation cursor explain hint let pipeline"),
+    read("count", Subject::Collection).with("collation hint limit query skip"),
+    read("distinct", Subject::Collection).with("collation hint key query"),
+    read("listIndexes", Subject::CollectionItself).with("cursor"),
+    read("collStats", Subject::CollectionItself).with("scale"),
+    read("listCollections", Subject::Anything).with("authorizedCollections cursor filter nameOnly"),
+    read("dbStats", Subject::Anything).with("freeStorage scale"),
+    read("listDatabases", Subject::Anything).with("authorizedDatabases filter nameOnly"),
+    read("ping", Subject::Anything),
+    read("hello", Subject::Anything),
+    read("isMaster", Subject::Anything),
+    read("ismaster", Subject::Anything),
+    read("buildInfo", Subject::Anything),
+    read("buildinfo", Subject::Anything),
+    read("connectionStatus", Subject::Anything).with("showPrivileges"),
+    read("serverStatus", Subject::Anything),
 ];
 
 const INSERT: &str = "bypassDocumentValidation documents ordered";

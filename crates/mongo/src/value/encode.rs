@@ -9,6 +9,13 @@ use time::OffsetDateTime;
 
 use super::{Depth, ValueError, tag};
 
+/// A value of a type that only MongoDB has.
+#[derive(Clone, Copy)]
+struct Tagged<'a> {
+    type_name: &'a str,
+    text: &'a str,
+}
+
 impl Depth {
     pub(super) fn encode(self, value: &Value) -> Result<Bson, ValueError> {
         Ok(match value {
@@ -25,7 +32,7 @@ impl Depth {
             Value::ObjectId(id) => Bson::ObjectId(ObjectId::from_bytes(*id)),
             Value::Array(items) => Bson::Array(self.encode_array(items)?),
             Value::Document(fields) => Bson::Document(self.encode_document(fields)?),
-            Value::Tagged { type_name, text } => self.encode_tagged(type_name, text)?,
+            Value::Tagged { type_name, text } => self.encode_tagged(Tagged { type_name, text })?,
             Value::Date(_) => return Err(ValueError::NoBsonType("date without a time")),
             Value::Time(_) => return Err(ValueError::NoBsonType("time")),
             Value::Timestamp(_) => return Err(ValueError::NoBsonType("date without a time zone")),
@@ -49,7 +56,8 @@ impl Depth {
         Ok(document)
     }
 
-    fn encode_tagged(self, type_name: &str, text: &str) -> Result<Bson, ValueError> {
+    fn encode_tagged(self, tagged: Tagged<'_>) -> Result<Bson, ValueError> {
+        let Tagged { type_name, text } = tagged;
         match type_name {
             tag::REGEX => regex(text),
             tag::TIMESTAMP => timestamp(text),

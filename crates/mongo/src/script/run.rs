@@ -27,8 +27,8 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use uuid::Uuid;
 
 use super::{
-    arguments::wrong,
     label::{Label, label},
+    methods::On,
     operations::Operations,
     raw_cursors::RawCursors,
     target::Call,
@@ -173,8 +173,7 @@ impl Run {
     pub(super) fn room_for(&self, call: &Call) -> Result<OwnedSemaphorePermit, HostError> {
         let bytes = u32::try_from(call.size).unwrap_or(u32::MAX);
         let room = Arc::clone(&self.waiting).try_acquire_many_owned(bytes);
-        room.or(Err(wrong(
-            call.method,
+        room.or(Err(On(call.method).wrong(
             "needs too much memory for cursors that are not read. Read or close some first",
         )))
     }
@@ -183,17 +182,17 @@ impl Run {
     fn mark(&self, command: &mut Document) -> Result<(), HostError> {
         if command.contains_key("comment") {
             let what = "cannot have a comment, because DataWicket finds the script's work by it";
-            return Err(wrong("a command", what));
+            return Err(On("a command").wrong(what));
         }
         if command.get("writeConcern").is_some_and(is_unanswered) {
-            return Err(wrong("a command", "has to wait for the server's answer"));
+            return Err(On("a command").wrong("has to wait for the server's answer"));
         }
         let left = self.deadline.saturating_duration_since(Instant::now()) + SERVER_GRACE;
         let left = i64::try_from(left.as_millis()).unwrap_or(i64::MAX);
         let limit = match command.get("maxTimeMS").map(whole_number) {
             Some(Some(asked)) if asked > 0 => asked.min(left),
             Some(Some(0)) | None => left,
-            Some(_) => return Err(wrong("maxTimeMS", "needs a whole number from 0")),
+            Some(_) => return Err(On("maxTimeMS").wrong("needs a whole number from 0")),
         };
         command.insert("comment", &self.id);
         command.insert("maxTimeMS", limit);

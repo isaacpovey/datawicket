@@ -14,8 +14,7 @@ use mongodb::{
 use tokio::{sync::OwnedSemaphorePermit, time::Instant};
 
 use super::{
-    arguments::wrong,
-    methods::{method, unsupported},
+    methods::{On, method},
     perform::{Answer, count, script_value},
     query::Query,
     run::{Admitted, Run, stop},
@@ -150,7 +149,7 @@ impl Cursor {
             State::Waiting(query) => self.open(query).await,
             State::Reading(reading) => Ok(Some(reading)),
             State::Finished => Ok(None),
-            State::InUse => return Err(wrong("a cursor", "is being read")),
+            State::InUse => return Err(On("a cursor").wrong("is being read")),
         };
         let filled = match filled {
             Ok(Some(reading)) => self.read_on(reading).await,
@@ -178,10 +177,9 @@ impl Cursor {
     async fn open(&self, query: Query) -> Result<Option<Box<Reading>>, HostError> {
         let cursors = Arc::clone(&self.run.cursors);
         let Ok(open) = cursors.try_acquire_owned() else {
-            return Err(wrong(
-                query.method,
-                "opens too many cursors at once. Read or close some first",
-            ));
+            return Err(
+                On(query.method).wrong("opens too many cursors at once. Read or close some first")
+            );
         };
         let request = query.request(query.method, query.command.clone());
         let admitted = self.run.admit(request).await?;
@@ -221,7 +219,7 @@ impl Cursor {
             bytes += document.size();
             if bytes > ARRAY_BYTES {
                 let what = "gets more than a script can hold. Use limit, or read one at a time";
-                return Err(wrong("toArray", what));
+                return Err(On("toArray").wrong(what));
             }
             documents.push(document);
         }
@@ -275,7 +273,7 @@ impl Cursor {
                     return Err(already_read(call.method));
                 };
                 if !query.is_find() {
-                    return Err(wrong(call.method, "does not work here. Add a $count stage"));
+                    return Err(On(call.method).wrong("does not work here. Add a $count stage"));
                 }
                 let mut command = doc! { "count": &query.on };
                 let fields = [
@@ -358,7 +356,7 @@ fn documents(batch: &RawBatch) -> Result<VecDeque<RawDocumentBuf>, HostError> {
 }
 
 fn already_read(method: &str) -> HostError {
-    wrong(method, "comes too late, because the cursor is being read")
+    On(method).wrong("comes too late, because the cursor is being read")
 }
 
 #[async_trait]
@@ -393,8 +391,8 @@ impl HostObject for Cursor {
                     _ => Ok(self.itself()),
                 }
             }
-            "size" | "itcount" => Err(unsupported(call.method, "Use count()")),
-            method => Err(unsupported(method, "")),
+            "size" | "itcount" => Err(On(call.method).unsupported("Use count()")),
+            method => Err(On(method).unsupported("")),
         }
     }
 }

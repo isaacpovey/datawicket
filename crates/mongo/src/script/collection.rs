@@ -6,16 +6,17 @@ use datawicket_js::{HostCall, HostClass, HostError, HostObject, Reply};
 use mongodb::bson::{Bson, Document, RawBsonRef, RawDocument, doc};
 
 use super::{
-    arguments::{Options, wrong},
+    arguments::Options,
     cursor::Cursor,
     ids::add_ids,
     label::is_collection_name,
-    methods::{method, unsupported},
+    methods::{On, method},
     perform::{Answer, count, script_value},
     query::Query,
     run::{Run, stop},
+    statements::Reach,
     target::{Call, Target},
-    writes::{Change, Reach, number},
+    writes::{Change, number},
 };
 use crate::{catalog::Namespace, error::malformed_answer};
 
@@ -77,7 +78,6 @@ static COLLECTION: HostClass = HostClass {
         method("getName", &[]),
         method("getFullName", &[]),
         method("getCollection", &["name"]),
-        // Not supported
         method("count", &[]),
         method("ensureIndex", &[]),
         method("explain", &[]),
@@ -126,7 +126,7 @@ pub(super) struct Collection(pub Target);
 pub(super) fn checked_name(name: String) -> Result<String, HostError> {
     match is_collection_name(&name) {
         true => Ok(name),
-        false => Err(wrong("a collection", "cannot have this name")),
+        false => Err(On("a collection").wrong("cannot have this name")),
     }
 }
 
@@ -199,7 +199,7 @@ impl Target {
                     namespace,
                 }))))
             }
-            method => Err(unsupported(method, instead_of(method))),
+            method => Err(On(method).unsupported(instead_of(method))),
         }
     }
 

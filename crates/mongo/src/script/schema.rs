@@ -5,8 +5,9 @@ use datawicket_js::{HostError, Reply};
 use mongodb::bson::{Bson, Document, doc};
 
 use super::{
-    arguments::{Options, wrong},
+    arguments::Options,
     collection::checked_name,
+    methods::On,
     perform::Answer,
     target::{Call, Target, document},
 };
@@ -75,7 +76,7 @@ impl Target {
             .required("the name of an index, or its fields")?;
         call.arguments.end()?;
         if index.as_str() == Some(EVERY_INDEX) {
-            return Err(wrong(call.method, "drops one index. Use dropIndexes"));
+            return Err(On(call.method).wrong("drops one index. Use dropIndexes"));
         }
         self.send_drop(&call, index).await
     }

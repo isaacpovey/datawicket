@@ -4,8 +4,8 @@ use datawicket_js::{HostCall, HostClass, HostError, HostObject, Reply};
 use mongodb::bson::{Bson, DateTime, JavaScriptCodeWithScope, doc};
 
 use super::{
-    arguments::{Arguments, wrong},
-    methods::method,
+    arguments::Arguments,
+    methods::{On, method},
     writes::returned,
 };
 use crate::{
@@ -51,8 +51,8 @@ impl HostObject for Types {
         while given.has_more() {
             arguments.push(given.required("a value")?);
         }
-        let value = made(method, &arguments)
-            .ok_or_else(|| wrong(method, "does not take these arguments"))?;
+        let value = value_of(method, &arguments)
+            .ok_or_else(|| On(method).wrong("does not take these arguments"))?;
         let Bson::Double(number) = value else {
             return returned(&value).map(Reply::Value);
         };
@@ -64,7 +64,8 @@ impl HostObject for Types {
     }
 }
 
-fn made(name: &str, arguments: &[Bson]) -> Option<Bson> {
+/// `None` when the function does not take these arguments.
+fn value_of(name: &str, arguments: &[Bson]) -> Option<Bson> {
     Some(match (name, arguments) {
         ("ISODate", []) => Bson::DateTime(DateTime::now()),
         ("Code", [Bson::String(code)]) => Bson::JavaScriptCode(code.clone()),

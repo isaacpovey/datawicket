@@ -151,8 +151,10 @@ async fn failed_writes(version: &str) {
     assert!(failed(&ran));
     assert_eq!((ran.started.len(), ran.done.len()), (1, 0));
 
-    let caught = "let caught; try { db.a.insertOne({ _id: 1 }) } catch (error) { caught = error.message.includes('E11000') } caught";
-    assert_eq!(playground.value(caught).await, Value::Bool(true));
+    // The script can go on from there
+    let caught = "let caught; try { db.a.insertOne({ _id: 1 }) } catch (error) { caught = error } [caught instanceof Error, db.a.countDocuments()]";
+    let expected = Value::Array(vec![Value::Bool(true), Value::Int32(1)]);
+    assert_eq!(playground.value(caught).await, expected);
 
     // What was written before the failure is still told
     let ran = playground

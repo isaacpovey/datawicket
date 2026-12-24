@@ -19,6 +19,7 @@ mod raw_cursors;
 mod results;
 mod run;
 mod schema;
+mod statements;
 mod target;
 mod types;
 mod writes;
@@ -42,7 +43,7 @@ pub(crate) use label::{Label, READS_COLLECTION, filter_label, label, only_reads}
 pub(crate) use perform::{count, write_error};
 pub(crate) use prepare::prepare;
 pub(crate) use run::is_unanswered;
-pub(crate) use writes::Reach;
+pub(crate) use statements::Reach;
 
 use crate::error::Failures;
 use database::Database;

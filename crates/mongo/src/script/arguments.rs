@@ -2,6 +2,7 @@ use datawicket_core::value::Value;
 use datawicket_js::HostError;
 use mongodb::bson::{Bson, Document};
 
+use super::methods::On;
 use crate::value::{ValueError, to_bson, to_shell_text};
 
 /// The arguments of one call to a method, taken in order.
@@ -39,10 +40,8 @@ impl Arguments {
     }
 
     pub(super) fn document(&mut self, name: &str) -> Result<Document, HostError> {
-        let Bson::Document(document) = self.required(name)? else {
-            return Err(self.wrong(&format!("needs an object as {name}")));
-        };
-        Ok(document)
+        let given = self.required(name)?;
+        On(self.method).object(name, given)
     }
 
     /// Only a filter that is left out matches everything. `null` is more often a mistake.
@@ -97,7 +96,7 @@ impl Arguments {
     }
 
     pub(super) fn wrong(&self, what: &str) -> HostError {
-        wrong(self.method, what)
+        On(self.method).wrong(what)
     }
 
     fn unfit(&self, error: &ValueError) -> HostError {
@@ -117,10 +116,8 @@ impl Options {
     }
 
     pub(super) fn document(&mut self, name: &str) -> Result<Document, HostError> {
-        let Bson::Document(document) = self.required(name)? else {
-            return Err(self.wrong(&format!("needs an object as {name}")));
-        };
-        Ok(document)
+        let given = self.required(name)?;
+        On(self.method).object(name, given)
     }
 
     /// The ones with these names, ready to go into a command.
@@ -142,7 +139,7 @@ impl Options {
     }
 
     pub(super) fn wrong(&self, what: &str) -> HostError {
-        wrong(self.method, what)
+        On(self.method).wrong(what)
     }
 
     pub(super) fn end(self) -> Result<(), HostError> {
@@ -153,16 +150,12 @@ impl Options {
     }
 }
 
-pub(super) fn wrong(method: &str, what: &str) -> HostError {
-    HostError::Throw(format!("{method} {what}"))
-}
-
 /// The call as somebody would type it, such as `find({ a: 1 })`.
 pub(super) fn call_text(method: &str, arguments: &[Value]) -> Result<String, HostError> {
     let arguments = arguments
         .iter()
         .map(to_shell_text)
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| wrong(method, &error.to_string()))?;
+        .map_err(|error| On(method).wrong(&error.to_string()))?;
     Ok(format!("{method}({})", arguments.join(", ")))
 }

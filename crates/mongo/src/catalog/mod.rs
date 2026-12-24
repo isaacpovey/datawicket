@@ -15,7 +15,7 @@ mod view;
 
 pub(crate) use browse::{Browsing, Literal, ReadsOnly, bracketed, literal};
 pub(crate) use error::CatalogError;
-pub(crate) use namespace::{Namespace, shell_database};
+pub(crate) use namespace::{Namespace, ShellDatabase};
 pub(crate) use read::{Call, TIME_LIMIT};
 pub(crate) use sample::type_name;
 pub(crate) use view::{JavaScript, javascript_in_any};
