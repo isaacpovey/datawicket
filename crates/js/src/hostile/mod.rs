@@ -7,6 +7,7 @@ mod programs;
 mod sandbox;
 
 use std::{
+    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -16,6 +17,7 @@ use std::{
 
 use async_trait::async_trait;
 use datawicket_core::{engine::Refusal, value::Value};
+use tempfile::TempDir;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::UnixStream,
@@ -212,23 +214,36 @@ fn greeting(build: &str) -> FromChild {
     }
 }
 
-async fn run_program(
-    program: InstalledProgram,
-    time_limit: Duration,
-) -> (Vec<ScriptEvent>, Arc<Asks>) {
-    let asks = Arc::default();
-    let request = ScriptRequest {
-        source: SOURCE.to_owned(),
-        globals: shop(&asks),
-        time_limit,
-        cancel: CancellationToken::new(),
-    };
-    let mut events = run_in(Ok(program), request);
-    let mut all = Vec::new();
-    while let Some(event) = timeout(TEST_LIMIT, events.recv()).await.unwrap() {
-        all.push(event);
+/// Takes the place of `datawicket-script`.
+struct TestProgram {
+    folder: TempDir,
+    sandbox: SandboxNeed,
+}
+
+impl TestProgram {
+    fn path(&self) -> PathBuf {
+        self.folder.path().join("program")
     }
-    (all, asks)
+
+    async fn run(&self, time_limit: Duration) -> (Vec<ScriptEvent>, Arc<Asks>) {
+        let program = InstalledProgram {
+            path: self.path(),
+            sandbox: self.sandbox,
+        };
+        let asks = Arc::default();
+        let request = ScriptRequest {
+            source: SOURCE.to_owned(),
+            globals: shop(&asks),
+            time_limit,
+            cancel: CancellationToken::new(),
+        };
+        let mut events = run_in(Ok(program), request);
+        let mut all = Vec::new();
+        while let Some(event) = timeout(TEST_LIMIT, events.recv()).await.unwrap() {
+            all.push(event);
+        }
+        (all, asks)
+    }
 }
 
 fn finished(error: impl Into<ScriptError>) -> ScriptEvent {

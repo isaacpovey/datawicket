@@ -4,7 +4,7 @@ use uuid::Uuid;
 
 use super::{Broken, Decoder, Encoder};
 
-mod tag {
+pub(crate) mod tag {
     pub const NULL: u8 = 0;
     pub const BOOL: u8 = 1;
     pub const INT32: u8 = 2;

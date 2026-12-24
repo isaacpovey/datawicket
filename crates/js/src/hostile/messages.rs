@@ -15,6 +15,7 @@ use crate::{
     limits::{BUILD, LIVE_OBJECT_LIMIT, LONGEST_MESSAGE, MESSAGE_LIMIT_BYTES, MESSAGE_LIMIT_CHARS},
     wire::{
         Asked, Failure, FromChild, Handle, LENGTH_BYTES, SentObject, SentReply, ToChild, frame,
+        value::tag,
     },
 };
 
@@ -37,16 +38,9 @@ fn count(count: usize) -> [u8; LENGTH_BYTES] {
     count.to_le_bytes()
 }
 
-const NULL: u8 = 0;
-const TEXT: u8 = 6;
-const DATE: u8 = 9;
-const TIME: u8 = 10;
-const TIMESTAMP_TZ: u8 = 12;
-const ARRAY: u8 = 15;
-
 fn nested(levels: usize) -> Vec<u8> {
-    let inner = [&[ARRAY], &count(1)[..]].concat();
-    [inner.repeat(levels), vec![NULL]].concat()
+    let inner = [&[tag::ARRAY], &count(1)[..]].concat();
+    [inner.repeat(levels), vec![tag::NULL]].concat()
 }
 
 async fn assert_malformed(name: &str, message: &[u8]) {
@@ -83,10 +77,16 @@ async fn messages_that_are_not_well_formed_end_the_script() {
 
 #[tokio::test]
 async fn values_that_are_not_well_formed_end_the_script() {
-    let list = |length: usize, rest: &[u8]| [&[ARRAY], &count(length)[..], rest].concat();
+    let list = |length: usize, rest: &[u8]| [&[tag::ARRAY], &count(length)[..], rest].concat();
     let midnight_at = |offset: i32| {
         let (day, midnight) = (0_i32.to_le_bytes(), [0; 7]);
-        [&[TIMESTAMP_TZ], &day[..], &midnight, &offset.to_le_bytes()].concat()
+        [
+            &[tag::TIMESTAMP_TZ],
+            &day[..],
+            &midnight,
+            &offset.to_le_bytes(),
+        ]
+        .concat()
     };
     for (name, value) in [
         ("none", Vec::new()),
@@ -94,16 +94,16 @@ async fn values_that_are_not_well_formed_end_the_script() {
         ("101 levels", nested(101)),
         ("a million levels", nested(1_000_000)),
         ("a list of any length", list(usize::MAX, &[])),
-        ("a list that takes 10 GB", list(1 << 28, &[NULL; 99])),
+        ("a list that takes 10 GB", list(1 << 28, &[tag::NULL; 99])),
         (
             "small when sent, large when kept",
-            list(1 << 22, &vec![NULL; 1 << 22]),
+            list(1 << 22, &vec![tag::NULL; 1 << 22]),
         ),
         (
             "no such day",
-            [&[DATE], &i32::MAX.to_le_bytes()[..]].concat(),
+            [&[tag::DATE], &i32::MAX.to_le_bytes()[..]].concat(),
         ),
-        ("no such time", vec![TIME, 24, 0, 0, 0, 0, 0, 0]),
+        ("no such time", vec![tag::TIME, 24, 0, 0, 0, 0, 0, 0]),
         ("no such offset", midnight_at(i32::MAX)),
     ] {
         assert_malformed(name, &result(&value)).await;
@@ -114,8 +114,8 @@ async fn values_that_are_not_well_formed_end_the_script() {
 #[tokio::test]
 async fn values_that_are_well_formed_are_shown() {
     let mut honest = Hijacked::greeted().await;
-    let text = [&[TEXT], &count(1)[..], b"x"].concat();
-    for value in [text, nested(99), vec![TIME, 23, 0, 0, 0, 0, 0, 0]] {
+    let text = [&[tag::TEXT], &count(1)[..], b"x"].concat();
+    for value in [text, nested(99), vec![tag::TIME, 23, 0, 0, 0, 0, 0, 0]] {
         honest.app.write_all(&result(&value)).await.unwrap();
     }
     honest.say(&FromChild::Finished(Ok(()))).await;

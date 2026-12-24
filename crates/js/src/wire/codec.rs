@@ -9,7 +9,6 @@ pub(crate) trait Message: Sized {
     fn decode(from: &mut Decoder<'_>) -> Result<Self, Broken>;
 }
 
-/// The message with its length in front.
 pub(crate) fn frame(message: &impl Message) -> Vec<u8> {
     let mut encoder = Encoder(vec![0; LENGTH_BYTES]);
     message.encode(&mut encoder);
@@ -146,7 +145,6 @@ impl<'a> Decoder<'a> {
         self.flag()?.then(|| decode(self)).transpose()
     }
 
-    /// Decodes something that is one level further in.
     pub fn nested<T>(
         &mut self,
         decode: impl FnOnce(&mut Self) -> Result<T, Broken>,

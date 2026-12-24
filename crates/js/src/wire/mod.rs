@@ -4,7 +4,7 @@
 
 mod codec;
 mod message;
-mod value;
+pub(crate) mod value;
 
 pub(crate) use codec::{Broken, Message, Room, decode, frame};
 pub(crate) use message::{

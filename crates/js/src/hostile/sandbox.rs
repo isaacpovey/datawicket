@@ -11,14 +11,13 @@ use std::{
 
 use rquickjs::{Context, Runtime};
 use rustix::process::{getppid, test_kill_process};
-use tempfile::TempDir;
 use tokio::time::Instant;
 
-use super::{TEST_LIMIT, finished, run_program};
+use super::{TEST_LIMIT, TestProgram, finished};
 use crate::{
     child::isolation::{isolate, sandbox},
     error::StartError,
-    program::{InstalledProgram, SandboxNeed, installed_program},
+    program::{SandboxNeed, installed_program},
     run::ScriptEvent,
     wire::Sandbox,
 };
@@ -29,48 +28,32 @@ const ENTITLEMENTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/sandbox/entitle
 const FOLDER: &str = "DATAWICKET_TEST_FOLDER";
 const PORT: &str = "DATAWICKET_TEST_PORT";
 
-struct SignedCopy {
-    folder: TempDir,
-}
-
-impl SignedCopy {
-    fn new(program: &Path, options: &[&str]) -> Self {
-        let copy = Self {
-            folder: tempfile::tempdir().unwrap(),
-        };
-        fs::copy(program, copy.path()).unwrap();
-        let signed = Command::new("/usr/bin/codesign")
-            .args(["--force", "--sign", "-", "--identifier", IDENTIFIER])
-            .args(options)
-            .arg(copy.path())
-            .output()
-            .unwrap();
-        assert!(signed.status.success(), "{signed:?}");
-        copy
-    }
-
-    fn path(&self) -> PathBuf {
-        self.folder.path().join("program")
-    }
-
-    async fn run(&self) -> Vec<ScriptEvent> {
-        let program = InstalledProgram {
-            path: self.path(),
-            sandbox: SandboxNeed::Required,
-        };
-        run_program(program, TEST_LIMIT).await.0
-    }
+fn signed_copy(program: &Path, options: &[&str]) -> TestProgram {
+    let copy = TestProgram {
+        folder: tempfile::tempdir().unwrap(),
+        sandbox: SandboxNeed::Required,
+    };
+    fs::copy(program, copy.path()).unwrap();
+    let signed = Command::new("/usr/bin/codesign")
+        .args(["--force", "--sign", "-", "--identifier", IDENTIFIER])
+        .args(options)
+        .arg(copy.path())
+        .output()
+        .unwrap();
+    assert!(signed.status.success(), "{signed:?}");
+    copy
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_program_signed_for_the_sandbox_runs_scripts() {
     let program = installed_program().unwrap().path;
-    let signed = SignedCopy::new(&program, &["--entitlements", ENTITLEMENTS]);
+    let signed = signed_copy(&program, &["--entitlements", ENTITLEMENTS]);
     let mut fastest = Duration::MAX;
     // The first start is slower, because macOS checks the program
     for _ in 0..10 {
         let started = Instant::now();
-        assert_eq!(signed.run().await, [ScriptEvent::Finished(Ok(()))]);
+        let (events, _) = signed.run(TEST_LIMIT).await;
+        assert_eq!(events, [ScriptEvent::Finished(Ok(()))]);
         fastest = fastest.min(started.elapsed());
     }
     assert!(fastest < Duration::from_millis(50), "took {fastest:?}");
@@ -79,8 +62,9 @@ async fn a_program_signed_for_the_sandbox_runs_scripts() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_release_runs_nothing_in_a_program_without_the_sandbox() {
     let program = installed_program().unwrap().path;
-    let signed = SignedCopy::new(&program, &[]);
-    assert_eq!(signed.run().await, [finished(StartError::NotSandboxed)]);
+    let signed = signed_copy(&program, &[]);
+    let (events, _) = signed.run(TEST_LIMIT).await;
+    assert_eq!(events, [finished(StartError::NotSandboxed)]);
 }
 
 /// The next test runs it in the sandbox. It has the signature of the program, whose own code
@@ -114,7 +98,7 @@ fn stands_in_for_a_hijacked_script() {
 #[test]
 fn the_sandbox_keeps_files_network_and_other_programs_from_a_script() {
     let program = env::current_exe().unwrap();
-    let signed = SignedCopy::new(&program, &["--entitlements", ENTITLEMENTS]);
+    let signed = signed_copy(&program, &["--entitlements", ENTITLEMENTS]);
     let folder = tempfile::tempdir().unwrap();
     let file = folder.path().join("file");
     fs::write(&file, "kept").unwrap();

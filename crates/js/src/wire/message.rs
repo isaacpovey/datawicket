@@ -54,7 +54,6 @@ pub(crate) struct Question {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Asked {
-    /// The place of the method in its class.
     Method(usize),
     Member,
     NextItem,
