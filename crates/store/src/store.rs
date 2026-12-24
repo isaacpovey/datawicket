@@ -25,6 +25,8 @@ pub enum Area {
     Connections,
     /// Temporary grants too.
     Agents,
+    /// Only when an agent was last used, which says nothing about what it may do.
+    AgentUse,
     /// Approvals too.
     History,
     SavedQueries,

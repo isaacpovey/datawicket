@@ -2403,8 +2403,10 @@ name = "datawicket-runtime"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "datawicket-access",
  "datawicket-aws",
  "datawicket-core",
+ "datawicket-mongo",
  "datawicket-postgres",
  "datawicket-secrets",
  "datawicket-store",
@@ -2412,12 +2414,14 @@ dependencies = [
  "futures-util",
  "rusqlite",
  "secrecy",
+ "serde",
  "tempfile",
  "testcontainers",
  "thiserror 2.0.21",
  "time",
  "tokio",
  "tokio-util",
+ "uuid",
 ]
 
 [[package]]

@@ -390,6 +390,22 @@ async fn a_guess_names_the_changes_that_are_written_out() {
     );
 }
 
+/// Each call holds the text of all calls inside it.
+#[tokio::test]
+async fn a_guess_does_not_repeat_a_long_script_for_each_change() {
+    let session = on_server(only_plain_collections).await;
+    let calls = (0..400).map(|index| format!("db.c{index}.insertOne('é', "));
+    let source = calls.collect::<String>() + &")".repeat(400);
+    let guess = session.prepare(&source).await.unwrap();
+    let named = &guess.operations[1..];
+    assert_eq!(named.len(), 400);
+    assert!(named.iter().all(|it| it.source.len() <= 1024));
+
+    let long = format!("db.getCollection('{}').drop()", "x".repeat(2000));
+    let guess = session.prepare(&long).await.unwrap();
+    assert_eq!(guess.operations[1].summary, "drop");
+}
+
 #[tokio::test]
 async fn the_longest_name_that_a_server_takes_is_allowed() {
     let longest = "x".repeat(250);

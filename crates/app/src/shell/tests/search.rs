@@ -445,6 +445,7 @@ impl Opened<'_> {
             took: std::time::Duration::from_millis(42),
             rows: 3,
             outcome: RunOutcome::Succeeded,
+            may_have_changed: false,
         };
         let history = History::new(self.store.clone());
         self.runtime.block_on(history.record(entry)).unwrap();

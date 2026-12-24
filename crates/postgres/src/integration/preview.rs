@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use datawicket_core::{
     engine::{
-        EngineError,
-        Matched::{self, Estimate, Exact, Unknown},
+        Before, EngineError,
+        Matched::{self, DependsOnEarlier, Estimate, Exact, Unknown},
         Preview, PreviewRequest, PreviewRow,
     },
     operation::Operation,
@@ -26,6 +26,7 @@ on_each_version!(
     everything_else_is_an_estimate,
     names_that_need_quotes,
     another_tab_may_mean_another_table,
+    what_comes_after_a_change_is_not_counted,
 );
 
 const SCHEMA: &str = "
@@ -61,6 +62,7 @@ impl Console {
         let request = PreviewRequest {
             operation,
             database: None,
+            before: Before::OnlyReads,
             gate,
         };
         self.session.preview(request).await
@@ -75,9 +77,26 @@ impl Console {
         let request = PreviewRequest {
             operation,
             database: None,
+            before: Before::OnlyReads,
             gate,
         };
         self.session.preview(request).await
+    }
+
+    /// What each statement would change, as a console asks for it.
+    async fn matched_in_turn(&self, source: &str) -> Vec<Matched> {
+        let operations = self.session.prepare(source).await.unwrap().operations;
+        let mut matched = vec![];
+        for (index, operation) in operations.iter().enumerate() {
+            let request = PreviewRequest {
+                operation: operation.clone(),
+                database: None,
+                before: Before::of(&operations[..index]),
+                gate: Arc::new(AllowEverything),
+            };
+            matched.push(self.session.preview(request).await.unwrap().matched);
+        }
+        matched
     }
 
     pub async fn matched(&self, source: &str) -> Matched {
@@ -392,4 +411,34 @@ async fn another_tab_may_mean_another_table(server: Server) {
     let preview = console.preview_of(in_tab).await.unwrap();
     assert_eq!(preview.matched, Unknown);
     assert_eq!(preview.sample, []);
+}
+
+/// Counted on its own, the delete would touch no row, or the wrong table.
+async fn what_comes_after_a_change_is_not_counted(server: Server) {
+    let console = Console::with_orders(&server).await;
+    console
+        .setup(
+            "create table flags (id int, on_ bool); insert into flags values (1, false);
+             create schema archive; create table archive.orders (id int);
+             create function quietly() returns int language sql volatile as 'select 1'",
+        )
+        .await;
+    let delete = "delete from orders where exists (select 1 from flags where on_)";
+    assert_eq!(console.matched(delete).await, Exact(0));
+    for (first, matched) in [
+        ("update flags set on_ = true where id = 1", Exact(1)),
+        ("set search_path to archive", Unknown),
+        ("select quietly()", Estimate(1)),
+    ] {
+        assert_eq!(
+            console.matched_in_turn(&format!("{first}; {delete}")).await,
+            [matched, DependsOnEarlier],
+            "{first}"
+        );
+    }
+    let after_reads = format!("select count(*) from flags; {delete}; select * from orders");
+    assert_eq!(
+        console.matched_in_turn(&after_reads).await,
+        [Estimate(1), Exact(0), DependsOnEarlier]
+    );
 }

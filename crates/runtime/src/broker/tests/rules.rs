@@ -1,0 +1,279 @@
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
+
+use datawicket_access::{Access, Reason};
+use datawicket_core::{
+    catalog::{ObjectKind, ObjectRef},
+    connection::{AgentId, ConnectionId},
+    engine::RunSummary,
+    operation::Risk,
+    value::Value,
+};
+use datawicket_store::{Agent, Area};
+use time::{Duration as TimeSpan, OffsetDateTime};
+use tokio::sync::broadcast;
+
+use super::{
+    database::operation,
+    scene::{ALLOW, Scene, unverified, verified},
+};
+use crate::broker::{
+    ChangeEnding, Changes, DenyReason, NamedValue, Outcome, WhyAsked,
+    covers::{Admission, Covers, highest_risk},
+    journal::{Closed, Halt, Journal},
+    result::Collector,
+    size::value_size,
+    standing::{Judgement, find_agent, has_changed},
+};
+
+const NOW: OffsetDateTime = OffsetDateTime::UNIX_EPOCH;
+
+#[test]
+fn a_run_is_held_to_what_covers_it() {
+    let allow = Judgement::Allow;
+    let reason = Reason::ConnectionLevel(Risk::Change);
+    let ask = Judgement::Ask(reason);
+    let deny = Judgement::Deny(DenyReason::Rule(reason));
+    let asked = Admission::Ask(WhyAsked::Rule(reason));
+    let more = Admission::Ask(WhyAsked::MoreThanItSeemed);
+    let denied = Admission::Deny(DenyReason::Rule(reason));
+    let rules = |expected| Covers::Rules { expected };
+    let approval = |up_to| Covers::Approval { up_to };
+    for (covers, judgement, risk, expected) in [
+        (rules(Risk::Read), allow, Risk::Read, Admission::Admit),
+        (rules(Risk::Read), allow, Risk::Change, more),
+        (rules(Risk::Change), allow, Risk::Change, Admission::Admit),
+        (rules(Risk::Change), allow, Risk::High, Admission::Admit),
+        (rules(Risk::Change), ask, Risk::High, asked),
+        (rules(Risk::High), deny, Risk::Read, denied),
+        (approval(Risk::Read), ask, Risk::Read, Admission::Admit),
+        (approval(Risk::Read), ask, Risk::Change, more),
+        (approval(Risk::Read), allow, Risk::Change, more),
+        (approval(Risk::Change), ask, Risk::Read, Admission::Admit),
+        (
+            approval(Risk::Change),
+            allow,
+            Risk::Change,
+            Admission::Admit,
+        ),
+        (approval(Risk::Change), ask, Risk::High, more),
+        (approval(Risk::High), ask, Risk::High, Admission::Admit),
+        (approval(Risk::High), deny, Risk::High, denied),
+        (approval(Risk::High), deny, Risk::Read, denied),
+    ] {
+        assert_eq!(
+            covers.admission((judgement, risk)),
+            expected,
+            "{covers:?} {risk:?}"
+        );
+    }
+}
+
+#[test]
+fn only_a_run_that_may_change_data_is_not_read_only() {
+    for (source, expected) in [("read a", true), ("change a", false), ("high a", false)] {
+        let known = [operation("read b"), operation(source)];
+        let risk = highest_risk(&known);
+        assert_eq!(Covers::Rules { expected: risk }.is_read_only(), expected);
+        assert_eq!(Covers::Approval { up_to: risk }.is_read_only(), expected);
+    }
+    assert_eq!(highest_risk(&[]), Risk::Read);
+}
+
+fn journal(expected: Risk) -> Journal {
+    Journal::new(Covers::Rules { expected })
+}
+
+#[test]
+fn a_change_may_have_run_until_the_engine_says_it_is_done() {
+    let mut journal = journal(Risk::Change);
+    let sources = ["change a", "read b", "change c", "change d"].map(operation);
+    for (index, operation) in sources.iter().enumerate() {
+        journal.admit(operation);
+        if index < 3 {
+            journal.started((index, operation));
+        }
+    }
+    journal.done((1, Some(9)));
+    journal.done((2, Some(3)));
+    let Closed { halt, changes, .. } = journal.close();
+    assert!(halt.is_none());
+    let listed = changes.listed.iter();
+    let listed: Vec<_> = listed
+        .map(|change| (change.operation.source.as_str(), change.ending))
+        .collect();
+    let affected = Some(3);
+    assert_eq!(
+        listed,
+        [
+            ("change a", ChangeEnding::MayHaveRun),
+            ("change c", ChangeEnding::Done { affected }),
+            ("change d", ChangeEnding::MayHaveRun),
+        ]
+    );
+}
+
+#[test]
+fn a_read_with_hidden_effects_counts_unless_the_run_is_read_only() {
+    for (expected, listed) in [(Risk::Read, 0), (Risk::Change, 1)] {
+        let mut journal = journal(expected);
+        journal.admit(&operation("hidden a"));
+        assert_eq!(journal.close().changes.listed.len(), listed);
+    }
+}
+
+#[test]
+fn long_lists_and_sources_are_cut() {
+    let mut journal = journal(Risk::Change);
+    let long = operation(&format!("change {}", "é".repeat(5000)));
+    for _ in 0..103 {
+        journal.admit(&long);
+    }
+    let changes = journal.close().changes;
+    assert_eq!((changes.listed.len(), changes.more), (100, 3));
+    assert!(changes.listed[0].operation.source.len() <= 1024);
+}
+
+#[test]
+fn the_first_reason_to_stop_stays_and_an_end_is_final() {
+    let mut journal = journal(Risk::Read);
+    assert!(!journal.lets_nothing_through());
+    journal.halt(Halt::Denied(DenyReason::Paused));
+    journal.halt(Halt::TimedOut(Duration::from_secs(1)));
+    assert!(journal.lets_nothing_through());
+    let halt = journal.close().halt;
+    assert!(matches!(halt, Some(Halt::Denied(DenyReason::Paused))));
+    assert!(journal.lets_nothing_through());
+
+    let mut ended = self::journal(Risk::Read);
+    ended.close();
+    assert!(ended.lets_nothing_through());
+}
+
+fn agent(last_used_at: OffsetDateTime) -> Agent {
+    Agent {
+        id: AgentId::generate(),
+        name: "agent".to_owned(),
+        identity: verified("a"),
+        created_at: NOW,
+        last_used_at,
+        blocked: false,
+        connections: BTreeSet::new(),
+    }
+}
+
+#[test]
+fn an_agent_lapses_when_it_is_not_used() {
+    let moment = TimeSpan::nanoseconds(1);
+    for (identity, lasts) in [
+        (verified("a"), TimeSpan::days(90)),
+        (unverified(1), TimeSpan::days(30)),
+    ] {
+        let agents = [Agent {
+            identity: identity.clone(),
+            ..agent(NOW)
+        }];
+        let found = |now| find_agent(&agents, (&identity, now)).is_some();
+        assert!(found(NOW + lasts - moment));
+        assert!(!found(NOW + lasts));
+    }
+}
+
+#[test]
+fn a_block_neither_lapses_nor_hides_behind_another_row() {
+    let blocked = Agent {
+        blocked: true,
+        ..agent(NOW)
+    };
+    let agents = [blocked, agent(NOW + TimeSpan::days(399))];
+    let now = NOW + TimeSpan::days(400);
+    let found = find_agent(&agents, (&verified("a"), now)).unwrap();
+    assert!(found.blocked);
+    assert!(find_agent(&agents, (&verified("b"), now)).is_none());
+}
+
+/// The limits on one result and on all that are kept count the same.
+#[test]
+fn nothing_is_too_small_to_count() {
+    let many = 100_000;
+    let events: [fn(&mut Collector); 5] = [
+        |it| it.print(String::new()),
+        |it| it.notice(String::new()),
+        |it| it.columns(vec![]),
+        |it| it.rows(vec![vec![]]),
+        |it| it.value((String::new(), Value::Null)),
+    ];
+    for event in events {
+        let mut collector = Collector::default();
+        for _ in 0..many {
+            event(&mut collector);
+        }
+        let summary = RunSummary {
+            returned: 0,
+            truncated: false,
+            took: Duration::ZERO,
+        };
+        let result = collector.into_result((summary, Changes::default()));
+        assert!(result.truncated);
+        let size = Outcome::Done(Arc::new(result)).size();
+        assert!((1_000_000..1_100_000).contains(&size), "{size}");
+    }
+}
+
+#[test]
+fn a_value_counts_with_its_label() {
+    let empty = std::mem::size_of::<NamedValue>();
+    assert!(value_size(("", &Value::Null)) >= empty);
+    assert!(value_size(("total", &Value::Null)) >= empty + 5);
+}
+
+#[test]
+fn every_object_of_an_operation_counts() {
+    let size = |objects: usize| {
+        let mut needs = operation("change a");
+        let empty = ObjectRef {
+            kind: ObjectKind::Table,
+            path: vec![],
+        };
+        needs.objects = vec![empty; objects];
+        let changes = Changes::default();
+        let needs = Box::new(needs);
+        Outcome::StoppedPartWay { changes, needs }.size()
+    };
+    assert_eq!(
+        size(1000) - size(0),
+        1000 * std::mem::size_of::<ObjectRef>()
+    );
+}
+
+#[test]
+fn only_what_access_depends_on_makes_the_gate_look_again() {
+    for (area, expected) in [
+        (Area::Agents, true),
+        (Area::Connections, true),
+        (Area::Settings, true),
+        (Area::AgentUse, false),
+        (Area::History, false),
+        (Area::SavedQueries, false),
+        (Area::Tabs, false),
+        (Area::Catalogs, false),
+    ] {
+        let (announce, mut changes) = broadcast::channel(4);
+        announce.send(area).unwrap();
+        assert_eq!(has_changed(&mut changes), expected);
+    }
+    let (announce, mut changes) = broadcast::channel(1);
+    announce.send(Area::History).unwrap();
+    announce.send(Area::History).unwrap();
+    // One of the two was missed, and could have been any.
+    assert!(has_changed(&mut changes));
+}
+
+#[tokio::test]
+async fn a_source_without_operations_is_judged_too() {
+    let scene = Scene::with(ALLOW).await;
+    let (agent, hidden) = (scene.agent.id, ConnectionId::generate());
+    let standing = scene.broker.desk.standing(agent, hidden).await.unwrap();
+    let judgement = standing.judge_all(&Access::default(), ([], NOW));
+    let reason = DenyReason::Rule(Reason::ConnectionHidden);
+    assert_eq!(judgement, Judgement::Deny(reason));
+}

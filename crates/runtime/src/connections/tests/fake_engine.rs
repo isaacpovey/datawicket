@@ -214,7 +214,7 @@ fn operation(source: &str) -> Operation {
         source: source.to_owned(),
         risk: match source {
             "begin" => Risk::High,
-            "change" => Risk::Change,
+            "change" | "change and wait" => Risk::Change,
             _ => Risk::Read,
         },
         objects: vec![],
@@ -271,7 +271,7 @@ impl FakeSession {
                 let rows = vec![vec![Value::Text("secret".to_owned())]; 3];
                 events.send(RunEvent::Rows(rows)).await.ok();
             }
-            "wait" => {
+            "wait" | "change and wait" => {
                 self.stopped(request).await;
                 return Some(Err(EngineError::Cancelled));
             }

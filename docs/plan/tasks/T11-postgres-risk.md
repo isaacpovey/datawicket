@@ -26,6 +26,7 @@ Know what a statement will do before running it. This is the most security-sensi
 - 3 seconds for the whole call, connecting included, then `Matched::Unknown`.
 - SQL that is rebuilt from the tree is parsed again and compared before it runs. SQL that is only shown is not.
 - Also `Unknown` when the operation gets another label here than it came with. The preview has its own connection, so the tab's search path, role or temporary tables may make it mean something else.
+- `DependsOnEarlier`, without asking the server, once anything before it in the source is not a plain read. Its rows may be others by then, and a name may mean another table. MongoDB does the same.
 
 **Edits**
 - `plan_edits` gives display SQL. `apply_edits` uses bound parameters in one transaction.

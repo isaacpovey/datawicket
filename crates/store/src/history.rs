@@ -14,7 +14,11 @@ use crate::{
     store::Scope,
 };
 
+/// For each owner, so that a busy agent pushes out only its own. Also apart for what only read or
+/// was never answered, because an agent can send as much of that as it likes.
 const ENTRIES_KEPT: u32 = 10_000;
+/// Of their sources and reasons. The newest entry stays even when it alone is larger.
+const BYTES_KEPT: u32 = 32 * 1024 * 1024;
 
 /// How much of the text of a run is in a list of runs.
 const EXCERPT_CHARACTERS: u32 = 200;
@@ -22,7 +26,8 @@ const EXCERPT_CHARACTERS: u32 = 200;
 const RECENT_ENTRIES: u32 = 500;
 const RECENT_CHARACTERS: u32 = 10_000;
 
-/// What was run, and what was approved. Entries stay when their connection or agent is deleted.
+/// What was run, and what was decided about it. Entries stay when their connection or agent is
+/// deleted, and until their owner has too many newer ones.
 #[derive(Clone)]
 pub struct History {
     store: Store,
@@ -39,6 +44,8 @@ pub struct HistoryEntry {
     pub took: Duration,
     pub rows: u64,
     pub outcome: RunOutcome,
+    /// Whether it got as far as an operation that may change data. Reads never push these out.
+    pub may_have_changed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,6 +108,7 @@ pub struct Approval {
     pub id: RequestId,
     pub agent: AgentId,
     pub connection: ConnectionId,
+    /// Only the start of it for [`ApprovalDecision::Denied`].
     pub source: String,
     pub reason: String,
     pub risk: Risk,
@@ -113,8 +121,12 @@ pub struct Approval {
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalDecision {
     Approved,
+    /// Together with changes from then on, for an hour.
+    ApprovedForAnHour,
     Rejected,
     Expired,
+    /// By the rules, so nobody was asked, or by a rule that changed after someone was.
+    Denied,
 }
 
 impl History {
@@ -219,15 +231,24 @@ impl History {
             .await
     }
 
-    /// Drops the oldest entry once 10,000 are kept.
     pub async fn record(&self, entry: HistoryEntry) -> Result<(), StoreError> {
         self.store
             .write(&[Area::History], move |scope| {
                 insert_entry(scope, &entry)?;
                 scope.sql.execute(
-                    "delete from history where id <=
-                         (select id from history order by id desc limit 1 offset ?1)",
-                    [ENTRIES_KEPT],
+                    "delete from history where id in (
+                         select id from (
+                             select id, row_number() over newest as place,
+                                 sum(octet_length(source)) over newest as bytes
+                             from history where agent_id is ?1 and may_have_changed = ?4
+                             window newest as (order by id desc rows unbounded preceding))
+                         where place > ?2 or (place > 1 and bytes > ?3))",
+                    params![
+                        entry.agent.map(Text),
+                        ENTRIES_KEPT,
+                        BYTES_KEPT,
+                        entry.may_have_changed,
+                    ],
                 )?;
                 Ok(())
             })
@@ -253,7 +274,27 @@ impl History {
     pub async fn record_approval(&self, approval: Approval) -> Result<(), StoreError> {
         self.store
             .write(&[Area::History], move |scope| {
-                insert_approval(scope, &approval)
+                insert_approval(scope, &approval)?;
+                scope.sql.execute(
+                    "delete from approvals where id in (
+                         select id from (
+                             select id, row_number() over newest as place,
+                                 sum(octet_length(source) + octet_length(reason)) over newest
+                                     as bytes
+                             from approvals where agent_id = ?1
+                                 and (decision in ('denied', 'expired'))
+                                     = (?4 in ('denied', 'expired'))
+                             window newest as
+                                 (order by decided_at desc, id desc rows unbounded preceding))
+                         where place > ?2 or (place > 1 and bytes > ?3))",
+                    params![
+                        Text(approval.agent),
+                        ENTRIES_KEPT,
+                        BYTES_KEPT,
+                        Text(approval.decision),
+                    ],
+                )?;
+                Ok(())
             })
             .await
     }
@@ -270,6 +311,7 @@ fn read_entry(row: &Row<'_>) -> rusqlite::Result<HistoryEntry> {
         took: row.get::<_, Millis>("took_ms")?.0,
         rows: row.get("rows")?,
         outcome: row.get::<_, Text<_>>("outcome")?.0,
+        may_have_changed: row.get("may_have_changed")?,
     })
 }
 
@@ -294,8 +336,9 @@ fn read_listed_run(row: &Row<'_>) -> rusqlite::Result<ListedRun> {
 fn insert_entry(scope: &Scope<'_>, entry: &HistoryEntry) -> Result<(), StoreError> {
     scope.sql.execute(
         "insert into history
-             (connection_id, agent_id, source, started_at, took_ms, rows, outcome)
-         values (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+             (connection_id, agent_id, source, started_at, took_ms, rows, outcome,
+              may_have_changed)
+         values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             Text(entry.connection),
             entry.agent.map(Text),
@@ -304,6 +347,7 @@ fn insert_entry(scope: &Scope<'_>, entry: &HistoryEntry) -> Result<(), StoreErro
             Millis(entry.took),
             entry.rows,
             Text(entry.outcome),
+            entry.may_have_changed,
         ],
     )?;
     Ok(())

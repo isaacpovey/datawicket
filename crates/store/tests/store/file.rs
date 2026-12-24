@@ -4,12 +4,14 @@ use std::{
     path::Path,
 };
 
-use datawicket_access::{Levels, TemporaryGrant};
+use datawicket_access::Levels;
 use datawicket_core::{
     connection::{Connection, Environment},
     operation::Risk,
 };
-use datawicket_store::{AccessLevels, Agents, Checked, ConnectionTree, Connections, StoreError};
+use datawicket_store::{
+    AccessLevels, Agents, Checked, ConnectionTree, Connections, NewGrant, StoreError,
+};
 use tempfile::TempDir;
 
 use crate::support::{
@@ -73,9 +75,9 @@ async fn opening_again_ends_temporary_grants_and_keeps_agents() {
         .unwrap();
     let agents = Agents::new(test.store.clone());
     agents.save(expected.clone()).await.unwrap();
-    let grant = TemporaryGrant {
+    let grant = NewGrant {
         agent: agent_id(1),
-        connection: connection_id(1),
+        connection: connection(1),
         up_to: Risk::Change,
         until: NOW,
     };

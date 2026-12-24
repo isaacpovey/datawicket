@@ -19,10 +19,15 @@ impl Connections {
         self.store.read(load_levels).await
     }
 
-    /// Replaces the row whether or not its seal was good.
+    /// Replaces the row whether or not its seal was good. Ends the temporary grants on the
+    /// connection, or a denial would last only until the levels are changed back.
     pub async fn set_levels(&self, levels: AccessLevels) -> Result<(), StoreError> {
         self.store
-            .write(&[Area::Connections], move |scope| {
+            .write(&[Area::Connections, Area::Agents], move |scope| {
+                scope.sql.execute(
+                    "delete from temporary_grants where connection_id = ?1",
+                    [Text(levels.connection)],
+                )?;
                 write_levels(scope, &levels)
             })
             .await

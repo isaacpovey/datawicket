@@ -2,7 +2,10 @@ use rusqlite::Connection;
 
 use crate::StoreError;
 
-pub(crate) const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_first.sql")];
+pub(crate) const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/0001_first.sql"),
+    include_str!("../migrations/0002_trim_by_owner.sql"),
+];
 
 /// Applies every migration the file has not had. Takes the whole list, oldest first.
 pub(crate) fn migrate(connection: &mut Connection, migrations: &[&str]) -> Result<(), StoreError> {

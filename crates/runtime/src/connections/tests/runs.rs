@@ -1,10 +1,18 @@
-use std::{sync::atomic::Ordering, time::Duration};
+use std::{
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
 
-use datawicket_core::engine::EngineError;
+use datawicket_core::{
+    connection::ConnectionId,
+    engine::{EditRequest, EngineError, RunRequest},
+};
 use datawicket_store::{History, HistoryEntry, RunOutcome};
 use futures_util::FutureExt;
+use tokio::sync::broadcast::Receiver;
 
 use super::world::{World, direct, eventually, finish, outcome, request, run, soon, through_ssh};
+use crate::connections::ConsoleGate;
 
 /// Long enough to notice that something did not wait.
 const A_MOMENT: Duration = Duration::from_millis(50);
@@ -170,4 +178,51 @@ async fn quitting_waits_until_the_history_is_saved() {
     blocker.execute_batch("commit").unwrap();
     soon(world.connections.shut_down()).await;
     assert_eq!(entries(&world).await.len(), 1);
+}
+
+fn announced(changes: &mut Receiver<ConnectionId>) -> usize {
+    std::iter::from_fn(|| changes.try_recv().ok()).count()
+}
+
+#[tokio::test]
+async fn a_run_that_may_change_data_says_so_before_and_after() {
+    let world = World::new().await;
+    let key = world.save(direct()).await;
+    let session = world.open(key).await.unwrap();
+    let mut changes = world.connections.data_changes();
+    let read_only = RunRequest {
+        read_only: true,
+        ..request("change")
+    };
+    for harmless in [request("read"), read_only] {
+        finish(&session, harmless).await.unwrap();
+        assert_eq!(announced(&mut changes), 0);
+        assert!(!entries(&world).await[0].may_have_changed);
+    }
+
+    let long = request("change and wait");
+    let cancel = long.cancel.clone();
+    let mut events = run(&session, long).await;
+    assert_eq!(soon(changes.recv()).await.unwrap(), key.connection);
+    assert!(changes.is_empty());
+    cancel.cancel();
+    outcome(&mut events).await.unwrap_err();
+    assert_eq!(announced(&mut changes), 1);
+    assert!(entries(&world).await[0].may_have_changed);
+}
+
+#[tokio::test]
+async fn an_edit_of_rows_says_so_before_and_after() {
+    let world = World::new().await;
+    let key = world.save(direct()).await;
+    let session = world.open(key).await.unwrap();
+    let mut changes = world.connections.data_changes();
+    let gate = Arc::new(ConsoleGate::Writable);
+    let edits = EditRequest {
+        edits: vec![],
+        gate,
+    };
+    // Also one that failed, which may have saved some of it.
+    session.apply_edits(edits).await.unwrap_err();
+    assert_eq!(announced(&mut changes), 2);
 }

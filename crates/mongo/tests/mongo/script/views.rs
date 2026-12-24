@@ -10,7 +10,7 @@ use std::{
 };
 
 use datawicket_core::{
-    engine::{EngineError, PreviewRequest, Refusal},
+    engine::{Before, EngineError, Matched, Preview, PreviewRequest, Refusal},
     operation::{
         Risk::{self, Change, High, Read},
         Trait::{self, HiddenEffects, NoFilter},
@@ -178,8 +178,25 @@ async fn a_preview_only_reads_whatever_the_gate_allows() {
     let request = PreviewRequest {
         operation: change.asked.into_iter().next().unwrap(),
         database: None,
+        before: Before::OnlyReads,
         gate: Arc::new(Allowing::default()),
     };
     let refused = session.preview(request).await;
     assert_eq!(refused.unwrap_err(), EngineError::Refused(Refusal::Denied));
+}
+
+#[tokio::test]
+async fn a_preview_of_what_comes_after_a_change_asks_the_server_nothing() {
+    let session = on_server(views).await;
+    let change = attempt_on(&*session, "db.carts.deleteMany({ a: 1 })").await;
+    let gate = Arc::new(Allowing::default());
+    let request = PreviewRequest {
+        operation: change.asked.into_iter().next().unwrap(),
+        database: None,
+        before: Before::MayChange,
+        gate: gate.clone(),
+    };
+    let preview = session.preview(request).await.unwrap();
+    assert_eq!(preview, Preview::without_rows(Matched::DependsOnEarlier));
+    assert_eq!(*gate.0.lock().unwrap(), Vec::<String>::new());
 }
