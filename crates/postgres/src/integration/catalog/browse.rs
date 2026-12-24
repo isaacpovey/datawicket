@@ -6,7 +6,7 @@ use datawicket_core::{
     engine::{EngineError, Session},
     value::Value,
 };
-use tokio::time::timeout;
+use tokio::time::{Instant, sleep, timeout};
 
 use super::shop::{NAP, Shop, object, open, table};
 use crate::integration::{console::plain, on_each_version, server::Server};
@@ -392,10 +392,21 @@ async fn a_page_that_takes_too_long(server: Server) {
     shop.admin.batch_execute(create).await.unwrap();
     shop.admin.batch_execute(NAP).await.unwrap();
     let slow = filtered(request(table("public", "carts"), 1), "nap(600) is null");
-    let refused = shop.session.browse(&slow).await;
+    let quick = request(table("public", "carts"), 1);
+    shop.session.browse(&quick).await.unwrap();
+    // So that looking up the table takes a while too
+    let lock = "begin; lock table pg_catalog.pg_index in access exclusive mode";
+    shop.admin.batch_execute(lock).await.unwrap();
+    let asked = Instant::now();
+    let unlock = async {
+        sleep(Duration::from_secs(5)).await;
+        shop.admin.batch_execute("commit").await.unwrap();
+    };
+    let (refused, ()) = tokio::join!(shop.session.browse(&slow), unlock);
     assert!(
         matches!(refused, Err(EngineError::TimedOut(_))),
         "{refused:?}"
     );
+    assert!(asked.elapsed() < Duration::from_secs(33));
     assert_eq!(shop.session.catalog().await.unwrap().len(), 3);
 }

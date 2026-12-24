@@ -62,6 +62,12 @@ struct Connections {
 impl PostgresSession {
     pub(crate) async fn open(connector: Connector) -> Result<Self, EngineError> {
         let Connection { client, server, .. } = connector.open().await?;
+        // A lookup that nobody waits for any more would hold up the next ones.
+        let limit = format!("set statement_timeout = {}", LABEL_TIMEOUT.as_millis());
+        client
+            .batch_execute(&limit)
+            .await
+            .map_err(|error| during_own_query(&error.into(), LABEL_TIMEOUT))?;
         let connector = Arc::new(connector);
         let shared = || Arc::new(Shared::new(Arc::clone(&connector)));
         let connections = Connections {

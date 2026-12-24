@@ -5,6 +5,7 @@ use datawicket_core::{
     engine::{Gate, Refusal},
     operation::{Operation, Risk},
 };
+use tokio::time::timeout;
 use tokio_postgres::{Row, types::Type};
 
 use super::{
@@ -17,10 +18,11 @@ use crate::{
     catalog::{
         error::CatalogError,
         object::names,
-        read::{Parameter, Query, ReadOnly, SearchPath},
+        read::{Parameter, Query, ReadOnly, SearchPath, TIME_LIMIT},
     },
     classify::label_one,
     connection::Connection,
+    error::PostgresError,
     shared::Shared,
 };
 
@@ -48,12 +50,18 @@ impl Browse<'_> {
         let filter = request.filter.as_deref().map(Filter::parse).transpose()?;
         self.connection
             .call(async |connection| {
-                let table = table(connection, &request.object).await?;
-                let statement = statement(request, (&table, filter.as_ref()))?;
-                let mut read = ReadOnly::begin(connection, SearchPath::AsConnected).await?;
-                self.admit(&statement.sql, &mut read).await?;
-                let portal = Portal::open(read, &statement).await?;
-                portal.page(request.limit).await
+                let page = async {
+                    let table = table(connection, &request.object).await?;
+                    let statement = statement(request, (&table, filter.as_ref()))?;
+                    let mut read = ReadOnly::begin(connection, SearchPath::AsConnected).await?;
+                    self.admit(&statement.sql, &mut read).await?;
+                    let portal = Portal::open(read, &statement).await?;
+                    portal.page(request.limit).await
+                };
+                // Each transaction has this limit too, but there are two
+                timeout(TIME_LIMIT, page)
+                    .await
+                    .or(Err(PostgresError::TimedOut))?
             })
             .await
     }

@@ -24,6 +24,7 @@ on_each_version!(
     connections_open_when_needed,
     never_more_than_four_connections,
     the_next_connection_waits_for_the_stopped_one,
+    a_lookup_nobody_waits_for_ends,
 );
 
 const SOON: Duration = Duration::from_secs(5);
@@ -207,6 +208,17 @@ async fn the_next_connection_waits_for_the_stopped_one(server: Server) {
             open = count(&shop.admin, "true") => assert!(open <= 2, "{open}"),
         }
     }
+}
+
+async fn a_lookup_nobody_waits_for_ends(server: Server) {
+    let (shop, console) = with_orders(server).await;
+    let watcher = client(&shop.server, USER).await;
+    let lock = "begin; lock table pg_catalog.pg_policy in access exclusive mode";
+    shop.admin.batch_execute(lock).await.unwrap();
+    drop_after(TO_WAKE_UP, console.operation("select nap(1)")).await;
+    assert_eq!(count(&watcher, "wait_event_type = 'Lock'").await, 1);
+    sleep(Duration::from_secs(10)).await;
+    assert_eq!(count(&watcher, "wait_event_type = 'Lock'").await, 0);
 }
 
 async fn drop_after<T>(moment: Duration, call: impl Future<Output = T>) {
