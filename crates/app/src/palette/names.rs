@@ -122,18 +122,31 @@ impl Names {
     }
 
     fn find_in(&self, lines: Range<usize>, wanted: &[Wanted<'_>]) -> Vec<FoundName> {
+        let only_here = wanted.iter().filter(|it| it.also_in == AlsoIn::Nowhere);
         // The rarest is likely the longest, and a line without it needs no second look.
-        let Some(rarest) = wanted
+        if let Some(rarest) = only_here.max_by_key(|it| it.word.len()) {
+            return self.find_with((rarest.word, lines), wanted);
+        }
+        let mut found: Vec<_> = wanted
             .iter()
-            .max_by_key(|it| (it.also_in == AlsoIn::Nowhere, it.word.len()))
-        else {
-            return Vec::new();
-        };
+            .flat_map(|any| self.find_with((any.word, lines.clone()), wanted))
+            .collect();
+        found.sort_by_key(|it| it.line);
+        found.dedup_by_key(|it| it.line);
+        found
+    }
+
+    /// The lines that have this one of the words, if they answer the others as well.
+    fn find_with(
+        &self,
+        (word, lines): (&str, Range<usize>),
+        wanted: &[Wanted<'_>],
+    ) -> Vec<FoundName> {
         let start = self.lines[lines.start].start;
         let mut found = Vec::new();
         let mut line = lines.start;
         let mut looked_at = start;
-        for (place, _) in self.folded[start..self.end(lines.end - 1)].match_indices(rarest.word) {
+        for (place, _) in self.folded[start..self.end(lines.end - 1)].match_indices(word) {
             let place = start + place;
             if place < looked_at {
                 continue;

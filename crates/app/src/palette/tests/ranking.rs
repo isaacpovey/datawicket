@@ -241,6 +241,31 @@ fn words_can_be_in_the_name_or_environment_of_the_connection() {
 }
 
 #[test]
+fn every_word_can_be_in_the_name_of_the_connection() {
+    let sources = Sources {
+        connections: vec![connection(
+            ("orders production", Environment::Production),
+            Closeness::Current,
+            shop(),
+        )],
+        ..Sources::default()
+    };
+    for typed in ["orders production", "production orders", "orders orders"] {
+        assert_eq!(
+            lines(&sources, typed),
+            [
+                "orders in orders production",
+                "orders production",
+                "reorders in orders production",
+                "orders.status column in orders production",
+                "orders.shipping.country column in orders production",
+            ],
+            "{typed}"
+        );
+    }
+}
+
+#[test]
 fn columns_do_not_come_along_with_their_table() {
     let sources = Sources {
         connections: vec![connection(
