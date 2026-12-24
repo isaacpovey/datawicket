@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
 
-use gpui::{App, Hsla, Pixels, px, rgb};
+use gpui::{App, BoxShadow, Hsla, Pixels, px, rgb, rgba};
 use gpui_component::ActiveTheme;
 
 /// Buttons, tabs and rows.
@@ -41,6 +41,8 @@ pub struct Tokens {
     pub code_function: Hsla,
     pub postgresql: Hsla,
     pub mongodb: Hsla,
+    /// Under what floats above the window.
+    pub popover_shadow: [BoxShadow; 2],
 }
 
 impl Tokens {
@@ -71,6 +73,10 @@ impl Tokens {
             code_function: rgb(0xd8c6ff).into(),
             postgresql: rgb(0x6b9bd1).into(),
             mongodb: rgb(0x4fb761).into(),
+            popover_shadow: [
+                BoxShadow::new(px(0.), px(12.), rgba(0x00000061).into()).blur_radius(px(32.)),
+                BoxShadow::new(px(0.), px(2.), rgba(0x0000003d).into()).blur_radius(px(6.)),
+            ],
         }
     }
 
@@ -101,6 +107,10 @@ impl Tokens {
             code_function: rgb(0x6c4bb8).into(),
             postgresql: rgb(0x336791).into(),
             mongodb: rgb(0x2f8a43).into(),
+            popover_shadow: [
+                BoxShadow::new(px(0.), px(14.), rgba(0x14141e29).into()).blur_radius(px(36.)),
+                BoxShadow::new(px(0.), px(2.), rgba(0x14141e14).into()).blur_radius(px(6.)),
+            ],
         }
     }
 }

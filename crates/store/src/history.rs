@@ -4,17 +4,20 @@ use datawicket_core::{
     connection::{AgentId, ConnectionId, RequestId},
     operation::Risk,
 };
-use rusqlite::{Row, params};
+use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
 use crate::{
     Area, Store, StoreError,
-    column::{Millis, Text, Timestamp},
+    column::{Json, Millis, Text, Timestamp},
     store::Scope,
 };
 
 const ENTRIES_KEPT: u32 = 10_000;
+
+/// How much of the text of a run is in a list of runs.
+const EXCERPT_CHARACTERS: u32 = 200;
 
 /// What was run, and what was approved. Entries stay when their connection or agent is deleted.
 #[derive(Clone)]
@@ -44,6 +47,49 @@ pub enum RunOutcome {
     Refused,
     /// The connection or the app went away, so the server may or may not have run it.
     Lost,
+}
+
+/// Newer runs have higher ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct HistoryId(i64);
+
+/// Which runs to list.
+#[derive(Clone, PartialEq, Eq)]
+pub struct HistoryFilter {
+    /// All of them are in the text, in any order. Case only matters outside ASCII.
+    pub words: Vec<String>,
+    pub connection: Option<ConnectionId>,
+    pub ran_by: RanByFilter,
+    pub outcome: Option<RunOutcome>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RanByFilter {
+    Anyone,
+    You,
+    Agents,
+}
+
+/// A run in a list.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ListedRun {
+    pub id: HistoryId,
+    pub connection: ConnectionId,
+    pub ran_by: RanBy,
+    /// The start of the text.
+    pub excerpt: String,
+    pub started_at: OffsetDateTime,
+    pub took: Duration,
+    pub rows: u64,
+    pub outcome: RunOutcome,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RanBy {
+    You,
+    Agent(String),
+    DeletedAgent,
 }
 
 /// A finished decision. Requests still waiting are never saved, so nothing on disk can approve one.
@@ -84,6 +130,47 @@ impl History {
                     .query_map([], read_entry)?
                     .collect::<Result<_, _>>()?;
                 Ok(entries)
+            })
+            .await
+    }
+
+    /// Newest first.
+    pub async fn list(&self, filter: HistoryFilter) -> Result<Vec<ListedRun>, StoreError> {
+        self.store
+            .read(move |scope| {
+                let mut statement = scope.sql.prepare(
+                    "select history.id, connection_id, agent_id, agents.name as agent_name,
+                         substr(source, 1, ?1) as excerpt, started_at, took_ms, rows, outcome
+                     from history left join agents on agents.id = agent_id
+                     where not exists (select 1 from json_each(?2)
+                             where instr(lower(source), lower(value)) = 0)
+                         and (?3 is null or connection_id = ?3)
+                         and (?4 = 'anyone' or (agent_id is null) = (?4 = 'you'))
+                         and (?5 is null or outcome = ?5)
+                     order by history.id desc",
+                )?;
+                let filter = params![
+                    EXCERPT_CHARACTERS,
+                    Json(filter.words),
+                    filter.connection.map(Text),
+                    Text(filter.ran_by),
+                    filter.outcome.map(Text),
+                ];
+                let runs = statement
+                    .query_map(filter, read_listed_run)?
+                    .collect::<Result<_, _>>()?;
+                Ok(runs)
+            })
+            .await
+    }
+
+    /// The run with its whole text.
+    pub async fn find(&self, id: HistoryId) -> Result<HistoryEntry, StoreError> {
+        self.store
+            .read(move |scope| {
+                let mut statement = scope.sql.prepare("select * from history where id = ?1")?;
+                let entry = statement.query_row([id.0], read_entry).optional()?;
+                entry.ok_or(StoreError::NotFound)
             })
             .await
     }
@@ -135,6 +222,24 @@ fn read_entry(row: &Row<'_>) -> rusqlite::Result<HistoryEntry> {
             .get::<_, Option<Text<_>>>("agent_id")?
             .map(|Text(id)| id),
         source: row.get("source")?,
+        started_at: row.get::<_, Timestamp>("started_at")?.0,
+        took: row.get::<_, Millis>("took_ms")?.0,
+        rows: row.get("rows")?,
+        outcome: row.get::<_, Text<_>>("outcome")?.0,
+    })
+}
+
+fn read_listed_run(row: &Row<'_>) -> rusqlite::Result<ListedRun> {
+    let agent = row.get::<_, Option<Text<AgentId>>>("agent_id")?;
+    Ok(ListedRun {
+        id: HistoryId(row.get("id")?),
+        connection: row.get::<_, Text<_>>("connection_id")?.0,
+        ran_by: match (agent, row.get("agent_name")?) {
+            (None, _) => RanBy::You,
+            (Some(_), Some(name)) => RanBy::Agent(name),
+            (Some(_), None) => RanBy::DeletedAgent,
+        },
+        excerpt: row.get("excerpt")?,
         started_at: row.get::<_, Timestamp>("started_at")?.0,
         took: row.get::<_, Millis>("took_ms")?.0,
         rows: row.get("rows")?,

@@ -9,16 +9,18 @@ use datawicket_runtime::{Connections, EngineRegistry};
 use datawicket_store::{Area, Checked, Connections as ConnectionStore, Store, StoreError};
 use datawicket_tunnel::Tunnels;
 use datawicket_ui::{ConnectionFace, Logo};
-use gpui::{Context, Entity, SharedString, Task};
-use tokio::sync::{broadcast::error::RecvError, mpsc};
+use gpui::{App, Context, Entity, SharedString, Task};
 
 use crate::{
     alert::{self, Afterwards},
     bridge::Bridge,
     console::Workers,
     error::AppError,
+    palette::KnownNames,
+    saved::KnownQueries,
     saved_tree::SavedTree,
     sidebar::SavedConnections,
+    store_changes::{SavedPart, follow},
 };
 
 pub use crate::saved_tree::KnownConnection;
@@ -31,9 +33,12 @@ pub type SignInToAws =
 #[derive(Clone)]
 pub struct Services {
     pub bridge: Bridge,
+    pub store: Store,
     pub connections: Connections,
     pub workers: Workers,
     pub known: Entity<KnownConnections>,
+    pub names: Entity<KnownNames>,
+    pub queries: Entity<KnownQueries>,
     pub engines: EngineRegistry,
     pub saved: SavedConnections,
     /// The ones `connections` uses, so that a host trusted here is trusted there.
@@ -42,6 +47,24 @@ pub struct Services {
     pub sign_in_to_aws: SignInToAws,
     /// What `~` stands for.
     pub home: PathBuf,
+}
+
+impl Services {
+    /// Changes what is saved, and shows an error when that fails. Quitting waits for it.
+    pub fn change(
+        &self,
+        work: impl Future<Output = Result<(), AppError>> + Send + 'static,
+        cx: &App,
+    ) {
+        let changing = self.bridge.run(self.saved.track(work));
+        cx.spawn(async move |cx| {
+            let changed = changing.await.map_err(AppError::BackgroundWork).flatten();
+            if let Err(error) = changed {
+                cx.update(|cx| alert::show(error, Afterwards::KeepRunning, cx));
+            }
+        })
+        .detach();
+    }
 }
 
 /// The saved connections. Follows every change to them.
@@ -87,20 +110,6 @@ impl ConnectionList {
             saved: connection,
         })
     }
-
-    async fn send_changes(self, sender: mpsc::Sender<Result<SavedTree, StoreError>>) {
-        let mut changes = self.store.changes();
-        loop {
-            match changes.recv().await {
-                Ok(Area::Connections) | Err(RecvError::Lagged(_)) => {}
-                Ok(_) => continue,
-                Err(RecvError::Closed) => return,
-            }
-            if sender.send(self.load().await).await.is_err() {
-                return;
-            }
-        }
-    }
 }
 
 impl KnownConnections {
@@ -109,25 +118,18 @@ impl KnownConnections {
         (list, bridge): (ConnectionList, &Bridge),
         cx: &Context<Self>,
     ) -> Self {
-        let mut changes = bridge.stream(|sender| list.send_changes(sender));
-        let follow = cx.spawn(async move |known, cx| {
-            loop {
-                let error = match changes.next().await {
-                    Ok(Some(Ok(loaded))) => match known.update(cx, |it, cx| it.replace(loaded, cx))
-                    {
-                        Ok(()) => continue,
-                        Err(_) => return,
-                    },
-                    Ok(None) => return,
-                    Ok(Some(Err(error))) => AppError::Store(error),
-                    Err(panic) => AppError::BackgroundWork(panic),
-                };
-                cx.update(|cx| alert::show(error, Afterwards::KeepRunning, cx));
-            }
-        });
+        let store = list.store.clone();
+        let saved = SavedPart {
+            area: Area::Connections,
+            load: move || {
+                let list = list.clone();
+                async move { list.load().await }
+            },
+            failed: AppError::Store,
+        };
         Self {
             tree: loaded,
-            _changes: follow,
+            _changes: follow(saved, Self::replace, (&store, bridge, cx)),
         }
     }
 

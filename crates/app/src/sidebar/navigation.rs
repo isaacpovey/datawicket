@@ -1,34 +1,36 @@
-use datawicket_ui::{ActiveTokens, CONTROL_HEIGHT, CONTROL_RADIUS, FocusRing, Icon, IconName};
+use datawicket_ui::{
+    ActiveTokens, CONTROL_HEIGHT, CONTROL_RADIUS, FocusRing, Icon, IconName, Selection,
+};
 use gpui::{
     Action, App, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement, RenderOnce,
     StatefulInteractiveElement, Styled, Window, accesskit::Role, div, prelude::FluentBuilder, px,
 };
 
-use crate::actions::{
-    SearchOrJump, ShowApprovals, ShowHistory, ShowSavedQueries, ShowSettings, shortcut_of,
+use crate::{
+    actions::{
+        SearchOrJump, ShowApprovals, ShowHistory, ShowSavedQueries, ShowSettings, shortcut_of,
+    },
+    shell::Page,
 };
 
 /// What is above the connections.
-pub fn top(shell: &FocusHandle) -> Div {
+pub fn top(shell: &FocusHandle, in_front: Option<Page>) -> Div {
+    let queries = (IconName::Bookmark, "Saved queries");
     rows([
         SidebarRow::new((IconName::Search, "Search or jump to"), SearchOrJump, shell),
         SidebarRow::new((IconName::Inbox, "Approvals"), ShowApprovals, shell),
-        SidebarRow::new((IconName::Clock, "History"), ShowHistory, shell),
-        SidebarRow::new(
-            (IconName::Bookmark, "Saved queries"),
-            ShowSavedQueries,
-            shell,
-        ),
+        SidebarRow::new((IconName::Clock, "History"), ShowHistory, shell)
+            .selection((in_front == Some(Page::History)).into()),
+        SidebarRow::new(queries, ShowSavedQueries, shell)
+            .selection((in_front == Some(Page::SavedQueries)).into()),
     ])
 }
 
 /// What is below them.
-pub fn bottom(shell: &FocusHandle) -> Div {
-    rows([SidebarRow::new(
-        (IconName::Settings, "Settings"),
-        ShowSettings,
-        shell,
-    )])
+pub fn bottom(shell: &FocusHandle, in_front: Option<Page>) -> Div {
+    let settings = (IconName::Settings, "Settings");
+    rows([SidebarRow::new(settings, ShowSettings, shell)
+        .selection((in_front == Some(Page::Settings)).into())])
 }
 
 fn rows(rows: impl IntoIterator<Item = SidebarRow>) -> Div {
@@ -48,6 +50,7 @@ struct SidebarRow {
     action: Box<dyn Action>,
     /// Rows act on what the shell handles, whatever has the keyboard now.
     shell: FocusHandle,
+    selection: Selection,
 }
 
 impl SidebarRow {
@@ -61,7 +64,12 @@ impl SidebarRow {
             label,
             action: Box::new(action),
             shell: shell.clone(),
+            selection: Selection::Unselected,
         }
+    }
+
+    fn selection(self, selection: Selection) -> Self {
+        Self { selection, ..self }
     }
 }
 
@@ -93,7 +101,10 @@ impl RenderOnce for SidebarRow {
             });
         if is_available {
             row.focus_ring(tokens)
-                .hover(|style| style.bg(tokens.hover))
+                .map(|row| match self.selection {
+                    Selection::Selected => row.bg(tokens.selected).text_color(tokens.text),
+                    Selection::Unselected => row.hover(|style| style.bg(tokens.hover)),
+                })
                 .on_click(move |_, window, cx| {
                     window.dispatch_action(self.action.boxed_clone(), cx);
                 })

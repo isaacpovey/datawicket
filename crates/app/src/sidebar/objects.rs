@@ -24,7 +24,10 @@ pub struct Object {
 
 /// In the order the engine gives them. The name alone, unless two objects share it.
 pub fn objects(catalog: &[CatalogObject]) -> Vec<Object> {
-    let listed: Vec<_> = catalog.iter().filter(|it| is_listed(it)).collect();
+    let listed: Vec<_> = catalog
+        .iter()
+        .filter(|it| holds_rows(it.object.kind))
+        .collect();
     let mut uses = BTreeMap::<&str, usize>::new();
     for object in &listed {
         *uses.entry(last_part(object)).or_default() += 1;
@@ -52,8 +55,8 @@ fn last_part(object: &CatalogObject) -> &str {
     object.object.path.last().map_or("", String::as_str)
 }
 
-fn is_listed(object: &CatalogObject) -> bool {
-    match object.object.kind {
+pub fn holds_rows(kind: ObjectKind) -> bool {
+    match kind {
         ObjectKind::Table
         | ObjectKind::View
         | ObjectKind::MaterializedView

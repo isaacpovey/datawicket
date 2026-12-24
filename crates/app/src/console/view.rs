@@ -25,7 +25,7 @@ use super::{
     work::Work,
 };
 use crate::{
-    actions::{CancelRun, RunAll, RunStatement, shortcut_of},
+    actions::{CancelRun, RunAll, RunStatement, Save, shortcut_of},
     services::KnownConnection,
     shell::{Content, View},
 };
@@ -36,7 +36,11 @@ const LONGEST_NAME: Pixels = px(380.);
 
 impl View for Entity<Console> {
     fn title(&self, cx: &App) -> SharedString {
-        title_of(self.read(cx).text(cx))
+        let console = self.read(cx);
+        match console.saved_query(cx) {
+            Some(query) => query.name.clone().into(),
+            None => title_of(console.text(cx)),
+        }
     }
 
     fn logo(&self, cx: &App) -> Icon {
@@ -54,6 +58,7 @@ impl View for Entity<Console> {
         Content {
             connection: console.connection(cx).map(|connection| connection.id),
             text: console.text(cx).clone(),
+            saved_query: console.saved_query,
         }
     }
 
@@ -63,9 +68,12 @@ impl View for Entity<Console> {
     }
 
     fn lost_on_close(&self, cx: &App) -> Option<SharedString> {
-        let text = self.read(cx).text(cx);
-        let is_blank = text.len() <= LONGEST_BLANK && text.chars().all(char::is_whitespace);
-        (!is_blank).then(|| "Its text is deleted.".into())
+        let console = self.read(cx);
+        match console.saved_query(cx) {
+            Some(query) if console.text(cx).slice(..) == query.source.as_str() => None,
+            Some(_) => Some("What you changed since you last saved it is deleted.".into()),
+            None => (!console.is_blank(cx)).then(|| "Its text is deleted.".into()),
+        }
     }
 
     fn render(&self, _: &mut Window, _: &mut App) -> AnyElement {
@@ -97,6 +105,29 @@ impl View for Entity<Console> {
 }
 
 impl Console {
+    fn with_actions(&self, element: Div, cx: &mut Context<Self>) -> Div {
+        element
+            .on_action(cx.listener(|console, _: &RunStatement, window, cx| {
+                console.run(Scope::Statement, (window, cx));
+            }))
+            .on_action(cx.listener(|console, _: &RunAll, window, cx| {
+                console.run(Scope::Everything, (window, cx));
+            }))
+            .when(!self.is_blank(cx), |console| {
+                console.on_action(
+                    cx.listener(|console, _: &Save, window, cx| console.save(window, cx)),
+                )
+            })
+            .when(self.work.is_some(), |console| {
+                console.on_action(cx.listener(|console, _: &CancelRun, _, cx| console.cancel(cx)))
+            })
+    }
+
+    fn is_blank(&self, cx: &App) -> bool {
+        let text = self.text(cx);
+        text.len() <= LONGEST_BLANK && text.chars().all(char::is_whitespace)
+    }
+
     /// What the strip under the results says.
     fn status(&self, cx: &App) -> AnyElement {
         if let Some(exported) = &self.exported {
@@ -295,20 +326,10 @@ impl Render for Console {
                         .child(self.result_pane(cx)),
                 ),
             );
-        div()
+        self.with_actions(div().key_context("Console"), cx)
             .size_full()
             .flex()
             .flex_col()
-            .key_context("Console")
-            .on_action(cx.listener(|console, _: &RunStatement, window, cx| {
-                console.run(Scope::Statement, (window, cx));
-            }))
-            .on_action(cx.listener(|console, _: &RunAll, window, cx| {
-                console.run(Scope::Everything, (window, cx));
-            }))
-            .when(self.work.is_some(), |console| {
-                console.on_action(cx.listener(|console, _: &CancelRun, _, cx| console.cancel(cx)))
-            })
             .child(self.toolbar(window, cx))
             .child(div().flex_1().min_h_0().child(panes))
     }

@@ -19,7 +19,7 @@ use datawicket_core::{
 };
 use datawicket_runtime::{ConnectionSetup, Connections, EngineRegistry, SystemClock};
 use datawicket_secrets::{KeychainSealer, MemorySecrets};
-use datawicket_store::{Connections as ConnectionStore, OpenStore, Store};
+use datawicket_store::{Catalogs, Connections as ConnectionStore, OpenStore, SavedQueries, Store};
 use datawicket_tunnel::{AwsTools, TunnelSettings, Tunnels};
 use gpui::{AppContext, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
 use tempfile::TempDir;
@@ -31,6 +31,8 @@ use crate::{
     bridge::Bridge,
     connections::Backend,
     console::Workers,
+    palette::{KnownNames, NameSource},
+    saved::KnownQueries,
     services::{ConnectionList, KnownConnections, Services},
     sidebar::{EditedConnection, SavedConnections},
 };
@@ -127,8 +129,18 @@ impl World {
         let bridge = self.bridge();
         let loaded = self.runtime.block_on(self.list.load()).unwrap();
         let known = cx.new(|cx| KnownConnections::new(loaded, (self.list.clone(), &bridge), cx));
+        let names = NameSource {
+            connections: self.manager.clone(),
+            catalogs: Catalogs::new(self.store.clone()),
+            bridge: bridge.clone(),
+        };
+        let queries = SavedQueries::new(self.store.clone());
+        let queries = self.block_on(queries.load()).unwrap();
         let database = Arc::clone(&self.database);
         Services {
+            names: cx.new(|cx| KnownNames::new((names, &known), cx)),
+            queries: cx.new(|cx| KnownQueries::new(queries, (&self.store, &bridge), cx)),
+            store: self.store.clone(),
             bridge,
             connections: self.manager.clone(),
             workers: Workers::default(),

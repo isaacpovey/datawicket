@@ -26,6 +26,7 @@ use datawicket_core::{
     engine::Language,
 };
 use datawicket_runtime::ConnectionState;
+use datawicket_store::{SavedQuery, SavedQueryId};
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, ListState,
     Subscription, Task, Window,
@@ -34,6 +35,7 @@ use gpui_component::{
     input::{EditorState, InputEvent, Rope},
     resizable::ResizableState,
 };
+use time::OffsetDateTime;
 use tokio::sync::watch;
 
 #[cfg(test)]
@@ -46,9 +48,15 @@ use self::{
     runner::{Runner, session_key},
     work::Work,
 };
-pub use self::{problem::sentence, words::time_taken, work::SHOWN_AFTER, workers::Workers};
+pub use self::{
+    problem::sentence,
+    words::{count, one_line, time_since, time_taken},
+    work::SHOWN_AFTER,
+    workers::Workers,
+};
 use crate::{
     grid::{Csv, Formats, Grid, Json, Layout, TabSeparated},
+    saved::{Reason, ask_for_name, save_query},
     services::{KnownConnection, KnownConnections, Services},
     shell::SavedTab,
 };
@@ -61,6 +69,8 @@ pub struct Console {
     editor: Entity<EditorState>,
     /// Goes up with every edit.
     revision: u64,
+    /// The one it is a copy of. Gone from the list once somebody deletes it.
+    saved_query: Option<SavedQueryId>,
     link: Option<Link>,
     /// Outlives the link, because a write can still be stopping on the connection before.
     writes: Writes,
@@ -71,7 +81,7 @@ pub struct Console {
     exported: Option<String>,
     layout: Layout,
     split: Entity<ResizableState>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
     _writes_changed: Task<()>,
 }
 
@@ -104,7 +114,7 @@ enum Page {
     Notices,
 }
 
-/// The text or the connection is another one now.
+/// The text, the connection or the saved query is another one now.
 pub struct ContentChanged;
 
 impl EventEmitter<ContentChanged> for Console {}
@@ -130,11 +140,13 @@ impl Console {
         let known = cx.observe(&services.known, |console, known, cx| {
             console.follow_connections(&known, cx);
         });
+        let queries = cx.observe(&services.queries, |_, _, cx| cx.notify());
         let writes = Writes::default();
         let mut console = Self {
             services,
             editor,
             revision: 0,
+            saved_query: saved.saved_query,
             link: None,
             _writes_changed: redraw_on_change(writes.changes(), cx),
             writes,
@@ -144,7 +156,7 @@ impl Console {
             exported: None,
             layout: Layout::Table,
             split: cx.new(|_| ResizableState::default()),
-            _subscriptions: [edits, known],
+            _subscriptions: [edits, known, queries],
         };
         if let Some(connection) = saved.connection {
             console.connect_to(connection, cx);
@@ -159,6 +171,35 @@ impl Console {
     pub fn connection<'a>(&self, cx: &'a App) -> Option<&'a KnownConnection> {
         let link = self.link.as_ref()?;
         self.services.known.read(cx).find(link.connection.id)
+    }
+
+    fn saved_query<'a>(&self, cx: &'a App) -> Option<&'a SavedQuery> {
+        self.services.queries.read(cx).find(self.saved_query?)
+    }
+
+    /// Asks for a name the first time.
+    fn save(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let source = self.text(cx).to_string();
+        if let Some(query) = self.saved_query(cx).cloned() {
+            return save_query(SavedQuery { source, ..query }, &self.services, cx);
+        }
+        let query = SavedQuery {
+            id: SavedQueryId::generate(),
+            connection: self.connection(cx).map(|it| it.id),
+            name: String::new(),
+            source,
+            updated_at: OffsetDateTime::now_utc(),
+        };
+        let console = cx.entity();
+        let on_saved = move |id, cx: &mut App| {
+            console.update(cx, |console, cx| {
+                console.saved_query = Some(id);
+                cx.emit(ContentChanged);
+                cx.notify();
+            });
+        };
+        let request = (query, Reason::New, on_saved);
+        ask_for_name(request, &self.services, (window, cx));
     }
 
     fn text_changed(&mut self, cx: &mut Context<Self>) {

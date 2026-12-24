@@ -13,10 +13,7 @@ use gpui::{
     Render, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
     px,
 };
-use gpui_component::{
-    input::Rope,
-    menu::{DropdownMenu, PopupMenuItem},
-};
+use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use time::OffsetDateTime;
 
 use super::{
@@ -374,10 +371,7 @@ impl View for Entity<ConnectionForm> {
     }
 
     fn content(&self, _: &App) -> Content {
-        Content {
-            connection: None,
-            text: Rope::new(),
-        }
+        Content::default()
     }
 
     fn focus(&self, window: &mut Window, cx: &mut App) {

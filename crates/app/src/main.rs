@@ -7,17 +7,23 @@ mod console;
 mod error;
 mod gallery_window;
 mod grid;
+mod history;
 mod launch;
 mod main_window;
 mod menu_bar;
+mod palette;
 mod quitting;
+mod saved;
 mod saved_tabs;
 mod saved_tree;
 mod saved_window;
+mod search_list;
 mod services;
+mod settings;
 mod shell;
 mod sidebar;
 mod single_copy;
+mod store_changes;
 #[cfg(test)]
 mod test_world;
 
@@ -25,8 +31,8 @@ use std::{env, path::PathBuf, sync::Arc};
 
 use datawicket_aws::AwsSession;
 use datawicket_core::APP_NAME;
-use datawicket_store::{Settings, Store, StoreError, Tabs};
-use datawicket_ui::Assets;
+use datawicket_store::{Catalogs, SavedQueries, SavedQuery, Settings, Store, StoreError, Tabs};
+use datawicket_ui::{Appearance, Assets};
 use gpui::{App, AppContext, Application, QuitMode};
 use tokio::{runtime::Runtime, sync::watch};
 
@@ -37,7 +43,9 @@ use crate::{
     console::Workers,
     error::AppError,
     launch::Launch,
+    palette::{KnownNames, NameSource},
     quitting::{Saving, Unfinished},
+    saved::KnownQueries,
     saved_tabs::{Restored, TabSaver},
     saved_tree::SavedTree,
     services::{KnownConnections, Services},
@@ -73,6 +81,8 @@ struct Saved {
     tabs: Restored,
     window: Result<SavedLayout, StoreError>,
     connections: SavedTree,
+    queries: Vec<SavedQuery>,
+    appearance: Result<Appearance, StoreError>,
 }
 
 fn run_first_copy(launch: Launch, copy: FirstCopy) -> Result<(), AppError> {
@@ -99,10 +109,13 @@ fn run_first_copy(launch: Launch, copy: FirstCopy) -> Result<(), AppError> {
 }
 
 async fn load_saved(backend: &Backend) -> Result<Saved, StoreError> {
+    let settings = Settings::new(backend.store.clone());
     Ok(Saved {
         tabs: saved_tabs::load(&Tabs::new(backend.store.clone())).await?,
-        window: saved_window::load(&Settings::new(backend.store.clone())).await,
+        window: saved_window::load(&settings).await,
         connections: backend.list().load().await?,
+        queries: SavedQueries::new(backend.store.clone()).load().await?,
+        appearance: settings::load_appearance(&settings).await,
     })
 }
 
@@ -130,9 +143,45 @@ fn set_up(
 ) -> Result<(), AppError> {
     datawicket_ui::init(cx)?;
     actions::init(cx);
+    follow_appearance(saved.appearance, cx);
+    let store = backend.store.clone();
+    let services = services((backend, bridge), (saved.connections, saved.queries), cx);
+    let Restored { tabs, unreadable } = saved.tabs;
+    let layout = watch::Sender::new(SavedLayout {
+        tabs: tabs.clone(),
+        ..usable(saved.window, cx)
+    });
+    let settings = Settings::new(store.clone());
+    let unfinished = Unfinished {
+        workers: services.workers.clone(),
+        connections: services.connections.clone(),
+        changes: services.saved.clone(),
+        tabs: save_tabs((store, tabs, layout.subscribe()), bridge, cx),
+        window: saved_window::save_changes((settings, layout.subscribe()), bridge, cx),
+    };
+    unfinished.finish_on_quit(bridge, cx);
+    main_window::init(layout, services, cx);
+    if !unreadable.is_empty() {
+        let error = AppError::TabsNotRestored(unreadable);
+        alert::show(error, Afterwards::KeepRunning, cx);
+    }
+    menu_bar::show(cx)
+}
+
+fn services(
+    (backend, bridge): (Backend, &Bridge),
+    (connections, queries): (SavedTree, Vec<SavedQuery>),
+    cx: &mut App,
+) -> Services {
     let list = backend.list();
+    let known = cx.new(|cx| KnownConnections::new(connections, (list, bridge), cx));
+    let names = NameSource {
+        connections: backend.connections.clone(),
+        catalogs: Catalogs::new(backend.store.clone()),
+        bridge: bridge.clone(),
+    };
     let profiles = backend.aws.clone();
-    let services = Services {
+    Services {
         bridge: bridge.clone(),
         engines: backend.engines,
         saved: SavedConnections::new(
@@ -150,28 +199,22 @@ fn set_up(
         home: backend.home,
         connections: backend.connections,
         workers: Workers::default(),
-        known: cx.new(|cx| KnownConnections::new(saved.connections, (list, bridge), cx)),
-    };
-    let Restored { tabs, unreadable } = saved.tabs;
-    let layout = watch::Sender::new(SavedLayout {
-        tabs: tabs.clone(),
-        ..usable(saved.window, cx)
-    });
-    let settings = Settings::new(backend.store.clone());
-    let unfinished = Unfinished {
-        workers: services.workers.clone(),
-        connections: services.connections.clone(),
-        changes: services.saved.clone(),
-        tabs: save_tabs((backend.store, tabs, layout.subscribe()), bridge, cx),
-        window: saved_window::save_changes((settings, layout.subscribe()), bridge, cx),
-    };
-    unfinished.finish_on_quit(bridge, cx);
-    main_window::init(layout, services, cx);
-    if !unreadable.is_empty() {
-        let error = AppError::TabsNotRestored(unreadable);
-        alert::show(error, Afterwards::KeepRunning, cx);
+        names: cx.new(|cx| KnownNames::new((names, &known), cx)),
+        queries: cx.new(|cx| KnownQueries::new(queries, (&backend.store, bridge), cx)),
+        known,
+        store: backend.store,
     }
-    menu_bar::show(cx)
+}
+
+/// Before the first window opens, so that it never shows another theme.
+fn follow_appearance(saved: Result<Appearance, StoreError>, cx: &mut App) {
+    match saved {
+        Ok(appearance) => appearance.choose(cx),
+        Err(error) => {
+            let error = AppError::SettingsNotRead(error);
+            alert::show(error, Afterwards::KeepRunning, cx);
+        }
+    }
 }
 
 /// A window in the usual place is better than none.

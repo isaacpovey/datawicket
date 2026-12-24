@@ -1,9 +1,15 @@
 use datawicket_core::APP_NAME;
 use datawicket_ui::{Button, shortcut_text};
-use gpui::{Action, App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, Window, actions};
+use gpui::{
+    Action, App, FocusHandle, KeyBinding, Menu, MenuItem, OsAction, SharedString, SystemMenuType,
+    Window, actions,
+};
 use gpui_component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 
-use crate::{connection_form, grid, sidebar};
+use crate::{
+    connection_form, grid, search_list,
+    sidebar::{self, Direction},
+};
 
 actions!(
     datawicket,
@@ -110,6 +116,7 @@ fn shortcuts() -> Vec<KeyBinding> {
         .chain(grid::shortcuts())
         .chain(sidebar::shortcuts())
         .chain(connection_form::shortcuts())
+        .chain(search_list::shortcuts())
         .collect()
 }
 
@@ -177,9 +184,38 @@ fn app_menu() -> Menu {
     ])
 }
 
+/// What the menu bar leaves out, because it acts on a selection that has a menu of its own.
+pub fn on_what_is_selected() -> Vec<(SharedString, Box<dyn Action>)> {
+    let named = |name: &'static str, action: Box<dyn Action>| (name.into(), action);
+    vec![
+        named("Open Row", Box::new(OpenRow)),
+        named("Select All Rows", Box::new(grid::SelectEverything)),
+        named("Edit Connection", Box::new(sidebar::EditConnection)),
+        named("Duplicate Connection", Box::new(sidebar::Duplicate)),
+        named("Move Up", Box::new(sidebar::MoveOnePlace(Direction::Up))),
+        named(
+            "Move Down",
+            Box::new(sidebar::MoveOnePlace(Direction::Down)),
+        ),
+        named("Rename", Box::new(sidebar::Rename)),
+        named("Delete", Box::new(sidebar::Delete)),
+        named("Rename Query", Box::new(search_list::Rename)),
+        named("Delete Query", Box::new(search_list::Delete)),
+    ]
+}
+
 /// The keys bound to an action, to show next to its name.
 pub fn shortcut_of(action: &dyn Action, window: &Window) -> Option<String> {
     let binding = window.highest_precedence_binding_for_action(action)?;
+    keys_of(&binding)
+}
+
+/// The same action can have other keys in other places. These work where this handle is.
+pub fn shortcut_in(keyboard: &FocusHandle, action: &dyn Action, window: &Window) -> Option<String> {
+    keys_of(&window.highest_precedence_binding_for_action_in(action, keyboard)?)
+}
+
+fn keys_of(binding: &KeyBinding) -> Option<String> {
     let [keystroke] = binding.keystrokes() else {
         return None;
     };

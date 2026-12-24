@@ -22,7 +22,10 @@ pub use connections::{ConnectionTree, Connections};
 pub use error::StoreError;
 pub use folders::{Item, MoveItem, RenameFolder};
 pub use grants::GrantId;
-pub use history::{Approval, ApprovalDecision, History, HistoryEntry, RunOutcome};
+pub use history::{
+    Approval, ApprovalDecision, History, HistoryEntry, HistoryFilter, HistoryId, ListedRun, RanBy,
+    RanByFilter, RunOutcome,
+};
 pub use levels::AccessLevels;
 pub use saved_queries::{SavedQueries, SavedQuery, SavedQueryId};
 pub use seal::Checked;

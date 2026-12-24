@@ -4,14 +4,15 @@ use datawicket_core::{
     operation::Risk,
 };
 use datawicket_store::{
-    Approval, ApprovalDecision, Catalog, Catalogs, Connections, History, HistoryEntry, RunOutcome,
-    SavedField, SavedObject, SavedQueries, SavedQuery, SavedQueryId, Setting, SettingKey, Settings,
-    StoreError, Tab, TabChange, TabKind, Tabs,
+    Agents, Approval, ApprovalDecision, Catalog, Catalogs, Connections, History, HistoryEntry,
+    HistoryFilter, RanBy, RanByFilter, RunOutcome, SavedField, SavedObject, SavedQueries,
+    SavedQuery, SavedQueryId, Setting, SettingKey, Settings, StoreError, Tab, TabChange, TabKind,
+    Tabs,
 };
 use time::{Duration, OffsetDateTime, UtcOffset};
 use uuid::Uuid;
 
-use crate::support::{NOW, TestStore, agent_id, connection, connection_id};
+use crate::support::{NOW, TestStore, agent, agent_id, connection, connection_id};
 
 pub fn entry(source: &str) -> HistoryEntry {
     HistoryEntry {
@@ -96,6 +97,116 @@ async fn history_keeps_the_last_ten_thousand_entries() {
     assert_eq!(entries.len(), 10_000);
     assert!(entries.first() == Some(&entry("newest")));
     assert!(entries.last() == Some(&entry("second")));
+}
+
+const EVERY_RUN: HistoryFilter = HistoryFilter {
+    words: vec![],
+    connection: None,
+    ran_by: RanByFilter::Anyone,
+    outcome: None,
+};
+
+/// Two of yours, one of an agent and one of an agent that is gone.
+async fn four_runs(test: &TestStore) -> History {
+    let history = History::new(test.store.clone());
+    let agents = Agents::new(test.store.clone());
+    agents.save(agent(1, &[])).await.unwrap();
+    let by = |number| Some(agent_id(number));
+    for run in [
+        entry("select * from Orders"),
+        HistoryEntry {
+            connection: connection_id(2),
+            outcome: RunOutcome::Failed,
+            ..entry("select 100%\nfrom orders")
+        },
+        HistoryEntry {
+            agent: by(1),
+            ..entry("select from carts")
+        },
+        HistoryEntry {
+            agent: by(2),
+            ..entry("select from users")
+        },
+    ] {
+        history.record(run).await.unwrap();
+    }
+    history
+}
+
+#[tokio::test]
+async fn runs_are_listed_by_text_place_person_and_outcome() {
+    let test = TestStore::new().await;
+    let history = four_runs(&test).await;
+    let words = |words: &[&str]| HistoryFilter {
+        words: words.iter().map(|word| (*word).to_owned()).collect(),
+        ..EVERY_RUN
+    };
+    let ran_by = |ran_by| HistoryFilter {
+        ran_by,
+        ..EVERY_RUN
+    };
+    for (filter, expected) in [
+        (EVERY_RUN, &["users", "carts", "100%", "Orders"][..]),
+        (words(&["ORDERS"]), &["100%", "Orders"]),
+        (words(&["orders", "select", "%"]), &["100%"]),
+        (words(&["orders", "carts"]), &[]),
+        (ran_by(RanByFilter::You), &["100%", "Orders"]),
+        (ran_by(RanByFilter::Agents), &["users", "carts"]),
+        (
+            HistoryFilter {
+                connection: Some(connection_id(2)),
+                ..EVERY_RUN
+            },
+            &["100%"],
+        ),
+        (
+            HistoryFilter {
+                outcome: Some(RunOutcome::Succeeded),
+                ..words(&["orders"])
+            },
+            &["Orders"],
+        ),
+    ] {
+        let listed = history.list(filter).await.unwrap();
+        assert_eq!(listed.len(), expected.len());
+        for (run, part) in listed.iter().zip(expected) {
+            assert!(run.excerpt.contains(part), "{part}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_listed_run_says_who_ran_it() {
+    let test = TestStore::new().await;
+    let runs = four_runs(&test).await.list(EVERY_RUN).await.unwrap();
+    let ran_by: Vec<_> = runs.into_iter().map(|run| run.ran_by).collect();
+    let claude = RanBy::Agent("Claude Code".to_owned());
+    assert_eq!(
+        ran_by,
+        [RanBy::DeletedAgent, claude, RanBy::You, RanBy::You]
+    );
+}
+
+#[tokio::test]
+async fn a_list_has_the_start_of_a_text_and_the_run_all_of_it() {
+    let test = TestStore::new().await;
+    let history = History::new(test.store.clone());
+    let source = format!("select '{}' from orders", "é".repeat(5_000));
+    history.record(entry(&source)).await.unwrap();
+    let filter = HistoryFilter {
+        words: vec!["orders".to_owned()],
+        ..EVERY_RUN
+    };
+    let [run] = &history.list(filter).await.unwrap()[..] else {
+        panic!("not one run");
+    };
+    assert!(run.excerpt.chars().count() < 1_000);
+    assert!(source.starts_with(&run.excerpt));
+    assert_eq!(history.find(run.id).await.unwrap().source, source);
+
+    test.execute("delete from history");
+    let gone = history.find(run.id).await;
+    assert!(matches!(gone, Err(StoreError::NotFound)));
 }
 
 #[tokio::test]

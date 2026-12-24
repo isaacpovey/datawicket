@@ -1,0 +1,302 @@
+use std::collections::BTreeSet;
+
+use datawicket_core::{
+    catalog::{CompletionData, CompletionObject, Field, TypeShare},
+    connection::{ConnectionId, Environment},
+};
+use datawicket_store::{
+    Catalog, Catalogs, History, HistoryEntry, Item, RunOutcome, SavedField, SavedObject,
+    SavedQueries, SavedQuery, SavedQueryId,
+};
+use time::OffsetDateTime;
+
+use super::{
+    connections::{Opened, open, open_on, table},
+    *,
+};
+use crate::sidebar::tests::Status;
+
+impl Opened<'_> {
+    /// What the palette lists. `None` while it is not there.
+    fn found(&mut self) -> Option<Vec<String>> {
+        self.shell.read_with(self.cx, |shell, cx| {
+            Some(shell.palette.as_ref()?.palette.read(cx).listed())
+        })
+    }
+
+    #[track_caller]
+    fn wait_for_found(&mut self, expected: &[&str]) {
+        let expected = expected.iter().map(|row| (*row).to_owned()).collect();
+        self.wait_for(Self::found, &Some(expected));
+    }
+
+    pub fn search(&mut self, words: &str) {
+        self.cx.simulate_keystrokes("cmd-k");
+        self.cx.simulate_input(words);
+    }
+
+    /// Text and connection of every console, in order.
+    pub fn consoles(&mut self) -> Vec<(String, Option<ConnectionId>)> {
+        let layout = self.layout.borrow();
+        let tabs = layout.tabs.iter();
+        tabs.map(|tab| (tab.text.to_string(), tab.connection))
+            .collect()
+    }
+
+    pub fn connection(&mut self, name: &str) -> ConnectionId {
+        match self.item(name) {
+            Item::Connection(id) => id,
+            Item::Folder(_) => panic!("{name} is a folder"),
+        }
+    }
+
+    pub fn save_query(&mut self, query: SavedQuery) {
+        let queries = SavedQueries::new(self.store.clone());
+        let name = query.name.clone();
+        self.runtime.block_on(queries.save(query)).unwrap();
+        let is_known = |it: &mut Self| {
+            it.shell.read_with(it.cx, |shell, cx| {
+                let known = shell.services.queries.read(cx);
+                known.all.iter().any(|query| query.name == name)
+            })
+        };
+        self.wait_for(is_known, &true);
+    }
+}
+
+pub fn query_on(connection: Option<ConnectionId>) -> SavedQuery {
+    SavedQuery {
+        id: SavedQueryId::generate(),
+        connection,
+        name: "Revenue by month".to_owned(),
+        source: "select month, sum(total) from orders".to_owned(),
+        updated_at: OffsetDateTime::UNIX_EPOCH,
+    }
+}
+
+fn orders() -> SavedObject {
+    SavedObject {
+        object: table("orders").object,
+        fields: vec![SavedField {
+            path: vec!["status".to_owned()],
+            types: vec!["text".to_owned()],
+        }],
+    }
+}
+
+/// "shop", which was open before the last quit, and "activity", which never was.
+fn open_with_orders(cx: &mut TestAppContext) -> Opened<'_> {
+    let world = World::new(&[Environment::Production]);
+    let catalog = Catalog {
+        connection: world.connections[0].id,
+        objects: vec![orders()],
+        fetched_at: OffsetDateTime::UNIX_EPOCH,
+    };
+    let catalogs = Catalogs::new(world.store.clone());
+    world.block_on(catalogs.save(catalog)).unwrap();
+    *world.database.catalog.lock().unwrap() = vec![table("customers"), table("orders")];
+    open_on(world, "activity", cx)
+}
+
+#[gpui::test]
+fn a_closed_connection_is_searched_without_opening_it(cx: &mut TestAppContext) {
+    let mut it = open_with_orders(cx);
+    it.search("ord");
+    it.wait_for_found(&["orders*", "orders.status"]);
+    assert_eq!(it.statuses(), [Status::Closed, Status::Closed]);
+
+    it.cx.simulate_keystrokes("enter");
+    let rows = ["activity", "shop", "- customers", "- orders*"];
+    it.wait_for_rows(&rows);
+    assert_eq!(it.found(), None);
+    assert_eq!(it.consoles(), []);
+}
+
+#[gpui::test]
+fn a_table_opens_in_a_console_that_runs_nothing(cx: &mut TestAppContext) {
+    let mut it = open_with_orders(cx);
+    let shop = it.connection("shop");
+    it.search("prod orders");
+    it.wait_for_found(&["orders*", "orders.status"]);
+    it.cx.simulate_keystrokes("cmd-enter");
+    it.cx.run_until_parked();
+    assert_eq!(it.consoles(), [(String::new(), Some(shop))]);
+    assert_eq!(it.database.sources(), [""; 0]);
+    it.cx.simulate_input("select 1");
+    assert_eq!(it.consoles()[0].0, "select 1");
+}
+
+#[gpui::test]
+fn opening_a_connection_keeps_its_names_for_the_next_time(cx: &mut TestAppContext) {
+    let mut it = open("activity", cx);
+    *it.database.names.lock().unwrap() = Some(CompletionData {
+        objects: vec![CompletionObject {
+            object: table("orders").object,
+            fields: vec![Field {
+                path: vec!["status".to_owned()],
+                types: vec![TypeShare {
+                    name: "text".to_owned(),
+                    share: 1.,
+                }],
+                nullable: false,
+                default: None,
+                in_primary_key: false,
+                presence: 1.,
+                examples: vec![Value::Text("paid".to_owned())],
+                range: None,
+                allowed_values: vec!["paid".to_owned()],
+                comment: None,
+            }],
+        }],
+        ..CompletionData::default()
+    });
+    it.search("stat");
+    it.wait_for_found(&[]);
+    it.cx.simulate_keystrokes("escape down enter");
+    let catalogs = Catalogs::new(it.store.clone());
+    let saved = |it: &mut Opened| -> Vec<_> {
+        let saved = it.runtime.block_on(catalogs.load()).unwrap();
+        saved.into_iter().flat_map(|it| it.objects).collect()
+    };
+    it.wait_for(saved, &vec![orders()]);
+    it.search("stat");
+    it.wait_for_found(&["orders.status*"]);
+}
+
+#[gpui::test]
+fn the_keyboard_goes_back_to_where_it_was(cx: &mut TestAppContext) {
+    let mut it = open("activity", cx);
+    it.cx.simulate_keystrokes("cmd-t");
+    for (leave, text) in [("escape", "1"), ("cmd-k", "2")] {
+        it.search("orders");
+        it.cx.simulate_keystrokes(leave);
+        assert_eq!(it.found(), None);
+        it.cx.simulate_input(text);
+    }
+    assert_eq!(it.consoles()[0].0, "12");
+}
+
+#[gpui::test]
+fn the_search_leaves_when_the_keyboard_does(cx: &mut TestAppContext) {
+    let mut it = open("activity", cx);
+    it.search("act");
+    it.cx.deactivate_window();
+    it.cx.update(|window, _| window.activate_window());
+    it.cx.run_until_parked();
+    it.wait_for_found(&["activity*"]);
+    it.cx.simulate_keystrokes("tab");
+    assert_eq!(it.found(), None);
+}
+
+#[gpui::test]
+fn the_other_tabs_are_listed_first(cx: &mut TestAppContext) {
+    let mut it = open("activity", cx);
+    for text in ["select 1", "select 2", "select 3"] {
+        it.cx.simulate_keystrokes("cmd-t");
+        it.cx.simulate_input(text);
+    }
+    it.cx.simulate_keystrokes("cmd-2 cmd-k");
+    it.wait_for_found(&["select 1*", "select 3", "activity"]);
+    it.cx.simulate_keystrokes("down enter");
+    assert_eq!(it.layout.borrow().active_tab, 2);
+    assert_eq!(it.consoles().len(), 3);
+}
+
+#[gpui::test]
+fn a_query_that_was_run_opens_whole_and_does_not_run(cx: &mut TestAppContext) {
+    let mut it = open("activity\nshop", cx);
+    let shop = it.connection("shop");
+    let source = format!("select {} from orders", "total, ".repeat(400));
+    let entry = HistoryEntry {
+        connection: shop,
+        agent: None,
+        source: source.clone(),
+        started_at: OffsetDateTime::now_utc(),
+        took: std::time::Duration::from_millis(42),
+        rows: 3,
+        outcome: RunOutcome::Succeeded,
+    };
+    let history = History::new(it.store.clone());
+    it.runtime.block_on(history.record(entry)).unwrap();
+    it.search("sel tot");
+    it.wait_for(|it| it.found().map(|rows| rows.len()), &Some(1));
+    it.cx.simulate_keystrokes("enter");
+    it.wait_for(Opened::consoles, &vec![(source, Some(shop))]);
+    assert_eq!(it.database.sources(), [""; 0]);
+}
+
+#[gpui::test]
+fn a_saved_query_without_a_connection_asks_for_one(cx: &mut TestAppContext) {
+    let mut it = open("activity\nshop/\n  orders", cx);
+    let orders = it.connection("orders");
+    let query = query_on(None);
+    it.save_query(query.clone());
+    it.search("revenue");
+    it.wait_for_found(&["Revenue by month*"]);
+    it.cx.simulate_keystrokes("enter");
+    it.wait_for_found(&["activity*", "orders"]);
+    it.cx.simulate_input("ord");
+    it.wait_for_found(&["orders*"]);
+    it.cx.simulate_keystrokes("enter");
+    let expected = [(query.source, Some(orders))];
+    assert_eq!(it.consoles(), expected);
+
+    // It is open already.
+    it.cx.simulate_keystrokes("cmd-0");
+    it.search("revenue");
+    it.cx.simulate_keystrokes("enter");
+    assert_eq!((it.found(), it.consoles()), (None, expected.into()));
+    assert_eq!(it.database.sources(), [""; 0]);
+}
+
+/// Search itself, going to a tab, which has a row of its own, and half of "Show or Hide Details".
+const NO_COMMAND: [&str; 3] = [
+    "datawicket::SearchOrJump",
+    "datawicket::GoToTab",
+    "datawicket::ShowDetails",
+];
+
+/// What the app handles where the keyboard is, without moving around in lists and boxes.
+fn handled(cx: &mut VisualTestContext) -> BTreeSet<&'static str> {
+    let actions = cx.update(|window, cx| window.available_actions(cx));
+    let names = actions.iter().map(|action| action.name());
+    names
+        .filter(|name| name.starts_with("datawicket::"))
+        .filter(|name| !NO_COMMAND.contains(name))
+        .collect()
+}
+
+#[gpui::test]
+fn everything_the_app_can_do_now_is_a_command(cx: &mut TestAppContext) {
+    let it = open("activity", cx);
+    for place in ["cmd-0", "cmd-t", "cmd-,"] {
+        it.cx.simulate_keystrokes(place);
+        let handled = handled(it.cx);
+        it.cx.simulate_keystrokes("cmd-k");
+        let commands = it.shell.read_with(it.cx, |shell, cx| {
+            let palette = shell.palette.as_ref().unwrap().palette.read(cx);
+            let commands = palette.commands().iter();
+            commands
+                .map(|command| (command.action.name(), command.shortcut.clone()))
+                .collect::<Vec<_>>()
+        });
+        let listed: BTreeSet<_> = commands.iter().map(|(name, _)| *name).collect();
+        assert_eq!(handled.difference(&listed).count(), 0, "{handled:?}");
+        assert!(commands.contains(&("datawicket::NewQuery", Some("⌘T".into()))));
+        assert_eq!(
+            listed.contains("datawicket::RunStatement"),
+            place == "cmd-t"
+        );
+        it.cx.simulate_keystrokes("escape");
+    }
+}
+
+#[gpui::test]
+fn a_command_acts_on_what_had_the_keyboard(cx: &mut TestAppContext) {
+    let mut it = open("activity", cx);
+    it.cx.simulate_keystrokes("down");
+    it.search("> dupl");
+    it.wait_for_found(&["Duplicate Connection*"]);
+    it.cx.simulate_keystrokes("enter");
+    it.wait_for_outline("activity\nactivity copy");
+}
