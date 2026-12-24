@@ -17,7 +17,7 @@ While QuickJS ran inside the app, two kinds of script defeated its limits:
 - One of them per script, started with an empty environment. It has a socket to the app, and a pipe that only tells it when the app is gone.
 - Host objects, `Gate::admit` and all database work stay in the app. The program sends calls and gets values back. It knows host objects by number only.
 - The public interface stays `run`, `ScriptEvent` and `HostObject`. `ScriptError::NotStarted` is new, so a broken installation does not look like a broken script.
-- Everything the program sends is hostile. The app takes one message at a time and carries it out before it reads the next, so nothing sent after a refusal is ever read.
+- Everything the program sends is hostile. The app takes one message at a time and carries it out before it reads the next, so nothing sent after a refusal is ever carried out.
 - On cancel, timeout, a refusal, or a stream nobody reads any more, the app kills the program. If the app dies, the program ends too, even inside a built-in that never returns.
 - The program first says which source of `crates/js` it was built from. The app refuses one that differs from its own. That covers how the two talk to each other, which is all in that crate. A program that differs only in another crate is not refused.
 - The app bundle carries the program, signed with the app (T27).
@@ -33,7 +33,7 @@ While QuickJS ran inside the app, two kinds of script defeated its limits:
 | Host objects a script holds at a time | 100,000 |
 | Scripts running at a time | 32 |
 
-Before it runs any of the script, the program closes every file it inherited except those two and reads the time zone. Two layers then hold a script that finds a bug in QuickJS and takes over its program:
+Before it runs any of the script, the program reads the time zone and closes every file it inherited except three: the pipe, the socket and `/dev/null` as standard error. Two layers then hold a script that finds a bug in QuickJS and takes over its program:
 
 | | App Sandbox | Limits of the process |
 |---|---|---|

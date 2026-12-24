@@ -32,7 +32,7 @@ use crate::{
 /// The app's side of a script that runs in its own program.
 ///
 /// It takes one message at a time and carries it out before it reads the next. So a refusal is
-/// final whatever the program sends after it: nobody reads that.
+/// final whatever the program sends after it.
 pub(crate) struct Conversation<'a> {
     source: &'a str,
     events: &'a Sender<ScriptEvent>,
