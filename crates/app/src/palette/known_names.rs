@@ -4,19 +4,25 @@ use std::{
     time::Duration,
 };
 
-use datawicket_core::{catalog::CompletionObject, connection::ConnectionId, engine::EngineError};
+use datawicket_core::{
+    catalog::CompletionObject,
+    connection::{Connection, ConnectionId},
+};
 use datawicket_runtime::{ConnectionState, Connections};
-use datawicket_store::{Catalog, Catalogs, SavedField, SavedObject, StoreError};
+use datawicket_store::{Catalog, Catalogs, SavedField, SavedObject};
 use gpui::{Context, Entity, Subscription, Task};
 use time::OffsetDateTime;
-use tokio::{sync::mpsc, time::timeout};
+use tokio::{
+    sync::{Semaphore, mpsc, watch},
+    time::timeout,
+};
 
 use super::names::Names;
 use crate::{
     alert::{self, Afterwards},
     bridge::Bridge,
     error::AppError,
-    services::KnownConnections,
+    services::{KnownConnection, KnownConnections},
     sidebar::person,
 };
 
@@ -28,18 +34,32 @@ const MOST_BYTES: usize = 32 * 1024 * 1024;
 /// without connecting.
 pub struct KnownNames {
     names: BTreeMap<ConnectionId, Arc<Names>>,
-    follows: BTreeMap<ConnectionId, Task<()>>,
+    follows: BTreeMap<ConnectionId, Followed>,
     source: NameSource,
-    _saved: Task<()>,
     _known: Subscription,
+}
+
+struct Followed {
+    connection: Connection,
+    _work: Task<()>,
 }
 
 /// Where the names come from.
 #[derive(Clone)]
 pub struct NameSource {
-    pub connections: Connections,
-    pub catalogs: Catalogs,
-    pub bridge: Bridge,
+    connections: Connections,
+    catalogs: Catalogs,
+    bridge: Bridge,
+    /// For one catalog at a time. Reading one takes many times the memory of its names.
+    reading: Arc<Semaphore>,
+}
+
+/// Whose names are in the store under a connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SavedNames {
+    ItsOwn,
+    /// It connects to somewhere else now.
+    OfAnother,
 }
 
 impl KnownNames {
@@ -50,7 +70,6 @@ impl KnownNames {
         let mut names = Self {
             names: BTreeMap::new(),
             follows: BTreeMap::new(),
-            _saved: load_saved(&source, cx),
             _known: cx.observe(known, |names, known, cx| names.follow(&known, cx)),
             source,
         };
@@ -62,16 +81,27 @@ impl KnownNames {
         self.names.get(&connection).cloned()
     }
 
-    fn follow(&mut self, known: &Entity<KnownConnections>, cx: &Context<Self>) {
-        let connections = &known.read(cx).tree.connections;
-        let known: BTreeSet<_> = connections.iter().map(|it| it.id).collect();
-        self.follows.retain(|id, _| known.contains(id));
-        self.names.retain(|id, _| known.contains(id));
-        for id in known {
-            self.follows
-                .entry(id)
-                .or_insert_with(|| follow_one(&self.source, id, cx));
+    fn follow(&mut self, known: &Entity<KnownConnections>, cx: &mut Context<Self>) {
+        let known: Vec<_> = known.read(cx).tree.connections.iter().collect();
+        let ids: BTreeSet<_> = known.iter().map(|it| it.id).collect();
+        self.follows.retain(|id, _| ids.contains(id));
+        self.names.retain(|id, _| ids.contains(id));
+        for KnownConnection { id, saved, .. } in known {
+            let names = match self.follows.get(id) {
+                Some(followed) if has_same_names(&followed.connection, saved) => continue,
+                Some(_) => SavedNames::OfAnother,
+                None => SavedNames::ItsOwn,
+            };
+            if names == SavedNames::OfAnother {
+                self.names.remove(id);
+            }
+            let followed = Followed {
+                connection: saved.clone(),
+                _work: follow_one(&self.source, (*id, names), cx),
+            };
+            self.follows.insert(*id, followed);
         }
+        cx.notify();
     }
 
     fn keep(&mut self, (id, names): (ConnectionId, Names), cx: &mut Context<Self>) {
@@ -80,47 +110,39 @@ impl KnownNames {
     }
 }
 
-fn load_saved(source: &NameSource, cx: &Context<KnownNames>) -> Task<()> {
-    let catalogs = source.catalogs.clone();
-    let loading = source.bridge.run(async move {
-        let saved = catalogs.load().await?;
-        let names = saved
-            .into_iter()
-            .map(|it| (it.connection, Arc::new(Names::new(it.objects))));
-        Ok(names.collect::<BTreeMap<_, _>>())
-    });
-    cx.spawn(async move |names, cx| {
-        let loaded = loading.await.map_err(AppError::BackgroundWork);
-        match loaded.and_then(|it| it.map_err(AppError::NamesNotRead)) {
-            Ok(mut saved) => names
-                .update(cx, |names, cx| {
-                    // Those of a connection that was opened in the meantime are newer.
-                    saved.append(&mut names.names);
-                    names.names = saved;
-                    cx.notify();
-                })
-                .unwrap_or(()),
-            Err(error) => cx.update(|cx| alert::show(error, Afterwards::KeepRunning, cx)),
-        }
-    })
+/// Whether what is in one is also in the other.
+fn has_same_names(one: &Connection, other: &Connection) -> bool {
+    // Another tunnel can lead to another server with the same address.
+    one.engine == other.engine && one.target == other.target && one.route == other.route
 }
 
-fn follow_one(source: &NameSource, id: ConnectionId, cx: &Context<KnownNames>) -> Task<()> {
-    let mut fetched = source.bridge.stream(|sender| {
+fn follow_one(
+    source: &NameSource,
+    (id, saved): (ConnectionId, SavedNames),
+    cx: &Context<KnownNames>,
+) -> Task<()> {
+    let mut names = source.bridge.stream(|sender| {
         let source = source.clone();
-        async move { fetch_when_opened((&source, id), sender).await }
+        async move {
+            let Some(names) = source.saved_names((id, saved)).await.transpose() else {
+                return source.fetch_when_opened(id, sender).await;
+            };
+            if sender.send(names).await.is_ok() {
+                source.fetch_when_opened(id, sender).await;
+            }
+        }
     });
-    cx.spawn(async move |names, cx| {
+    cx.spawn(async move |known, cx| {
         loop {
-            let error = match fetched.next().await {
+            let error = match names.next().await {
                 Ok(Some(Ok(new))) => {
-                    match names.update(cx, |names, cx| names.keep((id, new), cx)) {
+                    match known.update(cx, |known, cx| known.keep((id, new), cx)) {
                         Ok(()) => continue,
                         Err(_) => return,
                     }
                 }
                 Ok(None) => return,
-                Ok(Some(Err(error))) => AppError::NamesNotSaved(error),
+                Ok(Some(Err(error))) => error,
                 Err(panic) => AppError::BackgroundWork(panic),
             };
             cx.update(|cx| alert::show(error, Afterwards::KeepRunning, cx));
@@ -128,44 +150,90 @@ fn follow_one(source: &NameSource, id: ConnectionId, cx: &Context<KnownNames>) -
     })
 }
 
-/// Only ever asks a connection that somebody opened.
-async fn fetch_when_opened(
-    (source, id): (&NameSource, ConnectionId),
-    sender: mpsc::Sender<Result<Names, StoreError>>,
-) {
-    let mut state = source.connections.state(person(id));
-    let is_open = |state: &ConnectionState| matches!(state, ConnectionState::Open);
-    while state.wait_for(is_open).await.is_ok() {
-        // After a failure the last names are better than none, and the sidebar, which asks the
-        // same server at the same time, says what is wrong.
-        if let Some(objects) = fetch(&source.connections, id).await {
-            let catalog = Catalog {
-                connection: id,
-                objects: objects.clone(),
-                fetched_at: OffsetDateTime::now_utc(),
-            };
-            let saved = source.catalogs.save(catalog).await;
-            if sender
-                .send(saved.map(|()| Names::new(objects)))
-                .await
-                .is_err()
+impl NameSource {
+    pub fn new(connections: Connections, catalogs: Catalogs, bridge: Bridge) -> Self {
+        Self {
+            connections,
+            catalogs,
+            bridge,
+            reading: Arc::new(Semaphore::new(1)),
+        }
+    }
+
+    async fn saved_names(
+        &self,
+        (id, saved): (ConnectionId, SavedNames),
+    ) -> Result<Option<Names>, AppError> {
+        match saved {
+            SavedNames::ItsOwn => {
+                // Fails only when it is closed, which it never is.
+                let _reading = self.reading.acquire().await;
+                let catalog = self.catalogs.load(id).await;
+                let catalog = catalog.map_err(AppError::NamesNotRead)?;
+                Ok(catalog.map(|it| Names::new(it.objects)))
+            }
+            SavedNames::OfAnother => {
+                let forgotten = self.catalogs.forget(id).await;
+                forgotten.map_err(AppError::NamesNotSaved)?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// Only ever asks a connection that somebody opened.
+    async fn fetch_when_opened(
+        &self,
+        id: ConnectionId,
+        sender: mpsc::Sender<Result<Names, AppError>>,
+    ) {
+        let mut state = self.connections.state(person(id));
+        let is_open = |state: &ConnectionState| matches!(state, ConnectionState::Open);
+        while state.wait_for(is_open).await.is_ok() {
+            // After a failure the last names are better than none, and the sidebar, which asks
+            // the same server at the same time, says what is wrong.
+            if let Some(objects) = self.fetch((id, &mut state)).await
+                && sender.send(self.save((id, objects)).await).await.is_err()
             {
                 return;
             }
-        }
-        if state.wait_for(|state| !is_open(state)).await.is_err() {
-            return;
+            if state.changed().await.is_err() {
+                return;
+            }
         }
     }
-}
 
-async fn fetch(connections: &Connections, id: ConnectionId) -> Option<Vec<SavedObject>> {
-    let names = async {
-        let session = connections.open(person(id)).await.ok()?;
-        let answer: Result<_, EngineError> = session.completion_data(None).await;
-        Some(within(MOST_BYTES, answer.ok()?.objects))
-    };
-    timeout(LONGEST_WAIT, names).await.ok().flatten()
+    async fn fetch(
+        &self,
+        (id, state): (ConnectionId, &mut watch::Receiver<ConnectionState>),
+    ) -> Option<Vec<SavedObject>> {
+        // This is another session when the settings have changed since the last one opened.
+        let session = self.connections.open(person(id)).await.ok()?;
+        state.mark_unchanged();
+        tokio::select! {
+            answer = timeout(LONGEST_WAIT, session.completion_data(None)) => {
+                Some(within(MOST_BYTES, answer.ok()?.ok()?.objects))
+            }
+            _ = state.changed() => {
+                // It was closed, and may be open again by now.
+                state.mark_changed();
+                None
+            }
+        }
+    }
+
+    async fn save(
+        &self,
+        (connection, objects): (ConnectionId, Vec<SavedObject>),
+    ) -> Result<Names, AppError> {
+        let catalog = Catalog {
+            connection,
+            objects: objects.clone(),
+            fetched_at: OffsetDateTime::now_utc(),
+        };
+        let saved = self.catalogs.save(catalog).await;
+        saved.map_err(AppError::NamesNotSaved)?;
+        Ok(Names::new(objects))
+    }
 }
 
 /// The first objects, up to this many bytes of names.

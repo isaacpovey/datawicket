@@ -129,11 +129,11 @@ impl World {
         let bridge = self.bridge();
         let loaded = self.runtime.block_on(self.list.load()).unwrap();
         let known = cx.new(|cx| KnownConnections::new(loaded, (self.list.clone(), &bridge), cx));
-        let names = NameSource {
-            connections: self.manager.clone(),
-            catalogs: Catalogs::new(self.store.clone()),
-            bridge: bridge.clone(),
-        };
+        let names = NameSource::new(
+            self.manager.clone(),
+            Catalogs::new(self.store.clone()),
+            bridge.clone(),
+        );
         let queries = SavedQueries::new(self.store.clone());
         let queries = self.block_on(queries.load()).unwrap();
         let database = Arc::clone(&self.database);

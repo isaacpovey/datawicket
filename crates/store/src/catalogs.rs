@@ -1,5 +1,5 @@
 use datawicket_core::{catalog::ObjectRef, connection::ConnectionId};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
@@ -39,22 +39,34 @@ impl Catalogs {
         Self { store }
     }
 
-    pub async fn load(&self) -> Result<Vec<Catalog>, StoreError> {
+    pub async fn load(&self, connection: ConnectionId) -> Result<Option<Catalog>, StoreError> {
         self.store
-            .read(|scope| {
+            .read(move |scope| {
                 let mut statement = scope
                     .sql
-                    .prepare("select connection_id, objects, fetched_at from catalogs")?;
-                let catalogs = statement
-                    .query_map([], |row| {
+                    .prepare("select objects, fetched_at from catalogs where connection_id = ?1")?;
+                let catalog = statement
+                    .query_row([Text(connection)], |row| {
                         Ok(Catalog {
-                            connection: row.get::<_, Text<_>>(0)?.0,
-                            objects: row.get::<_, Json<_>>(1)?.0,
-                            fetched_at: row.get::<_, Timestamp>(2)?.0,
+                            connection,
+                            objects: row.get::<_, Json<_>>(0)?.0,
+                            fetched_at: row.get::<_, Timestamp>(1)?.0,
                         })
-                    })?
-                    .collect::<Result<_, _>>()?;
-                Ok(catalogs)
+                    })
+                    .optional()?;
+                Ok(catalog)
+            })
+            .await
+    }
+
+    pub async fn forget(&self, connection: ConnectionId) -> Result<(), StoreError> {
+        self.store
+            .write(&[Area::Catalogs], move |scope| {
+                scope.sql.execute(
+                    "delete from catalogs where connection_id = ?1",
+                    [Text(connection)],
+                )?;
+                Ok(())
             })
             .await
     }

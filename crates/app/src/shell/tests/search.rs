@@ -2,9 +2,10 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use datawicket_core::{
     catalog::{CompletionData, CompletionObject, Field, TypeShare},
-    connection::{ConnectionId, Environment},
+    connection::{Connection, ConnectionId, Environment},
 };
 use datawicket_postgres::PostgresEngine;
+use datawicket_runtime::Connections;
 use datawicket_store::{
     Catalog, Catalogs, History, HistoryEntry, Item, RunOutcome, SavedField, SavedObject,
     SavedQueries, SavedQuery, SavedQueryId,
@@ -16,7 +17,7 @@ use super::{
     *,
 };
 use crate::{
-    sidebar::tests::Status,
+    sidebar::{EditedConnection, person, tests::Status},
     test_world::{FakeDatabase, press_at_once, with_postgres::Server},
 };
 
@@ -130,12 +131,11 @@ fn a_table_opens_in_a_console_that_runs_nothing(cx: &mut TestAppContext) {
     assert_eq!(it.consoles()[0].0, "select 1");
 }
 
-#[gpui::test]
-fn opening_a_connection_keeps_its_names_for_the_next_time(cx: &mut TestAppContext) {
-    let mut it = open("activity", cx);
-    *it.database.names.lock().unwrap() = Some(CompletionData {
+/// What a server answers about one table with a column "status".
+fn names_of(name: &str) -> CompletionData {
+    CompletionData {
         objects: vec![CompletionObject {
-            object: table("orders").object,
+            object: table(name).object,
             fields: vec![Field {
                 path: vec!["status".to_owned()],
                 types: vec![TypeShare {
@@ -153,18 +153,118 @@ fn opening_a_connection_keeps_its_names_for_the_next_time(cx: &mut TestAppContex
             }],
         }],
         ..CompletionData::default()
-    });
+    }
+}
+
+impl Opened<'_> {
+    fn saved_names(&mut self) -> Vec<SavedObject> {
+        let catalogs = Catalogs::new(self.store.clone());
+        let known = self.shell.read_with(self.cx, |shell, cx| {
+            let connections = shell.services.known.read(cx).tree.connections.iter();
+            connections.map(|it| it.id).collect::<Vec<_>>()
+        });
+        let saved = known.into_iter().filter_map(|id| {
+            let loading = catalogs.load(id);
+            self.runtime.block_on(loading).unwrap()
+        });
+        saved.flat_map(|it| it.objects).collect()
+    }
+
+    fn connections(&mut self) -> Connections {
+        self.shell
+            .read_with(self.cx, |shell, _| shell.services.connections.clone())
+    }
+
+    fn open_session(&mut self, id: ConnectionId) {
+        let connections = self.connections();
+        let opening = connections.open(person(id));
+        self.runtime.block_on(opening).unwrap();
+    }
+
+    /// Saves other settings, as the form does.
+    fn edit(&mut self, id: ConnectionId, edit: impl FnOnce(&mut Connection)) {
+        let update = async {
+            let before = self.saved.store.load(id).await.unwrap();
+            let mut now = before.clone();
+            edit(&mut now);
+            let edited = EditedConnection {
+                before,
+                now,
+                password: None,
+            };
+            self.saved.clone().update(edited).await.unwrap();
+        };
+        self.runtime.block_on(update);
+    }
+}
+
+#[gpui::test]
+fn opening_a_connection_keeps_its_names_for_the_next_time(cx: &mut TestAppContext) {
+    let mut it = open("activity", cx);
+    *it.database.names.lock().unwrap() = Some(names_of("orders"));
     it.search("stat");
     it.wait_for_found(&[]);
     it.cx.simulate_keystrokes("escape down enter");
-    let catalogs = Catalogs::new(it.store.clone());
-    let saved = |it: &mut Opened| -> Vec<_> {
-        let saved = it.runtime.block_on(catalogs.load()).unwrap();
-        saved.into_iter().flat_map(|it| it.objects).collect()
-    };
-    it.wait_for(saved, &vec![orders()]);
+    it.wait_for(Opened::saved_names, &vec![orders()]);
     it.search("stat");
     it.wait_for_found(&["orders.status*"]);
+}
+
+#[gpui::test]
+fn another_database_does_not_have_the_names_of_the_one_before(cx: &mut TestAppContext) {
+    let mut it = open_with_orders(cx);
+    let shop = it.connection("shop");
+    it.edit(shop, |shop| shop.name = "shop two".to_owned());
+    it.wait_for_outline("activity\nshop two");
+    it.search("orders");
+    it.wait_for_found(&["orders*", "orders.status"]);
+    it.edit(shop, |shop| {
+        shop.target.database = Some("archive".to_owned())
+    });
+    it.wait_for_found(&[]);
+    it.wait_for(Opened::saved_names, &vec![]);
+}
+
+/// "shop" while its server takes its time to answer with the names of "orders".
+fn open_while_names_are_on_their_way(cx: &mut TestAppContext) -> (Opened<'_>, ConnectionId) {
+    let mut it = open("shop", cx);
+    let shop = it.connection("shop");
+    it.database.holds_names.send_replace(true);
+    *it.database.names.lock().unwrap() = Some(names_of("orders"));
+    it.open_session(shop);
+    it.wait_for(names_on_their_way, &1);
+    (it, shop)
+}
+
+fn names_on_their_way(it: &mut Opened) -> usize {
+    it.database.holds_names.receiver_count()
+}
+
+#[gpui::test]
+fn names_on_their_way_from_the_database_before_are_dropped(cx: &mut TestAppContext) {
+    let (mut it, shop) = open_while_names_are_on_their_way(cx);
+    it.edit(shop, |shop| {
+        shop.target.database = Some("archive".to_owned());
+    });
+    it.wait_for(names_on_their_way, &0);
+    it.database.holds_names.send_replace(false);
+    it.search("status");
+    it.wait_for_found(&[]);
+
+    *it.database.names.lock().unwrap() = Some(names_of("carts"));
+    it.open_session(shop);
+    it.wait_for_found(&["carts.status*"]);
+}
+
+#[gpui::test]
+fn names_are_fetched_again_for_a_connection_that_was_closed_meanwhile(cx: &mut TestAppContext) {
+    let (mut it, shop) = open_while_names_are_on_their_way(cx);
+    *it.database.names.lock().unwrap() = Some(names_of("carts"));
+    it.connections().close(person(shop));
+    it.open_session(shop);
+    it.database.holds_names.send_replace(false);
+    it.search("status");
+    it.wait_for_found(&["carts.status*"]);
 }
 
 #[gpui::test]

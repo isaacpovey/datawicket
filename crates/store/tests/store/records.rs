@@ -376,17 +376,18 @@ async fn each_connection_keeps_its_own_last_catalog() {
         Connections::new(test.store.clone()),
         Catalogs::new(test.store.clone()),
     );
-    for number in [1, 2] {
+    for number in [1, 2, 3] {
         connections.create(connection(number)).await.unwrap();
         catalogs.save(catalog(number, "orders")).await.unwrap();
     }
     catalogs.save(catalog(1, "customers")).await.unwrap();
-    let mut saved = catalogs.load().await.unwrap();
-    saved.sort_by_key(|catalog| catalog.connection);
-    assert_eq!(saved, [catalog(1, "customers"), catalog(2, "orders")]);
+    let of = async |number| catalogs.load(connection_id(number)).await.unwrap();
+    assert_eq!(of(1).await, Some(catalog(1, "customers")));
 
     connections.delete(connection_id(1)).await.unwrap();
-    assert_eq!(catalogs.load().await.unwrap(), [catalog(2, "orders")]);
+    catalogs.forget(connection_id(2)).await.unwrap();
+    let left = [of(1).await, of(2).await, of(3).await];
+    assert_eq!(left, [None, None, Some(catalog(3, "orders"))]);
 }
 
 #[tokio::test]

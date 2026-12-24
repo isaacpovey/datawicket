@@ -131,6 +131,12 @@ async fn other_writes_announce_their_own_area() {
             Area::Catalogs,
         ),
         (
+            Catalogs::new(test.store.clone())
+                .forget(connection_id(1))
+                .await,
+            Area::Catalogs,
+        ),
+        (
             Settings::new(test.store.clone()).save(setting).await,
             Area::Settings,
         ),

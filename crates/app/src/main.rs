@@ -175,11 +175,11 @@ fn services(
 ) -> Services {
     let list = backend.list();
     let known = cx.new(|cx| KnownConnections::new(connections, (list, bridge), cx));
-    let names = NameSource {
-        connections: backend.connections.clone(),
-        catalogs: Catalogs::new(backend.store.clone()),
-        bridge: bridge.clone(),
-    };
+    let names = NameSource::new(
+        backend.connections.clone(),
+        Catalogs::new(backend.store.clone()),
+        bridge.clone(),
+    );
     let profiles = backend.aws.clone();
     Services {
         bridge: bridge.clone(),
