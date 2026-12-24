@@ -57,7 +57,8 @@ impl Encoder {
             }
             Value::TimestampTz(timestamp) => {
                 self.byte(tag::TIMESTAMP_TZ);
-                self.raw(&timestamp.unix_timestamp_nanos().to_le_bytes());
+                self.date(timestamp.date());
+                self.time(timestamp.time());
                 self.raw(&timestamp.offset().whole_seconds().to_le_bytes());
             }
             Value::Array(items) => {
@@ -141,11 +142,10 @@ impl Decoder<'_> {
     }
 
     fn timestamp_tz(&mut self) -> Result<OffsetDateTime, Broken> {
-        let nanoseconds = i128::from_le_bytes(self.raw()?);
+        let (date, time) = (self.date()?, self.time()?);
         let offset = i32::from_le_bytes(self.raw()?);
-        let utc = OffsetDateTime::from_unix_timestamp_nanos(nanoseconds).or(Err(Broken))?;
         let offset = UtcOffset::from_whole_seconds(offset).or(Err(Broken))?;
-        utc.checked_to_offset(offset).ok_or(Broken)
+        Ok(OffsetDateTime::new_in_offset(date, time, offset))
     }
 }
 
@@ -199,12 +199,24 @@ mod tests {
         let fields = vec![(text(), Value::Array(simple)), (text(), Value::Null)];
         let value = Value::Document(fields);
         assert_eq!(sent(value.clone()), value);
+    }
 
-        // Moments are equal whatever their offset
-        let Value::TimestampTz(arrived) = sent(Value::TimestampTz(moment)) else {
-            panic!("expected a moment");
-        };
-        assert_eq!(arrived.offset(), moment.offset());
+    #[test]
+    fn a_moment_keeps_its_offset() {
+        let east = UtcOffset::from_hms(3, 30, 15).unwrap();
+        for moment in [
+            OffsetDateTime::UNIX_EPOCH.to_offset(east),
+            // Outside the calendar in UTC
+            PrimitiveDateTime::MIN.assume_offset(east),
+            PrimitiveDateTime::MAX.assume_offset(-east),
+        ] {
+            let Value::TimestampTz(arrived) = sent(Value::TimestampTz(moment)) else {
+                panic!("expected a moment");
+            };
+            assert_eq!(arrived, moment);
+            // Moments are equal whatever their offset
+            assert_eq!(arrived.offset(), moment.offset());
+        }
     }
 
     /// The memory of a message is counted by what its lists hold, so they must hold no more.

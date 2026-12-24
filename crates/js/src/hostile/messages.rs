@@ -84,11 +84,10 @@ async fn messages_that_are_not_well_formed_end_the_script() {
 #[tokio::test]
 async fn values_that_are_not_well_formed_end_the_script() {
     let list = |length: usize, rest: &[u8]| [&[ARRAY], &count(length)[..], rest].concat();
-    let moment = |nanoseconds: i128, offset: i32| {
-        let nanoseconds = nanoseconds.to_le_bytes();
-        [&[TIMESTAMP_TZ], &nanoseconds[..], &offset.to_le_bytes()].concat()
+    let midnight_at = |offset: i32| {
+        let (day, midnight) = (0_i32.to_le_bytes(), [0; 7]);
+        [&[TIMESTAMP_TZ], &day[..], &midnight, &offset.to_le_bytes()].concat()
     };
-    let last_second = 253_402_300_799 * 1_000_000_000;
     for (name, value) in [
         ("none", Vec::new()),
         ("unknown", vec![18]),
@@ -105,12 +104,7 @@ async fn values_that_are_not_well_formed_end_the_script() {
             [&[DATE], &i32::MAX.to_le_bytes()[..]].concat(),
         ),
         ("no such time", vec![TIME, 24, 0, 0, 0, 0, 0, 0]),
-        ("no such moment", moment(i128::MAX, 0)),
-        ("no such offset", moment(0, i32::MAX)),
-        (
-            "an offset that leaves the calendar",
-            moment(last_second, 3600),
-        ),
+        ("no such offset", midnight_at(i32::MAX)),
     ] {
         assert_malformed(name, &result(&value)).await;
     }
