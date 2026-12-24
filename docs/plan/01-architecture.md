@@ -138,7 +138,7 @@ Add a new `AccessRule` only for behaviour that cuts across databases. Never add 
 | Networking, broker, store calls | One Tokio multi-thread runtime started by the app |
 | SQLite | `spawn_blocking`, one connection behind a mutex |
 | QuickJS | A new process per script. It waits for each call that it sends to the app |
-| SQL parsing for completion | Background executor. Results for an old text version are dropped |
+| Parsing for completion and hints | Background executor. Results for an old text version are dropped |
 
 The UI holds entities that receive runtime events through a channel and a `cx.spawn` loop, as in `spikes/background-app`.
 

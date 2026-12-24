@@ -75,6 +75,7 @@ fn by_object(columns: &[Row]) -> Result<Vec<CompletionObject>, CatalogError> {
             Ok(CompletionObject {
                 object: owner(columns[0].1)?,
                 fields: fields.collect::<Result<_, _>>()?,
+                sampled_documents: None,
             })
         })
         .collect()

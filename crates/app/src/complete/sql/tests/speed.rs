@@ -27,6 +27,7 @@ fn large_catalog() -> Catalog {
             .map(|number| CompletionObject {
                 object: table(number),
                 fields: orders.fields.clone(),
+                sampled_documents: None,
             })
             .collect(),
         relations: (1..TABLES)

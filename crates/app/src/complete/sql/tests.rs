@@ -5,6 +5,8 @@ mod table;
 
 use std::time::{Duration, Instant};
 
+use datawicket_core::catalog::{CompletionData, CompletionObject};
+
 use super::*;
 use crate::complete::{
     Insertion, Subject,
@@ -49,6 +51,29 @@ fn the_first_suggestions_fit_the_place() {
         wrong.join("\n"),
         wrong.len()
     );
+}
+
+/// Both only fit with their schemas, and then the shorter name still goes first.
+#[test]
+fn among_tables_of_other_schemas_the_shortest_name_goes_first() {
+    let object = |name| CompletionObject {
+        object: shop::table(name),
+        fields: vec![],
+        sampled_documents: None,
+    };
+    let catalog = Catalog::new(CompletionData {
+        objects: ["sales.orders", "sales_long.a"].map(object).into(),
+        ..CompletionData::default()
+    });
+    let text = "select * from sales";
+    let found = complete(CompleteRequest {
+        text,
+        cursor: text.len(),
+        catalog: &catalog,
+        usage: &Usage::default(),
+    });
+    let labels: Vec<_> = found.iter().map(|it| &*it.label).collect();
+    assert_eq!(labels, ["sales_long.a", "sales.orders"]);
 }
 
 #[test]
@@ -113,8 +138,11 @@ fn what_you_use_most_goes_first_among_equals() {
     let marked = "select s‸ from orders";
     assert_eq!(labels(marked)[0], "status");
     let mut usage = Usage::default();
-    usage.add("select settled_at from orders where SETTLED_AT > now()");
-    usage.add("select o.store_id from orders o");
+    count_uses(
+        "select settled_at from orders where SETTLED_AT > now()",
+        &mut usage,
+    );
+    count_uses("select o.store_id from orders o", &mut usage);
     let first: Vec<_> = complete_in(marked, &usage)
         .into_iter()
         .map(|it| it.label)

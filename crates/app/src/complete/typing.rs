@@ -53,6 +53,8 @@ pub fn shows(reason: Reason, found: &[Suggestion], text: &str) -> bool {
         Reason::Asked => true,
         Reason::Typed('.') => true,
         Reason::Typed(last) if last.is_alphanumeric() || last == '_' => !is_written,
+        // Such as `$match`, but not the start of `$1`
+        Reason::Typed('$') if typed.contains('$') => !is_written,
         Reason::Typed(_) => is_specific && !is_written,
         Reason::Stays => !typed.is_empty() && !is_written,
     }
@@ -99,6 +101,8 @@ mod tests {
             (Reason::Typed('s'), Column, "s", true),
             (Reason::Typed('s'), Column, "status", false),
             (Reason::Typed('M'), Keyword, "STATUS", false),
+            (Reason::Typed('$'), Keyword, "$", true),
+            (Reason::Typed('$'), Column, "", false),
             (Reason::Typed('.'), Column, "", true),
             (Reason::Typed(' '), Column, "", false),
             (Reason::Typed(' '), Table, "", true),

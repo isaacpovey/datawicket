@@ -74,8 +74,17 @@ const HARMLESS: [&str; 7] = [
 ];
 
 pub(super) fn is_harmless(operator: &str) -> bool {
-    HARMLESS
-        .iter()
-        .flat_map(|names| names.split_whitespace())
-        .any(|name| name == operator)
+    harmless().any(|name| name == operator)
+}
+
+fn harmless() -> impl Iterator<Item = &'static str> {
+    HARMLESS.iter().flat_map(|names| names.split_whitespace())
+}
+
+/// Every operator that a command can hold without being a mystery. Some can be here twice.
+pub fn known_operators() -> impl Iterator<Item = &'static str> {
+    harmless()
+        .chain([REPLACES_COLLECTION, WRITES_DOCUMENTS])
+        .chain(RUNS_JAVASCRIPT)
+        .chain(READS_COLLECTION)
 }

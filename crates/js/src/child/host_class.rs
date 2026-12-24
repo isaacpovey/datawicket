@@ -15,7 +15,7 @@ use super::{
     write::write_reply,
 };
 use crate::{
-    host::HostClass,
+    host::{FOR_EACH, HostClass, MAP},
     wire::{Asked, Handle, Question, SentGlobal, SentObject, SentReply},
 };
 
@@ -286,8 +286,8 @@ fn define_iteration<'js>(ctx: &Ctx<'js>, prototype: &Object<'js>) -> Result<()> 
         PredefinedAtom::SymbolIterator,
         Property::from(iterate).writable().configurable(),
     )?;
-    define_hidden(prototype, "forEach", for_each.into_value())?;
-    define_hidden(prototype, "map", map.into_value())
+    define_hidden(prototype, FOR_EACH.name, for_each.into_value())?;
+    define_hidden(prototype, MAP.name, map.into_value())
 }
 
 fn iterator<'js>(ctx: &Ctx<'js>, handle: &Class<'js, HostHandle>) -> Result<Object<'js>> {

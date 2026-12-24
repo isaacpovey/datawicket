@@ -3,9 +3,15 @@
 mod card;
 mod completion;
 mod details;
+mod hinting;
 mod keys;
+mod known;
+mod list;
 mod matching;
+pub mod mongo;
 mod names;
+mod rank;
+mod samples;
 pub mod sql;
 pub mod typing;
 mod view;
@@ -14,14 +20,27 @@ use std::ops::Range;
 
 use datawicket_core::catalog::ObjectRef;
 
-#[cfg(test)]
-pub use self::names::CatalogChanged;
 pub use self::{
     completion::{Completion, OpenTable},
+    hinting::HintsChanged,
     keys::shortcuts,
+    mongo::Hint,
     names::{Names, Stale, SuggestedNames, Suggesting},
     view::with_completion,
 };
+#[cfg(test)]
+pub use self::{known::Known, names::CatalogChanged};
+
+/// What fits at one place.
+#[derive(Debug, Default)]
+pub struct Answer {
+    /// Best first.
+    pub suggestions: Vec<Suggestion>,
+    /// Where they come from, such as `From 1,000 sampled users`.
+    pub note: Option<String>,
+    /// With a sample of these, there would be more.
+    pub unsampled: Vec<ObjectRef>,
+}
 
 /// One line in the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +54,15 @@ pub struct Suggestion {
     pub inserts: Insertion,
     /// What there is to say about it.
     pub subject: Option<Subject>,
+}
+
+impl Suggestion {
+    /// Whether it is this one in another list, where more may be known about it.
+    fn is_same(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self.label == other.label
+            && self.inserts.text == other.inserts.text
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

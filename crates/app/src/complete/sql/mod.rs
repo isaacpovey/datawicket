@@ -17,8 +17,6 @@ mod tables;
 pub mod tests;
 mod word;
 
-use std::collections::HashMap;
-
 pub use self::{
     card::{TableDetail, card},
     catalog::Catalog,
@@ -32,7 +30,7 @@ use self::{
     statement::{Statement, unquoted},
     word::WordAtCursor,
 };
-use super::Suggestion;
+use super::{Suggestion, rank::Usage};
 
 /// Can take a few milliseconds. Never call it on the UI thread.
 #[derive(Clone, Copy)]
@@ -44,36 +42,23 @@ pub struct CompleteRequest<'a> {
     pub usage: &'a Usage,
 }
 
-/// How often each name was used on this connection.
-#[derive(Debug, Clone, Default)]
-pub struct Usage {
-    uses: HashMap<String, u32>,
-}
-
-impl Usage {
-    pub fn add(&mut self, source: &str) {
-        for token in scan::Tokens::within(source, 0..source.len()) {
-            let text = &source[token.range];
-            let name = match token.kind {
-                Kind::Word => text.to_ascii_lowercase(),
-                Kind::QuotedName => unquoted(text, '"').into_owned(),
-                Kind::Text
-                | Kind::DollarText { .. }
-                | Kind::Number
-                | Kind::Comment
-                | Kind::Open
-                | Kind::Close
-                | Kind::Comma
-                | Kind::Dot
-                | Kind::Semicolon
-                | Kind::Operator => continue,
-            };
-            *self.uses.entry(name).or_default() += 1;
+pub fn count_uses(source: &str, usage: &mut Usage) {
+    for token in scan::Tokens::within(source, 0..source.len()) {
+        let text = &source[token.range];
+        match token.kind {
+            Kind::Word => usage.add(text.to_ascii_lowercase()),
+            Kind::QuotedName => usage.add(unquoted(text, '"').into_owned()),
+            Kind::Text
+            | Kind::DollarText { .. }
+            | Kind::Number
+            | Kind::Comment
+            | Kind::Open
+            | Kind::Close
+            | Kind::Comma
+            | Kind::Dot
+            | Kind::Semicolon
+            | Kind::Operator => {}
         }
-    }
-
-    fn of(&self, name: &str) -> u32 {
-        self.uses.get(name).copied().unwrap_or(0)
     }
 }
 

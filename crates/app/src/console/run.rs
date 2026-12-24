@@ -13,10 +13,6 @@ use gpui::{
     App, AppContext, AsyncWindowContext, Context, ListAlignment, ListState, SharedString,
     WeakEntity, Window, px,
 };
-use gpui_component::{
-    highlighter::{Diagnostic, DiagnosticSeverity},
-    input::RopeExt,
-};
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -28,6 +24,7 @@ use super::{
     run_error::RunError,
     runner::{Prepare, Runner, Update},
     statement::{NoSource, Source, Wanted, find_source, line_at, word_at},
+    underline::Failed,
     work::{Start, Work, WorkKind},
 };
 use crate::{
@@ -271,13 +268,7 @@ impl Console {
         let Some(link) = &self.link else {
             return;
         };
-        match &link.names {
-            Some(names) => names.update(cx, |names, cx| names.refresh(stale, cx)),
-            None if stale == Stale::Everything => {
-                self.services.names.read(cx).fetch_again(link.connection.id);
-            }
-            None => {}
-        }
+        link.names.update(cx, |names, cx| names.refresh(stale, cx));
     }
 
     fn show_ending(&mut self, ran: &Ran, cx: &mut Context<Self>) {
@@ -300,7 +291,7 @@ impl Console {
             }
         }
         if let (Some(error), Some(problem)) = (error, problem) {
-            self.underline((&error, ran, &problem.message), cx);
+            self.underline_failed((&error, ran, &problem.message), cx);
         }
         self.redraw_in_a_minute(cx);
     }
@@ -317,8 +308,8 @@ impl Console {
         .detach();
     }
 
-    fn underline(
-        &self,
+    fn underline_failed(
+        &mut self,
         (error, ran, message): (&RunError, &Ran, &SharedString),
         cx: &mut Context<Self>,
     ) {
@@ -333,25 +324,16 @@ impl Console {
         if self.revision != ran.revision {
             return;
         }
-        self.editor.update(cx, |editor, cx| {
-            let text = editor.text().clone();
-            let part = match ran.returns {
-                Returns::Rows => word_at(&text, ran.start + position),
-                Returns::Documents => line_at(&text, ran.start + position),
-            };
-            let Some(part) = part else {
-                return;
-            };
-            let range = text.offset_to_position(part.start)..text.offset_to_position(part.end);
-            if let Some(diagnostics) = editor.diagnostics_mut() {
-                diagnostics.reset(&text);
-                diagnostics.push(
-                    Diagnostic::new(range, message.clone())
-                        .with_severity(DiagnosticSeverity::Error),
-                );
-            }
-            cx.notify();
+        let text = self.text(cx);
+        let range = match ran.returns {
+            Returns::Rows => word_at(text, ran.start + position),
+            Returns::Documents => line_at(text, ran.start + position),
+        };
+        self.failed = range.map(|range| Failed {
+            range,
+            message: message.clone(),
         });
+        self.underline(cx);
     }
 }
 

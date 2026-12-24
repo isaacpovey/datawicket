@@ -54,6 +54,7 @@ impl Catalog {
             sample => if_available(sample)?,
         };
         reader.keep(sample.as_ref().map_or(0, |sample| sample.bytes))?;
+        let documents = sample.as_ref().and_then(|sample| sample.documents);
         let (fields, relations) = sample.map_or_else(Default::default, |sample| {
             (sample.fields.clone(), sample.relations.clone())
         });
@@ -61,6 +62,7 @@ impl Catalog {
             objects: vec![CompletionObject {
                 object: object.clone(),
                 fields,
+                sampled_documents: documents.map(u64::from),
             }],
             relations,
             ..CompletionData::default()
@@ -75,6 +77,7 @@ async fn names(reader: Reader<'_>) -> Result<CompletionData, CatalogError> {
     let objects = collections.into_iter().map(|listed| CompletionObject {
         object: listed.namespace.object(listed.kind.object()),
         fields: vec![],
+        sampled_documents: None,
     });
     Ok(CompletionData {
         objects: objects.collect(),

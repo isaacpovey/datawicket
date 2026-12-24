@@ -195,6 +195,8 @@ pub struct CompletionData {
 pub struct CompletionObject {
     pub object: ObjectRef,
     pub fields: Vec<Field>,
+    /// Set when fields were inferred from a sample instead of declared.
+    pub sampled_documents: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

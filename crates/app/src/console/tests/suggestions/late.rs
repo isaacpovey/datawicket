@@ -1,8 +1,10 @@
 //! What happens when the text, the names or the connection change while an answer is on its way.
 
+use datawicket_core::engine::Language;
+
 use super::*;
 use crate::{
-    complete::{CatalogChanged, sql::Catalog},
+    complete::{CatalogChanged, Known},
     console::SEARCHED_BYTES,
     sidebar::person,
 };
@@ -42,9 +44,9 @@ fn names_that_come_first_are_in_the_first_list(cx: &mut TestAppContext) {
     open.console.update(open.cx, |console, cx| {
         let completion = console.completion.clone();
         completion.update(cx, |completion, cx| completion.ask(Reason::Asked, cx));
-        let names = console.link.as_ref().unwrap().names.clone().unwrap();
+        let names = console.link.as_ref().unwrap().names.clone();
         names.update(cx, |names, cx| {
-            names.catalog = Arc::new(Catalog::new(shop::data()));
+            names.known = Known::new(shop::data(), Language::Sql);
             cx.emit(CatalogChanged);
         });
     });
@@ -85,7 +87,7 @@ fn a_click_before_a_switch_opens_nothing(cx: &mut TestAppContext) {
 
 /// The names in the console, as if they had just been loaded again.
 fn names_change(console: &Console, cx: &mut App) {
-    let names = console.link.as_ref().unwrap().names.clone().unwrap();
+    let names = console.link.as_ref().unwrap().names.clone();
     names.update(cx, |_, cx| cx.emit(CatalogChanged));
 }
 

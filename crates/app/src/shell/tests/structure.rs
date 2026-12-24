@@ -77,6 +77,7 @@ fn the_search_opens_a_structure_and_the_source_of_a_function(cx: &mut TestAppCon
         objects: vec![datawicket_core::catalog::CompletionObject {
             object: table("refunds").object,
             fields: vec![],
+            sampled_documents: None,
         }],
         ..CompletionData::default()
     });

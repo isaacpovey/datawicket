@@ -96,6 +96,7 @@ pub fn data() -> CompletionData {
             .map(|(name, columns)| CompletionObject {
                 object: table(name),
                 fields: columns.split(", ").map(field).collect(),
+                sampled_documents: None,
             })
             .collect(),
         relations: FOREIGN_KEYS

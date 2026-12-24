@@ -184,6 +184,7 @@ pub fn names_of(name: &str) -> CompletionData {
                 allowed_values: vec!["paid".to_owned()],
                 comment: None,
             }],
+            sampled_documents: None,
         }],
         ..CompletionData::default()
     }

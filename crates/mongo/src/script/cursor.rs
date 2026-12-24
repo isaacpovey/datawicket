@@ -31,7 +31,7 @@ const PART_BYTES: usize = 1024 * 1024;
 const NEXT_ITEM: &str = "next item";
 const RESULT: &str = "result";
 
-static CURSOR: HostClass = HostClass {
+pub(super) static CURSOR: HostClass = HostClass {
     name: "Cursor",
     methods: &[
         method("sort", &["sort"]),
@@ -61,6 +61,15 @@ static CURSOR: HostClass = HostClass {
     next_item: Some(NEXT_ITEM),
     result: Some(RESULT),
 };
+
+/// What to use for a method that mongosh has and a script here does not. `None` for the others.
+pub(super) fn instead_of(method: &str) -> Option<&'static str> {
+    Some(match method {
+        "size" | "itcount" => "Use count()",
+        "comment" | "tailable" | "readPref" | "readConcern" => "",
+        _ => return None,
+    })
+}
 
 /// Shared by every reference that a chain such as `find().sort().limit()` makes.
 #[derive(Clone)]
@@ -455,8 +464,7 @@ impl HostObject for Cursor {
                     _ => Ok(self.itself()),
                 }
             }
-            "size" | "itcount" => Err(On(call.method).unsupported("Use count()")),
-            method => Err(On(method).unsupported("")),
+            method => Err(On(method).unsupported(instead_of(method).unwrap_or_default())),
         }
     }
 }

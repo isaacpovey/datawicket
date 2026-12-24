@@ -9,7 +9,7 @@ use std::{
 use async_trait::async_trait;
 use datawicket_core::{
     browse::{BrowseRequest, Page},
-    catalog::{CatalogObject, CompletionData, ObjectDetail, ObjectRef},
+    catalog::{CatalogObject, CompletionData, CompletionObject, ObjectDetail, ObjectRef},
     connection::{Connection, EngineId, TabId},
     edit::{PlannedEdit, RowEdit},
     engine::{
@@ -38,6 +38,12 @@ pub struct FakeDatabase {
     pub names: Mutex<Option<CompletionData>>,
     /// While it is set, answers about names stay on their way.
     pub holds_names: watch::Sender<bool>,
+    /// What it answers about fields. An error for what is not here.
+    pub samples: Mutex<Vec<CompletionObject>>,
+    /// While it is set, answers about fields stay on their way.
+    pub holds_samples: watch::Sender<bool>,
+    /// The collections that somebody asked the fields of.
+    pub sampled: Mutex<Vec<ObjectRef>>,
     pub connects: Mutex<usize>,
     /// What it knows about its objects, and the source of each one it has that of.
     pub details: Mutex<Vec<ObjectDetail>>,
@@ -67,6 +73,21 @@ impl FakeDatabase {
         }
         *self.cancelled.lock().unwrap() += 1;
         EngineError::Cancelled
+    }
+
+    async fn sample(&self, objects: &[ObjectRef]) -> Result<CompletionData, EngineError> {
+        self.sampled.lock().unwrap().extend_from_slice(objects);
+        let mut holds_samples = self.holds_samples.subscribe();
+        holds_samples.wait_for(|holds| !holds).await.unwrap();
+        let samples = self.samples.lock().unwrap().clone();
+        let of = |object: &ObjectRef| samples.iter().find(|it| it.object == *object).cloned();
+        match objects.iter().map(of).collect() {
+            Some(objects) => Ok(CompletionData {
+                objects,
+                ..CompletionData::default()
+            }),
+            None => unsupported(),
+        }
     }
 
     async fn while_slow(&self) {
@@ -342,8 +363,11 @@ impl Session for FakeSession {
 
     async fn completion_data(
         &self,
-        _: Option<&[ObjectRef]>,
+        objects: Option<&[ObjectRef]>,
     ) -> Result<CompletionData, EngineError> {
+        if let Some(objects) = objects {
+            return self.0.sample(objects).await;
+        }
         let names = self.0.names.lock().unwrap().clone();
         released(&self.0.holds_names).await;
         names.map_or_else(unsupported, Ok)
