@@ -30,6 +30,6 @@ fn reads_a_field(expression: &Bson) -> bool {
     }
     let parts = expression.as_document().into_iter().flatten();
     parts
-        .filter(|(name, _)| *name != "$literal")
+        .filter(|(name, _)| !matches!(name.as_str(), "$const" | "$literal"))
         .any(|(_, value)| reads_a_field(value))
 }

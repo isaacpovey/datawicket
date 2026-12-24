@@ -98,11 +98,32 @@ impl Label {
     }
 }
 
-fn collection(database: &str, name: &str) -> ObjectRef {
-    ObjectRef {
-        kind: ObjectKind::Collection,
-        path: vec![database.to_owned(), name.to_owned()],
+/// Where a command says that a collection is.
+#[derive(Clone, Copy)]
+struct Place<'a> {
+    database: &'a str,
+    collection: &'a str,
+}
+
+impl Place<'_> {
+    /// `None` for a name that a command could take for something else.
+    fn object(self) -> Option<ObjectRef> {
+        is_collection_name(self.collection).then(|| ObjectRef {
+            kind: ObjectKind::Collection,
+            path: vec![self.database.to_owned(), self.collection.to_owned()],
+        })
     }
+}
+
+/// The server refuses other names when it makes a collection. It has some of its own with `$`,
+/// and what they do is not written down.
+pub(super) fn is_collection_name(name: &str) -> bool {
+    !name.is_empty() && !name.contains(['$', '\0'])
+}
+
+/// The server's own rule, so that no name can point a command somewhere else.
+pub(super) fn is_database_name(name: &str) -> bool {
+    !name.is_empty() && !name.contains(|character| "/\\. \"$\0".contains(character))
 }
 
 fn database(name: &str) -> ObjectRef {
@@ -123,9 +144,14 @@ fn belongs_to_the_server(object: &ObjectRef) -> bool {
 
 /// What it means to write to a collection.
 fn writing_to(target: ObjectRef) -> Label {
+    Label::plain(Risk::Change).and(affecting(target))
+}
+
+/// A collection that is not only read.
+fn affecting(target: ObjectRef) -> Label {
     let own = match belongs_to_the_server(&target) {
         true => Label::high(Trait::HiddenEffects),
-        false => Label::plain(Risk::Change),
+        false => Label::plain(Risk::Read),
     };
     own.and(Label::on(target))
 }

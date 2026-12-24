@@ -8,6 +8,7 @@ use mongodb::bson::{Bson, Document, RawBsonRef, RawDocument, doc};
 use super::{
     arguments::{Options, wrong},
     cursor::{Cursor, Query},
+    label::is_collection_name,
     methods::{method, unsupported},
     perform::{Answer, count, script_value},
     run::{Run, stop},
@@ -121,11 +122,10 @@ fn instead_of(method: &str) -> &'static str {
 
 pub(super) struct Collection(pub Target);
 
-/// The server refuses these names when it makes a collection, and has some of its own with `$`.
 pub(super) fn checked_name(name: String) -> Result<String, HostError> {
-    match name.is_empty() || name.contains(['$', '\0']) {
-        true => Err(wrong("a collection", "cannot have this name")),
-        false => Ok(name),
+    match is_collection_name(&name) {
+        true => Ok(name),
+        false => Err(wrong("a collection", "cannot have this name")),
     }
 }
 

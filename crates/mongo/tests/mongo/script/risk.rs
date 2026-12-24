@@ -118,6 +118,16 @@ const OPERATIONS: &[(Risk, &[Trait], &[&str])] = &[
             "db.carts.find({ a: { $new: 1 } }).next()",
             "db.carts.aggregate([{ $_internalInhibitOptimization: {} }])",
             "db.carts.aggregate([{ $unionWith: 5 }])",
+            "db.carts.aggregate([{ $unionWith: '$cmd' }])",
+            "db.carts.aggregate([{ $unionWith: { coll: '$cmd', pipeline: [] } }])",
+            "db.carts.aggregate([{ $lookup: { from: '$cmd', as: 'x' } }])",
+            "db.carts.aggregate([{ $merge: '$cmd' }])",
+            "db.carts.aggregate([{ $merge: { into: { db: 'other', coll: '$cmd' } } }])",
+            "db.carts.aggregate([{ $merge: { into: { db: 'admin.$cmd', coll: 'x' } } }])",
+            "db.carts.aggregate([{ $merge: { into: { db: 'admin.x', coll: 'x' } } }])",
+            "db.carts.aggregate([{ $merge: '' }])",
+            "db.carts.aggregate([{ $out: '$cmd' }])",
+            "db.carts.aggregate([{ $out: { db: '', coll: 'copy' } }])",
         ],
     ),
     (
@@ -140,6 +150,7 @@ const OPERATIONS: &[(Risk, &[Trait], &[&str])] = &[
             "db.carts.deleteMany({ $alwaysTrue: 1 })",
             "db.carts.deleteMany({ $expr: true })",
             "db.carts.deleteMany({ $expr: { $eq: [{ $literal: '$a' }, '$$NOW'] } })",
+            "db.carts.deleteMany({ $expr: { $eq: [{ $const: '$a' }, { $const: '$a' }] } })",
             "db.carts.deleteMany({ $jsonSchema: {} })",
             "db.carts.deleteMany({ $sampleRate: 1.0 })",
             "db.carts.bulkWrite([{ insertOne: { document: { a: 1 } } }, { deleteMany: { filter: {} } }])",
@@ -187,7 +198,45 @@ const OPERATIONS: &[(Risk, &[Trait], &[&str])] = &[
             "db.createCollection('v', { viewOn: 'carts', pipeline: [{ $match: { a: 1 } }] })",
             "db.runCommand({ collMod: 'carts', validator: {} })",
             "db.runCommand({ deleteIndexes: 'carts', index: '*' })",
+            "db.adminCommand({ renameCollection: 'shop.a', to: 'shop.b.c', dropTarget: true })",
         ],
+    ),
+    (
+        High,
+        &[ChangesSchema, HiddenEffects],
+        &[
+            "db.getSiblingDB('config').settings.drop()",
+            "db.getSiblingDB('admin').a.createIndex({ a: 1 })",
+            "db.getSiblingDB('local').a.dropIndexes()",
+            "db.system.views.drop()",
+            "db.createCollection('system.profile', { capped: true, size: 1000 })",
+            "db.runCommand({ collMod: 'system.js', validator: {} })",
+            "db.adminCommand({ renameCollection: 'config.a', to: 'shop.b' })",
+            "db.adminCommand({ renameCollection: 'shop.a', to: 'config.b' })",
+            "db.carts.renameCollection('system.js')",
+        ],
+    ),
+    (
+        High,
+        &[ChangesSchema, NotUnderstood],
+        &[
+            "db.runCommand({ drop: 'carts', unexpected: true })",
+            "db.runCommand({ drop: '$cmd' })",
+            "db.runCommand({ create: 'carts', unexpected: true })",
+            "db.runCommand({ collMod: 'carts', unexpected: true })",
+            "db.runCommand({ createIndexes: 'carts', indexes: [], unexpected: true })",
+            "db.runCommand({ dropIndexes: 'carts', index: 'a', unexpected: true })",
+            "db.adminCommand({ renameCollection: 'shop.a', to: 'shop.b', unexpected: true })",
+            "db.adminCommand({ renameCollection: 'shop.a' })",
+            "db.adminCommand({ renameCollection: 'shop.a', to: 'b' })",
+            "db.adminCommand({ renameCollection: 'shop.a', to: 'shop.$cmd' })",
+            "db.adminCommand({ renameCollection: 'shop.$cmd', to: 'shop.a' })",
+        ],
+    ),
+    (
+        High,
+        &[HiddenEffects, NotUnderstood],
+        &["db.runCommand({ mapReduce: 'carts', map: 'f', reduce: 'f', out: 'x', unexpected: 1 })"],
     ),
     (
         High,
@@ -214,13 +263,18 @@ const OPERATIONS: &[(Risk, &[Trait], &[&str])] = &[
 
 #[tokio::test]
 async fn every_operation_has_the_right_label() {
+    let mut wrong = vec![];
     for (risk, traits, sources) in OPERATIONS {
         let expected = (*risk, BTreeSet::from_iter(traits.iter().copied()));
         for source in *sources {
             let operation = asked(source).await;
             // What the user sees does the same when it runs
             assert_eq!(asked(&operation.source).await, operation, "{source}");
-            assert_eq!((operation.risk, operation.traits), expected, "{source}");
+            let label = (operation.risk, operation.traits);
+            if label != expected {
+                wrong.push((source, label));
+            }
         }
     }
+    assert_eq!(wrong, []);
 }

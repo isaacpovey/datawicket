@@ -5,7 +5,7 @@ use datawicket_core::{
 use mongodb::bson::{Bson, Document};
 
 use super::{
-    Label, collection,
+    Label, Place, is_database_name,
     names::{
         READS_COLLECTION, REPLACES_COLLECTION, RUNS_JAVASCRIPT, WRITES_DOCUMENTS, is_harmless,
     },
@@ -26,7 +26,7 @@ pub(crate) fn only_reads(pipeline: &Document) -> bool {
 /// Finds every operator at every depth, also where the server would refuse it.
 #[derive(Clone, Copy)]
 pub(super) struct Operators<'a> {
-    /// Where a collection without a database is.
+    /// Where a collection without a database is. Not checked here.
     pub database: &'a str,
 }
 
@@ -70,14 +70,23 @@ impl Operators<'_> {
     /// `"orders"` or `{ db: "shop", coll: "orders" }`.
     fn target(self, value: &Bson) -> Option<ObjectRef> {
         if let Some(name) = value.as_str() {
-            return Some(collection(self.database, name));
+            return Place {
+                database: self.database,
+                collection: name,
+            }
+            .object();
         }
         let parts = value.as_document()?;
         let database = match parts.get("db") {
-            Some(database) => database.as_str()?,
+            Some(name) => name.as_str().filter(|name| is_database_name(name))?,
             None => self.database,
         };
-        Some(collection(database, parts.get("coll")?.as_str()?))
+        let collection = parts.get("coll")?.as_str()?;
+        Place {
+            database,
+            collection,
+        }
+        .object()
     }
 
     /// `$unionWith` can name the collection directly or in `coll`, the others do so in `from`.

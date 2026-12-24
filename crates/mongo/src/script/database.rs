@@ -12,6 +12,7 @@ use super::{
         whole_answer,
     },
     cursor::Query,
+    label::is_database_name,
     methods::{method, unsupported},
     perform::{Answer, count, script_value},
     run::{OnError, Request, Run, stop},
@@ -268,11 +269,9 @@ impl Writes {
     }
 }
 
-/// The server's own rule, so that no name can point a command somewhere else.
 fn checked_database(name: String) -> Result<String, HostError> {
-    let is_refused = |character: char| "/\\. \"$\0".contains(character);
-    match name.is_empty() || name.contains(is_refused) {
-        true => Err(wrong("a database", "cannot have this name")),
-        false => Ok(name),
+    match is_database_name(&name) {
+        true => Ok(name),
+        false => Err(wrong("a database", "cannot have this name")),
     }
 }

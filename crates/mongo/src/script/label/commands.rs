@@ -4,7 +4,10 @@ use datawicket_core::{
 };
 use mongodb::bson::{Bson, Document};
 
-use super::{Label, collection, database, filter::names_a_field, operators::Operators, writing_to};
+use super::{
+    Label, Place, affecting, database, filter::names_a_field, is_database_name,
+    operators::Operators, writing_to,
+};
 
 /// Fields that any command can have, and that change nothing about what it does.
 const ON_ANY_COMMAND: &str = "comment maxTimeMS readConcern writeConcern";
@@ -82,6 +85,17 @@ const DELETE: &str = "deletes let ordered";
 const FIND_AND_MODIFY: &str = "arrayFilters bypassDocumentValidation collation fields hint let new
      query remove sort update upsert";
 
+const COLL_MOD: &str = "cappedMax cappedSize changeStreamPreAndPostImages dryRun expireAfterSeconds
+     index pipeline timeseries validationAction validationLevel validator viewOn";
+const CREATE: &str = "capped changeStreamPreAndPostImages clusteredIndex collation encryptedFields
+     expireAfterSeconds indexOptionDefaults max pipeline size storageEngine timeseries
+     validationAction validationLevel validator viewOn";
+const CREATE_INDEXES: &str = "commitQuorum indexes";
+const DROP_INDEXES: &str = "index";
+const RENAME: &str = "dropTarget to";
+const MAP_REDUCE: &str = "bypassDocumentValidation collation finalize jsMode limit map out query
+     reduce scope sort verbose";
+
 const ONE_UPDATE: &str = "arrayFilters c collation hint multi q sort u upsert";
 const ONE_DELETE: &str = "collation hint limit q";
 
@@ -126,15 +140,20 @@ impl Command<'_> {
                 Some(explained) => label(self.database, explained).and(self.has_only("verbosity")),
                 None => Label::not_understood(),
             },
-            "collMod" | "create" | "createIndexes" | "deleteIndexes" | "drop" | "dropIndexes" => {
-                self.changes_collection(Trait::ChangesSchema)
-            }
+            "collMod" => self.changes_schema(COLL_MOD),
+            "create" => self.changes_schema(CREATE),
+            "createIndexes" => self.changes_schema(CREATE_INDEXES),
+            "deleteIndexes" | "dropIndexes" => self.changes_schema(DROP_INDEXES),
+            "drop" => self.changes_schema(""),
             "renameCollection" => Label::of_all([
                 Label::high(Trait::ChangesSchema),
                 on_namespace(Some(self.subject)),
                 on_namespace(self.body.get("to")),
+                self.has_only(RENAME),
             ]),
-            "mapReduce" | "mapreduce" => self.changes_collection(Trait::HiddenEffects),
+            "mapReduce" | "mapreduce" => {
+                Label::high(Trait::HiddenEffects).and(self.writes(MAP_REDUCE))
+            }
             // Its label comes with the names of its fields
             "dropDatabase" => self.has_only(""),
             _ => self.reads(),
@@ -197,18 +216,16 @@ impl Command<'_> {
             .and(self.has_only(fields))
     }
 
-    fn changes_collection(&self, because: Trait) -> Label {
-        let object = self
-            .collection()
-            .map_or_else(Label::not_understood, Label::on);
-        Label::high(because).and(object)
+    fn changes_schema(&self, fields: &str) -> Label {
+        Label::high(Trait::ChangesSchema).and(self.writes(fields))
     }
 
-    /// No collection can be made with a `$` in its name. The server has some of its own, and
-    /// what they do is not written down.
     fn collection(&self) -> Option<ObjectRef> {
-        let name = self.subject.as_str().filter(|name| !name.contains('$'))?;
-        Some(collection(self.database, name))
+        Place {
+            database: self.database,
+            collection: self.subject.as_str()?,
+        }
+        .object()
     }
 
     fn has_only(&self, fields: &str) -> Label {
@@ -270,7 +287,13 @@ fn needs_filter(statement: &Document) -> Label {
 fn on_namespace(name: Option<&Bson>) -> Label {
     name.and_then(Bson::as_str)
         .and_then(|name| name.split_once('.'))
-        .map_or_else(Label::not_understood, |(on, name)| {
-            Label::on(collection(on, name))
+        .filter(|(database, _)| is_database_name(database))
+        .and_then(|(database, collection)| {
+            Place {
+                database,
+                collection,
+            }
+            .object()
         })
+        .map_or_else(Label::not_understood, affecting)
 }
