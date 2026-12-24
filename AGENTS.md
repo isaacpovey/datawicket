@@ -155,4 +155,6 @@ MongoDB scripts run in a program of their own, which `cargo run` and the tests o
 
 GPL-3.0-or-later. Dependencies and copied code must be compatible with GPL v3: MIT, Apache-2.0, BSD, ISC and MPL-2.0 are; GPL-2.0-only, CDDL, EPL and source-available licences are not.
 
+After changing a dependency, `NOTICE` or `licenses/`, run `packaging/licences.sh`. It writes the list that the About window shows, and CI fails when that is out of date.
+
 Code taken from dbflux is used under MIT. Keep its entry in `NOTICE` and add a one-line header naming the source file and commit. Do not use the dbflux name or logo.

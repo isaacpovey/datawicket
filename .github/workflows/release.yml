@@ -1,0 +1,166 @@
+name: Release
+
+# Makes a draft. A person looks at it and publishes it. See packaging/README.md.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  allowed:
+    name: Allowed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: release
+    steps:
+      - name: Everything to sign with is there
+        env:
+          DEVELOPER_ID_CERTIFICATE: ${{ secrets.DEVELOPER_ID_CERTIFICATE != '' }}
+          DEVELOPER_ID_CERTIFICATE_PASSWORD: ${{ secrets.DEVELOPER_ID_CERTIFICATE_PASSWORD != '' }}
+          NOTARY_KEY: ${{ secrets.NOTARY_KEY != '' }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID != '' }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID != '' }}
+        run: |
+          missing=()
+          for name in DEVELOPER_ID_CERTIFICATE DEVELOPER_ID_CERTIFICATE_PASSWORD NOTARY_KEY NOTARY_KEY_ID NOTARY_ISSUER_ID; do
+            [[ ${!name} == true ]] || missing+=("$name")
+          done
+          if [[ ${#missing[@]} != 0 ]]; then
+            echo "::error::The environment \"release\" lacks the secrets ${missing[*]}. Nothing is released unsigned. See packaging/README.md."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tag is the version of a commit on main
+        run: |
+          source packaging/common.sh
+          [[ $GITHUB_REF_NAME =~ ^"v$(version)"(-rc\.[0-9]+)?$ ]] || fail "the tag is $GITHUB_REF_NAME, but Cargo.toml says $(version)"
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || fail "$GITHUB_REF_NAME is not on main"
+
+  # Runs the build scripts of every dependency, so it gets no secrets.
+  build:
+    name: Build for ${{ matrix.architecture }}
+    needs: allowed
+    runs-on: macos-26
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        architecture: [arm64, x86_64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: packaging/build.sh ${{ matrix.architecture }} programs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: programs-${{ matrix.architecture }}
+          path: programs
+          if-no-files-found: error
+          retention-days: 7
+
+  # Has the secrets, so it runs nothing but the scripts in packaging/ and Apple's tools.
+  sign:
+    name: Sign and notarize
+    needs: build
+    runs-on: macos-26
+    timeout-minutes: 120
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: programs
+      - name: Put the certificate in a keychain of its own
+        env:
+          CERTIFICATE: ${{ secrets.DEVELOPER_ID_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.DEVELOPER_ID_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain=$RUNNER_TEMP/release.keychain-db
+          password=$(openssl rand -hex 24)
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 7200 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          base64 --decode <<<"$CERTIFICATE" >"$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          identity=$(security find-identity -v -p codesigning "$keychain" | sed -n 's/^ *1) \([0-9A-F]*\) "Developer ID Application: .*/\1/p')
+          if [[ -z $identity ]]; then
+            echo "::error::DEVELOPER_ID_CERTIFICATE holds no valid \"Developer ID Application\" certificate with its key."
+            exit 1
+          fi
+          echo "IDENTITY=$identity" >>"$GITHUB_ENV"
+      - run: packaging/bundle.sh "$IDENTITY" . programs/programs-arm64 programs/programs-x86_64
+      - name: Notarize the app
+        env:
+          NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: packaging/notarize.sh DataWicket.app
+      - run: packaging/check.sh release DataWicket.app
+      - name: Make the disk image
+        run: |
+          mkdir release
+          image=release/DataWicket-${GITHUB_REF_NAME#v}.dmg
+          packaging/dmg.sh "$IDENTITY" DataWicket.app "$image"
+          echo "IMAGE=$image" >>"$GITHUB_ENV"
+      - name: Notarize the disk image
+        env:
+          NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: packaging/notarize.sh "$IMAGE"
+      - name: Check what people will download
+        run: |
+          spctl --assess --type open --context context:primary-signature --verbose=2 "$IMAGE"
+          hdiutil attach -quiet -readonly -nobrowse -mountpoint "$RUNNER_TEMP/image" "$IMAGE"
+          packaging/check.sh release "$RUNNER_TEMP/image/DataWicket.app"
+          hdiutil detach -quiet "$RUNNER_TEMP/image"
+      - run: packaging/cask.sh "${GITHUB_REF_NAME#v}" "$IMAGE" >release/datawicket.rb
+      - name: Remove the keychain
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          security delete-keychain "$RUNNER_TEMP/release.keychain-db"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: release
+          if-no-files-found: error
+          retention-days: 7
+
+  draft:
+    name: Draft the release
+    needs: sign
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - name: With the titles of its pull requests as notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          IS_TRIAL: ${{ contains(github.ref_name, '-rc.') }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" release/* --draft --prerelease="$IS_TRIAL" \
+            --verify-tag --title "$GITHUB_REF_NAME" --generate-notes

@@ -1,0 +1,14 @@
+# What macOS, Homebrew and the scripts here need to know about the app. The version is the
+# workspace's, in Cargo.toml.
+name = "DataWicket"
+# Also `BUNDLE_ID` in crates/mcp-bridge, and with `.script` at the end in crates/js/sandbox/Info.plist.
+# A test in crates/mcp-bridge compares them. Never change it: agents' access and saved passwords
+# belong to it.
+bundle_id = "io.github.isaacpovey.datawicket"
+# Launch at login needs 13.
+minimum_macos = "13.0"
+category = "public.app-category.developer-tools"
+copyright = "Copyright © 2026 The DataWicket authors. GPL-3.0-or-later."
+# macOS shows it when a database on the local network is first reached.
+local_network_reason = "DataWicket connects to the databases you add, which can be on your local network."
+icon = "docs/plan/icon/icon.svg"

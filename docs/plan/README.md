@@ -2,7 +2,7 @@
 
 A macOS database client for Postgres and MongoDB, written in Rust with GPUI. AI agents can use it over MCP, and you approve what they run. Open source, GPL-3.0-or-later.
 
-The name DataWicket appears in crate names and one `APP_NAME` const. T27 adds `packaging/app.toml`. The name was free on crates.io, Homebrew, npm and GitHub on 2026-12-23. Trademarks and domains are not checked.
+The name DataWicket appears in crate names, one `APP_NAME` const and `packaging/app.toml`. The name was free on crates.io, Homebrew, npm and GitHub on 2026-12-23. Trademarks and domains are not checked.
 
 ## Read first
 
@@ -98,6 +98,6 @@ First usable build: after wave 3 it replaces dbflux for daily use, without agent
 
 ## Needed from a person
 
-- An Apple Developer ID certificate, before T27. Development works without it, notifications included.
+- The first signed trial, and its checks: see `packaging/README.md`. The certificate and the notary key are there.
 - A read-only RDS user and Atlas user reachable with AWS IAM, before T28.
 - `session-manager-plugin` installed on any machine that tests SSM.

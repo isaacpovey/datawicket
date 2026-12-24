@@ -16,6 +16,12 @@ SQL is read with libpg_query (https://github.com/pganalyze/libpg_query), which
 contains source code of the PostgreSQL server, used under the PostgreSQL License.
 Portions Copyright (c) 1996-2025, The PostgreSQL Global Development Group.
 Portions Copyright (c) 1994, The Regents of the University of California.
+It is built with parts of upb, utf8_range and xxHash. Their licences are in
+licenses/PostgreSQL.txt, licenses/libpg_query-BSD.txt, licenses/pg_query-MIT.txt,
+licenses/upb-BSD.txt, licenses/utf8_range-MIT.txt and licenses/xxHash-BSD.txt.
+
+Scripts run in QuickJS, whose Unicode tables come under the licence in
+licenses/QuickJS-Unicode.txt.
 
 The interface uses two bundled fonts under the SIL Open Font License 1.1:
 Inter, Copyright (c) 2016 The Inter Project Authors
@@ -23,6 +29,9 @@ Inter, Copyright (c) 2016 The Inter Project Authors
 Copyright 2020 The JetBrains Mono Project Authors
 (https://github.com/JetBrains/JetBrainsMono), see
 licenses/JetBrainsMono-OFL.txt.
+
+Most icons come from Lucide (https://lucide.dev), used under the ISC licence and,
+for those that come from Feather, the MIT licence.
 
 The PostgreSQL and MongoDB logos come from Simple Icons
 (https://simpleicons.org), released under CC0 1.0. CC0 does not cover

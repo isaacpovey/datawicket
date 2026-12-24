@@ -33,6 +33,7 @@ use datawicket_store::{
 };
 use datawicket_tunnel::{AwsTools, TunnelSettings, Tunnels};
 use gpui::{AppContext, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
+use semver::Version;
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
 
@@ -203,6 +204,7 @@ impl World {
                 *database.refuses.lock().unwrap() = None;
                 Box::pin(async { Ok(()) })
             }),
+            ask_github: Arc::new(|| Box::pin(async { Ok(Version::new(0, 0, 1)) })),
             home: self.folder.path().to_owned(),
             last_change: LastChange::default(),
         }

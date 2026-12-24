@@ -13,7 +13,7 @@ use std::{
 use datawicket_link::connect_to_app;
 use datawicket_mcp::{AgentProgram, Install, InstallError, Plan};
 
-/// Must match the app bundle, or `open` cannot find it.
+/// Must match `packaging/app.toml`, or `open` cannot find the app.
 const BUNDLE_ID: &str = "io.github.isaacpovey.datawicket";
 const LONGEST_START: Duration = Duration::from_secs(10);
 const BETWEEN_ATTEMPTS: Duration = Duration::from_millis(100);
@@ -67,7 +67,9 @@ fn ask_and_install(agent: &OsStr) -> Result<(), BridgeError> {
     };
     let install = Install {
         agent,
-        bridge: env::current_exe()?,
+        // Homebrew starts it through a link. The app writes down where it really is, and both have
+        // to agree.
+        bridge: env::current_exe()?.canonicalize()?,
         home: env::home_dir().ok_or(BridgeError::NoHome)?,
     };
     let mut out = io::stdout();
@@ -139,4 +141,20 @@ fn copy_both_ways(app: UnixStream) -> io::Result<()> {
     thread::spawn(move || ended.send(io::copy(&mut from_app, &mut to_agent)));
     first_to_end.recv().map_err(io::Error::other)??;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use datawicket_core::APP_NAME;
+
+    use super::*;
+
+    #[test]
+    fn one_name_and_id_are_used_everywhere() {
+        let app: toml::Table = include_str!("../../../packaging/app.toml").parse().unwrap();
+        assert_eq!(app["bundle_id"].as_str(), Some(BUNDLE_ID));
+        assert_eq!(app["name"].as_str(), Some(APP_NAME));
+        let script = include_str!("../../js/sandbox/Info.plist");
+        assert!(script.contains(&format!("<string>{BUNDLE_ID}.script</string>")));
+    }
 }

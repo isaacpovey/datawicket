@@ -166,6 +166,7 @@ impl Render for Sidebar {
                     }))
                 }),
             )
+            .child(self.update.clone())
             .child(
                 navigation::bottom(
                     (&self.shell, agents::in_short(&self.services, cx)),

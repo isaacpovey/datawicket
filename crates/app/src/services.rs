@@ -21,6 +21,7 @@ use crate::{
     saved_tree::SavedTree,
     sidebar::SavedConnections,
     store_changes::{SavedPart, follow},
+    updates::AskGitHub,
 };
 
 pub use crate::saved_tree::KnownConnection;
@@ -52,6 +53,7 @@ pub struct Services {
     pub tunnels: Arc<Tunnels>,
     pub aws: AwsProfiles,
     pub sign_in_to_aws: SignInToAws,
+    pub ask_github: AskGitHub,
     /// What `~` stands for.
     pub home: PathBuf,
     pub last_change: LastChange,

@@ -23,16 +23,23 @@ datawicket-ui.workspace = true
 gpui.workspace = true
 gpui-component.workspace = true
 gpui_platform.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-rustls.workspace = true
+hyper-util.workspace = true
 indexmap.workspace = true
+nix = { workspace = true, features = ["user"] }
 objc2.workspace = true
 objc2-app-kit = { workspace = true, features = ["NSAlert", "NSApplication", "NSResponder"] }
 objc2-foundation = { workspace = true, features = ["NSDate", "NSString", "NSTimeZone"] }
+rustls.workspace = true
 secrecy.workspace = true
+semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 shlex.workspace = true
 thiserror.workspace = true
-time.workspace = true
+time = { workspace = true, features = ["serde-well-known"] }
 tokio = { workspace = true, features = ["fs", "io-util", "net", "rt-multi-thread", "time"] }
 tokio-util = { workspace = true, features = ["rt"] }
 tray-icon.workspace = true
