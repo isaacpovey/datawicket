@@ -78,6 +78,8 @@ async fn values_come_back_as_they_were() {
         "{ a: { b: [] }, ['__proto__']: { c: 1 } }",
         "new Date(1500)",
         "ObjectId('6750c1f8a1b2c3d4e5f60718')",
+        "NumberLong('5')",
+        "{ a: [NumberLong('5')] }",
         "NumberLong('9223372036854775807')",
         "NumberLong('-9223372036854775808')",
         "NumberDecimal('0.10')",
@@ -100,8 +102,11 @@ async fn values_come_back_as_they_were() {
 #[tokio::test]
 async fn an_integer_is_never_rounded() {
     let cases = [
-        ("9007199254740991", "number 9007199254740991"),
-        ("-9007199254740991", "number -9007199254740991"),
+        ("5", "object NumberLong(\"5\")"),
+        (
+            "9007199254740991",
+            "object NumberLong(\"9007199254740991\")",
+        ),
         (
             "9007199254740992",
             "object NumberLong(\"9007199254740992\")",
@@ -118,6 +123,31 @@ async fn an_integer_is_never_rounded() {
     for (digits, expected) in cases {
         let source = format!("const n = shop.integer('{digits}'); print(typeof n, n)");
         assert_eq!(prints(&source).await, [expected]);
+    }
+}
+
+#[tokio::test]
+async fn an_integer_counts_like_a_number() {
+    let cases = [
+        ("n + 1", "6"),
+        ("n - 1.5", "3.5"),
+        ("n * n", "25"),
+        ("-n", "-5"),
+        ("n < 6 && n > 4 && 5 >= n", "true"),
+        ("n == 5", "true"),
+        ("n === 5", "false"),
+        ("Math.max(n, 3)", "5"),
+        (
+            "[n, shop.integer('-2')].sort((a, b) => a - b)[0]",
+            "NumberLong(\"-2\")",
+        ),
+        ("`${n}` + n", "55"),
+        ("shop.integer('9223372036854775807') > 1e18", "true"),
+        ("typeof n.valueOf()", "number"),
+    ];
+    for (source, expected) in cases {
+        let source = format!("const n = shop.integer('5'); print({source})");
+        assert_eq!(prints(&source).await, [expected], "{source}");
     }
 }
 

@@ -16,8 +16,10 @@ use crate::{
     read::{Argument, with_arguments},
     session::Session,
     show::bare_text,
-    write::LARGEST_SAFE_INTEGER,
 };
+
+/// The largest a JavaScript number holds without rounding.
+const LARGEST_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 /// A value JavaScript has no type for. The value is held in Rust, so replacing methods or
 /// adding fields in the script changes neither what the host gets nor what is printed.
@@ -75,9 +77,12 @@ impl<'js> ValuePrototypes<'js> {
     pub fn define(ctx: &Ctx<'js>) -> Result<Self> {
         let other = shared_prototype(ctx)?;
         let class = |definition| define_class(ctx, &other, definition);
+        let number_long = class(NUMBER_LONG)?;
+        let value_of = Property::from(number_of(ctx)?).writable().configurable();
+        number_long.prop("valueOf", value_of)?;
         Ok(Self {
             object_id: class(OBJECT_ID)?,
-            number_long: class(NUMBER_LONG)?,
+            number_long,
             number_decimal: class(NUMBER_DECIMAL)?,
             uuid: class(UUID)?,
             bin_data: class(BIN_DATA)?,
@@ -109,6 +114,18 @@ impl<'js> ValuePrototypes<'js> {
         let object = ValueObject::new(prototype.ctx(), value)?;
         Class::instance_proto(object, prototype.clone()).map(Class::into_value)
     }
+}
+
+/// For arithmetic and comparisons, which round an integer above 2^53. Without it, `long + 1`
+/// would be text.
+fn number_of<'js>(ctx: &Ctx<'js>) -> Result<Function<'js>> {
+    Function::new(ctx.clone(), |this: This<Class<'js, ValueObject>>| {
+        if let Value::Int64(number) = this.0.borrow().value() {
+            Some(*number)
+        } else {
+            None
+        }
+    })
 }
 
 fn shared_prototype<'js>(ctx: &Ctx<'js>) -> Result<Object<'js>> {

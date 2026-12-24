@@ -7,8 +7,6 @@ use crate::{
 };
 
 const NANOSECONDS_PER_MILLISECOND: i128 = 1_000_000;
-/// The largest a JavaScript number holds without rounding.
-pub(crate) const LARGEST_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 pub(crate) fn write_reply<'js>(ctx: &Ctx<'js>, reply: Reply) -> Result<JsValue<'js>> {
     match reply {
@@ -33,9 +31,6 @@ impl<'js> Writer<'_, 'js> {
             Value::Null => Ok(JsValue::new_null(self.ctx.clone())),
             Value::Bool(flag) => flag.into_js(self.ctx),
             Value::Int32(number) => number.into_js(self.ctx),
-            Value::Int64(number) if number.unsigned_abs() <= LARGEST_SAFE_INTEGER => {
-                number.into_js(self.ctx)
-            }
             Value::Double(number) => number.into_js(self.ctx),
             Value::Text(text) => text.into_js(self.ctx),
             Value::TimestampTz(timestamp) => self.date(timestamp),
