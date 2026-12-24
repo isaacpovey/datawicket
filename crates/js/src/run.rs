@@ -1,4 +1,4 @@
-use std::{path::PathBuf, time::Duration};
+use std::time::Duration;
 
 use datawicket_core::value::Value;
 use tokio::{
@@ -16,7 +16,7 @@ use crate::{
     error::{ScriptError, StartError},
     host::Global,
     limits::{EVENT_BUFFER, LIVE_SCRIPT_LIMIT, SOURCE_LIMIT_BYTES},
-    program::{ScriptProgram, installed_program},
+    program::{InstalledProgram, ScriptProgram, installed_program},
 };
 
 static SLOTS: Semaphore = Semaphore::const_new(LIVE_SCRIPT_LIMIT);
@@ -68,7 +68,7 @@ pub fn run(request: ScriptRequest) -> mpsc::Receiver<ScriptEvent> {
 }
 
 pub(crate) fn run_in(
-    program: Result<PathBuf, StartError>,
+    program: Result<InstalledProgram, StartError>,
     request: ScriptRequest,
 ) -> mpsc::Receiver<ScriptEvent> {
     let (events, receiver) = mpsc::channel(EVENT_BUFFER);
@@ -84,7 +84,7 @@ pub(crate) fn run_in(
 }
 
 async fn conduct(
-    program: Result<PathBuf, StartError>,
+    program: Result<InstalledProgram, StartError>,
     request: ScriptRequest,
     events: &Sender<ScriptEvent>,
 ) -> Result<(), ScriptError> {
@@ -95,14 +95,19 @@ async fn conduct(
         return Err(ScriptError::TooManyScripts);
     };
     let out_of_time = sleep(request.time_limit);
-    let (mut program, socket) = ScriptProgram::start(&program?)?;
-    let conversation = Conversation::over(socket, &request.source, events);
+    let InstalledProgram { path, sandbox } = program?;
+    let (mut program, socket) = ScriptProgram::start(&path)?;
+    let mut conversation = Conversation::over(socket, &request.source, events);
+    let conversation = async {
+        conversation.expect_greeting(sandbox).await?;
+        conversation.hold(request.globals).await
+    };
     let outcome = select! {
         biased;
         () = request.cancel.cancelled() => Err(ScriptError::Cancelled),
         () = events.closed() => Err(ScriptError::Cancelled),
         () = out_of_time => Err(ScriptError::TimedOut(request.time_limit)),
-        outcome = conversation.hold(request.globals) => outcome,
+        outcome = conversation => outcome,
         () = program.until_long_gone() => Err(ScriptError::EngineFailed),
     };
     program.end(slot).await;

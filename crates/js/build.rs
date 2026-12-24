@@ -1,5 +1,5 @@
 //! Gives the app and the program that runs its scripts a number they only share when both were
-//! built from the same source.
+//! built from the same source, and that program the bundle id its sandbox needs.
 
 use std::{
     env, fs,
@@ -9,6 +9,20 @@ use std::{
 };
 
 fn main() -> io::Result<()> {
+    println!("cargo::rustc-env=SCRIPT_BUILD={}", hash_of_source()?);
+    if env::var_os("CARGO_CFG_TARGET_OS").is_some_and(|system| system == "macos") {
+        let list = Path::new(env!("CARGO_MANIFEST_DIR")).join("sandbox/Info.plist");
+        println!("cargo::rerun-if-changed={}", list.display());
+        // Tests get it too, because one of them stands in for the program
+        println!(
+            "cargo::rustc-link-arg=-Wl,-sectcreate,__TEXT,__info_plist,{}",
+            list.display()
+        );
+    }
+    Ok(())
+}
+
+fn hash_of_source() -> io::Result<u64> {
     println!("cargo::rerun-if-changed=src");
     let mut files = files_in(Path::new("src"))?;
     files.sort();
@@ -18,8 +32,7 @@ fn main() -> io::Result<()> {
         fs::read(&file)?.hash(&mut hasher);
         file.hash(&mut hasher);
     }
-    println!("cargo::rustc-env=SCRIPT_BUILD={}", hasher.finish());
-    Ok(())
+    Ok(hasher.finish())
 }
 
 fn files_in(folder: &Path) -> io::Result<Vec<PathBuf>> {

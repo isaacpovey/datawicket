@@ -2,7 +2,7 @@
 
 mod host_class;
 mod intrinsics;
-mod isolation;
+pub(crate) mod isolation;
 mod read;
 mod read_error;
 mod rejections;
@@ -26,7 +26,7 @@ use crate::{
     limits::{BUILD, THREAD_STACK_BYTES},
     wire::{Broken, FromChild, LENGTH_BYTES, Room, ToChild, decode, frame},
 };
-use isolation::close_inherited_files;
+use isolation::{close_inherited_files, sandbox};
 use script::Script;
 use session::Session;
 
@@ -45,7 +45,10 @@ pub fn serve_script() -> ExitCode {
 fn listen() -> io::Result<()> {
     close_inherited_files()?;
     let mut app = UnixStream::from(io::stdout().as_fd().try_clone_to_owned()?);
-    app.write_all(&frame(&FromChild::Hello(BUILD)))?;
+    app.write_all(&frame(&FromChild::Hello {
+        build: BUILD,
+        sandbox: sandbox(),
+    }))?;
     let ToChild::Start { source, globals } = next_message(&mut app)? else {
         return Err(io::ErrorKind::InvalidData.into());
     };

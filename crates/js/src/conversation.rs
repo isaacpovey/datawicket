@@ -20,12 +20,13 @@ use crate::{
     },
     objects::HostObjects,
     position::Position,
+    program::SandboxNeed,
     run::ScriptEvent,
     show::{cut_below, label, shorten},
     unfit::Unfit,
     wire::{
-        Broken, Failure, FromChild, Handle, LENGTH_BYTES, Question, Room, SentGlobal, SentReply,
-        ToChild, decode, frame,
+        Broken, Failure, FromChild, Handle, LENGTH_BYTES, Question, Room, Sandbox, SentGlobal,
+        SentReply, ToChild, decode, frame,
     },
 };
 
@@ -62,7 +63,6 @@ impl<'a> Conversation<'a> {
     }
 
     pub async fn hold(mut self, globals: Vec<Global>) -> Result<(), ScriptError> {
-        self.expect_greeting().await?;
         let globals: Result<_, ScriptError> = globals
             .into_iter()
             .map(|global| {
@@ -80,7 +80,7 @@ impl<'a> Conversation<'a> {
         self.send(&ToChild::Start { source, globals }).await?;
         loop {
             match self.next_message().await? {
-                FromChild::Hello(_) => return Err(Broken.into()),
+                FromChild::Hello { .. } => return Err(Broken.into()),
                 FromChild::Call { object, question } => {
                     let answer = self.call(object, question).await?;
                     self.send(&ToChild::Answer(answer)).await?;
@@ -99,11 +99,19 @@ impl<'a> Conversation<'a> {
         }
     }
 
-    async fn expect_greeting(&mut self) -> Result<(), StartError> {
-        match timeout(LONGEST_START, self.next_message()).await {
-            Ok(Ok(FromChild::Hello(build))) if build == BUILD => Ok(()),
-            Ok(Ok(FromChild::Hello(_))) => Err(StartError::OtherVersion),
-            Ok(Ok(_) | Err(Broken)) | Err(_) => Err(StartError::Failed),
+    /// Comes before [`Self::hold`]. None of the script has run yet, so what the program says of
+    /// itself can be trusted.
+    pub async fn expect_greeting(&mut self, need: SandboxNeed) -> Result<(), StartError> {
+        let greeting = timeout(LONGEST_START, self.next_message()).await;
+        let Ok(Ok(FromChild::Hello { build, sandbox })) = greeting else {
+            return Err(StartError::Failed);
+        };
+        if build != BUILD {
+            return Err(StartError::OtherVersion);
+        }
+        match (need, sandbox) {
+            (SandboxNeed::Required, Sandbox::Off) => Err(StartError::NotSandboxed),
+            (SandboxNeed::Required, Sandbox::On) | (SandboxNeed::Optional, _) => Ok(()),
         }
     }
 

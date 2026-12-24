@@ -2,10 +2,20 @@ use std::{fs, io};
 
 use nix::{errno::Errno, unistd::close};
 use rquickjs::Ctx;
-use rustix::process::{Resource, Rlimit, setrlimit};
+use rustix::process::{Resource, Rlimit, getppid, setrlimit, test_kill_process};
+
+use crate::wire::Sandbox;
 
 /// Proof that the program gave up its rights. Nothing of the script's runs without it.
 pub(crate) struct Isolated(());
+
+/// Tries something harmless that only the sandbox refuses: asking whether the app is there.
+pub(crate) fn sandbox() -> Sandbox {
+    match getppid().map(test_kill_process) {
+        Some(Err(rustix::io::Errno::PERM)) => Sandbox::On,
+        Some(Ok(()) | Err(_)) | None => Sandbox::Off,
+    }
+}
 
 /// macOS cannot open a socket and keep it from new programs in one step. So this program may
 /// have inherited a file that the app was just opening, such as a connection to a database.
@@ -32,8 +42,8 @@ pub(crate) fn close_inherited_files() -> io::Result<()> {
     Ok(())
 }
 
-/// Takes away the right to open files, sockets and programs, for good. A script that finds a
-/// bug in QuickJS is left with the socket to the app and calls that open nothing.
+/// Takes away the right to open files, sockets and programs, for good. The sandbox would let a
+/// script that finds a bug in QuickJS read some files and start programs.
 pub(crate) fn isolate(ctx: &Ctx<'_>) -> rquickjs::Result<Isolated> {
     // Reads the time zone, which is a file
     ctx.eval::<(), _>("new Date().getTimezoneOffset()")?;

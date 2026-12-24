@@ -8,7 +8,8 @@ mod value;
 
 pub(crate) use codec::{Broken, Message, Room, decode, frame};
 pub(crate) use message::{
-    Asked, Failure, FromChild, Handle, Question, SentGlobal, SentObject, SentReply, ToChild,
+    Asked, Failure, FromChild, Handle, Question, Sandbox, SentGlobal, SentObject, SentReply,
+    ToChild,
 };
 
 use codec::{Decoder, Encoder};

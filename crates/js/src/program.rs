@@ -17,6 +17,19 @@ use crate::{
     limits::{EXIT_GRACE, KILL_GRACE},
 };
 
+/// Where to find the program, and what to expect of it.
+pub(crate) struct InstalledProgram {
+    pub path: PathBuf,
+    pub sandbox: SandboxNeed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SandboxNeed {
+    Required,
+    /// What cargo builds is not signed for the sandbox.
+    Optional,
+}
+
 const PROGRAM_NAME: &str = "datawicket-script";
 
 /// The program that runs one script. It is killed when this is dropped.
@@ -74,14 +87,21 @@ impl ScriptProgram {
 }
 
 /// Next to the app. Cargo puts tests in folders below the one that holds programs.
-pub(crate) fn installed_program() -> Result<PathBuf, StartError> {
+pub(crate) fn installed_program() -> Result<InstalledProgram, StartError> {
     let app = env::current_exe().or(Err(StartError::Failed))?;
     if cfg!(debug_assertions) {
         return app
             .ancestors()
             .map(|folder| folder.join(PROGRAM_NAME))
             .find(|program| program.is_file())
+            .map(|path| InstalledProgram {
+                path,
+                sandbox: SandboxNeed::Optional,
+            })
             .ok_or(StartError::Missing);
     }
-    Ok(app.with_file_name(PROGRAM_NAME))
+    Ok(InstalledProgram {
+        path: app.with_file_name(PROGRAM_NAME),
+        sandbox: SandboxNeed::Required,
+    })
 }

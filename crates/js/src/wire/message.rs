@@ -11,8 +11,12 @@ pub(crate) struct Handle(pub u64);
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum FromChild {
-    /// Comes first. The number is [`crate::limits::BUILD`] of the program that says it.
-    Hello(u64),
+    /// Comes first. The number is [`crate::limits::BUILD`] of the program that says it. This
+    /// message must never change, or another version is not told from a broken program.
+    Hello {
+        build: u64,
+        sandbox: Sandbox,
+    },
     /// Waits for a [`ToChild::Answer`].
     Call {
         object: Handle,
@@ -33,6 +37,13 @@ pub(crate) enum FromChild {
     },
     /// Comes last.
     Finished(Result<(), Failure>),
+}
+
+/// The one that macOS puts a program in because of its signature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Sandbox {
+    On,
+    Off,
 }
 
 #[derive(Debug, PartialEq)]
@@ -103,9 +114,10 @@ pub(crate) struct SentObject {
 impl Message for FromChild {
     fn encode(&self, to: &mut Encoder) {
         match self {
-            Self::Hello(build) => {
+            Self::Hello { build, sandbox } => {
                 to.byte(0);
                 to.raw(&build.to_le_bytes());
+                to.byte(u8::from(*sandbox == Sandbox::On));
             }
             Self::Call { object, question } => {
                 to.byte(1);
@@ -140,7 +152,14 @@ impl Message for FromChild {
 
     fn decode(from: &mut Decoder<'_>) -> Result<Self, Broken> {
         Ok(match from.byte()? {
-            0 => Self::Hello(u64::from_le_bytes(from.raw()?)),
+            0 => Self::Hello {
+                build: u64::from_le_bytes(from.raw()?),
+                sandbox: if from.flag()? {
+                    Sandbox::On
+                } else {
+                    Sandbox::Off
+                },
+            },
             1 => Self::Call {
                 object: from.handle()?,
                 question: Question {

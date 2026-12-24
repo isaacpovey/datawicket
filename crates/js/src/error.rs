@@ -51,4 +51,7 @@ pub enum StartError {
         "the program that runs scripts belongs to another version. Restart DataWicket, or run `cargo build -p datawicket-js` in a checkout"
     )]
     OtherVersion,
+    /// Only a debug build of the app goes on without it.
+    #[error("the program that runs scripts is not in its sandbox. Reinstall DataWicket")]
+    NotSandboxed,
 }
