@@ -1,9 +1,10 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 
 use datawicket_core::{
     catalog::{CompletionData, CompletionObject, Field, TypeShare},
     connection::{ConnectionId, Environment},
 };
+use datawicket_postgres::PostgresEngine;
 use datawicket_store::{
     Catalog, Catalogs, History, HistoryEntry, Item, RunOutcome, SavedField, SavedObject,
     SavedQueries, SavedQuery, SavedQueryId,
@@ -14,7 +15,10 @@ use super::{
     connections::{Opened, open, open_on, table},
     *,
 };
-use crate::sidebar::tests::Status;
+use crate::{
+    sidebar::tests::Status,
+    test_world::{FakeDatabase, with_postgres::Server},
+};
 
 impl Opened<'_> {
     /// What the palette lists. `None` while it is not there.
@@ -161,6 +165,38 @@ fn opening_a_connection_keeps_its_names_for_the_next_time(cx: &mut TestAppContex
     it.wait_for(saved, &vec![orders()]);
     it.search("stat");
     it.wait_for_found(&["orders.status*"]);
+}
+
+#[gpui::test]
+#[cfg_attr(not(feature = "integration"), ignore = "it starts a container")]
+fn tables_and_columns_of_postgres_are_found(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().unwrap();
+    // Dropping the container needs it.
+    let _entered = runtime.enter();
+    let server = runtime.block_on(Server::start("18"));
+    let tables = "create table orders (id int, status text);
+        create view order_totals as select id as order_id from orders";
+    runtime.block_on(server.execute(tables));
+    let world = World::with_engine(
+        vec![server.connection()],
+        (
+            Arc::new(FakeDatabase::default()),
+            Arc::new(PostgresEngine::default()),
+        ),
+    );
+    let mut it = open_on(world, "", cx);
+    it.cx.simulate_keystrokes("down enter");
+    it.wait_for_rows(&["shop*", "- order_totals", "- orders"]);
+    it.search("order");
+    it.wait_for_found(&[
+        "orders*",
+        "order_totals",
+        "order_totals.order_id",
+        "orders.id",
+        "orders.status",
+    ]);
+    it.cx.simulate_keystrokes("enter");
+    it.wait_for_rows(&["shop", "- order_totals", "- orders*"]);
 }
 
 #[gpui::test]
