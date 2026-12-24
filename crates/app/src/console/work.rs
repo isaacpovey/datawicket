@@ -7,7 +7,7 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 use super::{Console, access::Access};
 
 /// Showing progress for something that ends sooner would only flicker.
-const SHOWN_AFTER: Duration = Duration::from_millis(200);
+pub const SHOWN_AFTER: Duration = Duration::from_millis(200);
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
 /// What the tab is doing. Dropping it cancels that.

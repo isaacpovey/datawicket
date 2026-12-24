@@ -49,6 +49,8 @@ pub fn init(cx: &mut App) -> Result<(), UiError> {
     let theme = Theme::global_mut(cx);
     theme.dark_theme = Rc::new(dark);
     theme.light_theme = Rc::new(light);
+    // A tinted border instead, as in the mock-ups. Lists would cut a ring off.
+    theme.focus_ring = false;
     Theme::sync_system_appearance(None, cx);
     Ok(())
 }

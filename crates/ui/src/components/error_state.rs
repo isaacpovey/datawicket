@@ -1,9 +1,9 @@
 use gpui::{
-    App, FontWeight, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div,
-    prelude::FluentBuilder, px,
+    AnyElement, App, FontWeight, IntoElement, ParentElement, RenderOnce, SharedString, Styled,
+    Window, div, prelude::FluentBuilder, px,
 };
 
-use super::{Button, Tone};
+use super::Tone;
 use crate::{
     icon::{Icon, IconName},
     tokens::ActiveTokens,
@@ -23,7 +23,7 @@ pub struct ErrorState {
     title: SharedString,
     message: SharedString,
     severity: Severity,
-    action: Option<Button>,
+    action: Option<AnyElement>,
 }
 
 impl ErrorState {
@@ -45,9 +45,9 @@ impl ErrorState {
         Self { severity, ..self }
     }
 
-    pub fn action(self, action: Button) -> Self {
+    pub fn action(self, action: impl IntoElement) -> Self {
         Self {
-            action: Some(action),
+            action: Some(action.into_any_element()),
             ..self
         }
     }

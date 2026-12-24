@@ -9,7 +9,7 @@ use super::{ClickHandler, Selection};
 use crate::{
     focus::FocusRing,
     icon::{Icon, IconName},
-    tokens::ActiveTokens,
+    tokens::{ActiveTokens, FIELD_HEIGHT, FIELD_RADIUS},
 };
 
 /// Shows the current choice and opens a list of others, with [`DropdownMenu`].
@@ -19,8 +19,17 @@ pub struct PickerChip {
     /// Says what is being picked, such as "Schema".
     label: SharedString,
     value: AnyElement,
+    size: Size,
     menu: Selection,
     on_click: Option<ClickHandler>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Size {
+    /// As wide as what is picked.
+    Chip,
+    /// As tall as a text field, and as wide as there is room.
+    Field,
 }
 
 impl PickerChip {
@@ -30,8 +39,17 @@ impl PickerChip {
             base: div().id(label.clone()),
             label,
             value: value.into_any_element(),
+            size: Size::Chip,
             menu: Selection::Unselected,
             on_click: None,
+        }
+    }
+
+    /// Fits in a form, between text fields.
+    pub fn as_field(self) -> Self {
+        Self {
+            size: Size::Field,
+            ..self
         }
     }
 
@@ -74,24 +92,35 @@ impl DropdownMenu for PickerChip {}
 impl RenderOnce for PickerChip {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = cx.tokens();
-        let fill = match self.menu {
-            Selection::Selected => tokens.selected,
-            Selection::Unselected => tokens.raised,
+        let fill = match (self.menu, self.size) {
+            (Selection::Selected, _) => tokens.selected,
+            (Selection::Unselected, Size::Chip) => tokens.raised,
+            (Selection::Unselected, Size::Field) => tokens.background,
         };
-        self.base
-            .role(Role::ComboBox)
+        let base = match self.size {
+            Size::Chip => self
+                .base
+                .h(px(24.))
+                .px(px(8.))
+                .rounded(px(5.))
+                .text_size(px(12.5)),
+            Size::Field => self
+                .base
+                .h(FIELD_HEIGHT)
+                .w_full()
+                .px(px(10.))
+                .justify_between()
+                .rounded(FIELD_RADIUS),
+        };
+        base.role(Role::ComboBox)
             .aria_label(self.label)
-            .h(px(24.))
             .min_w_0()
-            .px(px(8.))
             .flex()
             .items_center()
             .gap(px(5.))
-            .rounded(px(5.))
             .border_1()
             .border_color(tokens.strong_line)
             .bg(fill)
-            .text_size(px(12.5))
             .hover(|style| style.bg(tokens.selected))
             .focus_ring(tokens)
             .child(self.value)

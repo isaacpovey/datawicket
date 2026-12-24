@@ -38,7 +38,6 @@ use tokio::sync::watch;
 
 #[cfg(test)]
 pub use self::run::Scope;
-pub use self::workers::Workers;
 use self::{
     access::{Access, Writes, is_same_place},
     insert::SqlInsert,
@@ -47,6 +46,7 @@ use self::{
     runner::{Runner, session_key},
     work::Work,
 };
+pub use self::{problem::sentence, words::time_taken, work::SHOWN_AFTER, workers::Workers};
 use crate::{
     grid::{Csv, Formats, Grid, Json, Layout, TabSeparated},
     services::{KnownConnection, KnownConnections, Services},

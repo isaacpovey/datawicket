@@ -44,7 +44,7 @@ Folders are `crates/<name without datawicket->`. The two programs are `crates/ap
 
 Rules:
 - Only the `datawicket` binary names specific engines, in one registry function.
-- UI code never branches on an engine id. It asks `EngineDescriptor` (language, logo, sign-ins, routes) or the data (`Rows` or `Documents`).
+- UI code never branches on an engine id. It asks `EngineDescriptor` (language, logo, sign-ins, routes, whether AWS IAM needs a region) or the data (`Rows` or `Documents`).
 - `Engine::statements` reads the whole source, so the UI calls it away from its own thread.
 - The engines know nothing about agents. They call `gate.admit`.
 

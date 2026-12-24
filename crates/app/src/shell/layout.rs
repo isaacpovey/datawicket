@@ -1,4 +1,6 @@
-use datawicket_core::connection::{ConnectionId, TabId};
+use std::collections::BTreeSet;
+
+use datawicket_core::connection::{ConnectionId, FolderId, TabId};
 use datawicket_store::TabKind as SavedKind;
 use gpui::{Pixels, WindowBounds, px};
 use gpui_component::input::Rope;
@@ -6,18 +8,23 @@ use gpui_component::input::Rope;
 /// What comes back when the window is opened again.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SavedLayout {
+    /// Counted from the corner of the display it is on.
     pub window: Option<WindowBounds>,
+    /// The id of that display, which stays the same after a restart.
+    pub display: Option<String>,
     pub sidebar: Panel,
     pub details: Panel,
     pub tabs: Vec<SavedTab>,
     /// Position of the tab in front.
     pub active_tab: usize,
+    pub collapsed_folders: BTreeSet<FolderId>,
 }
 
 impl Default for SavedLayout {
     fn default() -> Self {
         Self {
             window: None,
+            display: None,
             sidebar: Panel::shown(px(248.)),
             details: Panel {
                 visibility: Visibility::Hidden,
@@ -25,6 +32,7 @@ impl Default for SavedLayout {
             },
             tabs: Vec::new(),
             active_tab: 0,
+            collapsed_folders: BTreeSet::new(),
         }
     }
 }

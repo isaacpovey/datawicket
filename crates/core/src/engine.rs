@@ -32,6 +32,16 @@ pub struct EngineDescriptor {
     pub default_port: u16,
     pub sign_ins: &'static [SignInKind],
     pub routes: &'static [RouteKind],
+    pub iam_region: IamRegion,
+}
+
+/// Whether signing in with AWS IAM depends on a region.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IamRegion {
+    /// A token is signed for one region.
+    Used,
+    /// The AWS keys are sent as they are.
+    Unused,
 }
 
 /// One database type. Adding a type means implementing this and [`Session`],

@@ -4,8 +4,8 @@ use async_trait::async_trait;
 use datawicket_core::{
     connection::{Connection, EngineId, Route, RouteKind, SignIn, SignInKind, Tls},
     engine::{
-        ConnectRequest, Engine, EngineDescriptor, EngineError, Language, ParsedUrl, Session,
-        SpecError,
+        ConnectRequest, Engine, EngineDescriptor, EngineError, IamRegion, Language, ParsedUrl,
+        Session, SpecError,
     },
 };
 
@@ -25,13 +25,14 @@ impl Default for PostgresEngine {
         Self {
             descriptor: EngineDescriptor {
                 id: EngineId("postgres".to_owned()),
-                name: "PostgreSQL",
+                name: "Postgres",
                 logo: "postgres",
                 language: Language::Sql,
                 url_schemes: url::SCHEMES,
                 default_port: url::DEFAULT_PORT,
                 sign_ins: &[SignInKind::None, SignInKind::Password, SignInKind::AwsIam],
                 routes: &[RouteKind::Direct, RouteKind::Ssh, RouteKind::AwsSsm],
+                iam_region: IamRegion::Used,
             },
         }
     }

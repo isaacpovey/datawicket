@@ -1,6 +1,7 @@
 mod actions;
 mod alert;
 mod bridge;
+mod connection_form;
 mod connections;
 mod console;
 mod error;
@@ -11,23 +12,23 @@ mod main_window;
 mod menu_bar;
 mod quitting;
 mod saved_tabs;
+mod saved_tree;
+mod saved_window;
 mod services;
 mod shell;
+mod sidebar;
 mod single_copy;
 #[cfg(test)]
 mod test_world;
 
-use std::{env, path::PathBuf};
+use std::{env, path::PathBuf, sync::Arc};
 
+use datawicket_aws::AwsSession;
 use datawicket_core::APP_NAME;
-use datawicket_store::{Connections as ConnectionStore, Store, StoreError, Tabs};
+use datawicket_store::{Settings, Store, StoreError, Tabs};
 use datawicket_ui::Assets;
 use gpui::{App, AppContext, Application, QuitMode};
-use tokio::{
-    runtime::Runtime,
-    sync::{mpsc, watch},
-};
-use tokio_util::sync::CancellationToken;
+use tokio::{runtime::Runtime, sync::watch};
 
 use crate::{
     alert::Afterwards,
@@ -38,8 +39,10 @@ use crate::{
     launch::Launch,
     quitting::{Saving, Unfinished},
     saved_tabs::{Restored, TabSaver},
-    services::{KnownConnection, KnownConnections, Services},
+    saved_tree::SavedTree,
+    services::{KnownConnections, Services},
     shell::{SavedLayout, SavedTab},
+    sidebar::SavedConnections,
     single_copy::{Claim, FirstCopy, WindowRequests},
 };
 
@@ -68,7 +71,8 @@ fn start() -> Result<(), AppError> {
 /// What was saved before the last quit.
 struct Saved {
     tabs: Restored,
-    connections: Vec<KnownConnection>,
+    window: Result<SavedLayout, StoreError>,
+    connections: SavedTree,
 }
 
 fn run_first_copy(launch: Launch, copy: FirstCopy) -> Result<(), AppError> {
@@ -97,6 +101,7 @@ fn run_first_copy(launch: Launch, copy: FirstCopy) -> Result<(), AppError> {
 async fn load_saved(backend: &Backend) -> Result<Saved, StoreError> {
     Ok(Saved {
         tabs: saved_tabs::load(&Tabs::new(backend.store.clone())).await?,
+        window: saved_window::load(&Settings::new(backend.store.clone())).await,
         connections: backend.list().load().await?,
     })
 }
@@ -126,22 +131,39 @@ fn set_up(
     datawicket_ui::init(cx)?;
     actions::init(cx);
     let list = backend.list();
+    let profiles = backend.aws.clone();
     let services = Services {
         bridge: bridge.clone(),
+        engines: backend.engines,
+        saved: SavedConnections::new(
+            datawicket_store::Connections::new(backend.store.clone()),
+            backend.secrets,
+        ),
+        tunnels: backend.tunnels,
+        aws: backend.aws,
+        sign_in_to_aws: Arc::new(move |profile| {
+            let aws = AwsSession {
+                profiles: profiles.clone(),
+            };
+            Box::pin(async move { aws.sign_in(&profile).await })
+        }),
+        home: backend.home,
         connections: backend.connections,
         workers: Workers::default(),
-        saved: ConnectionStore::new(backend.store.clone()),
         known: cx.new(|cx| KnownConnections::new(saved.connections, (list, bridge), cx)),
     };
     let Restored { tabs, unreadable } = saved.tabs;
     let layout = watch::Sender::new(SavedLayout {
         tabs: tabs.clone(),
-        ..SavedLayout::default()
+        ..usable(saved.window, cx)
     });
+    let settings = Settings::new(backend.store.clone());
     let unfinished = Unfinished {
         workers: services.workers.clone(),
         connections: services.connections.clone(),
-        saving: save_tabs((backend.store, tabs, layout.subscribe()), bridge, cx),
+        changes: services.saved.clone(),
+        tabs: save_tabs((backend.store, tabs, layout.subscribe()), bridge, cx),
+        window: saved_window::save_changes((settings, layout.subscribe()), bridge, cx),
     };
     unfinished.finish_on_quit(bridge, cx);
     main_window::init(layout, services, cx);
@@ -152,32 +174,34 @@ fn set_up(
     menu_bar::show(cx)
 }
 
+/// A window in the usual place is better than none.
+fn usable(window: Result<SavedLayout, StoreError>, cx: &App) -> SavedLayout {
+    window.unwrap_or_else(|error| {
+        let error = AppError::WindowNotRestored(error);
+        alert::show(error, Afterwards::KeepRunning, cx);
+        SavedLayout::default()
+    })
+}
+
 fn save_tabs(
     (store, saved, layout): (Store, Vec<SavedTab>, watch::Receiver<SavedLayout>),
     bridge: &Bridge,
     cx: &App,
 ) -> Saving {
-    let finish = CancellationToken::new();
-    let (failures, mut failed) = mpsc::channel(1);
-    let saver = TabSaver {
-        tabs: Tabs::new(store),
-        saved,
-        layout,
-        finish: finish.clone(),
-        failures,
-    };
-    cx.spawn(async move |cx| {
-        while let Some(error) = failed.recv().await {
-            cx.update(|cx| {
-                alert::show(AppError::TabsNotSaved(error), Afterwards::KeepRunning, cx);
-            });
-        }
-    })
-    .detach();
-    Saving {
-        finish,
-        saved: bridge.run(saver.save_changes()),
-    }
+    Saving::start(
+        |finish, failures| {
+            let saver = TabSaver {
+                tabs: Tabs::new(store),
+                saved,
+                layout,
+                finish,
+                failures,
+            };
+            saver.save_changes()
+        },
+        AppError::TabsNotSaved,
+        (bridge, cx),
+    )
 }
 
 fn open_window_on_request(requests: WindowRequests, bridge: &Bridge, cx: &App) {

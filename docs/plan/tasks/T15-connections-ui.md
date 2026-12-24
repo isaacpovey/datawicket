@@ -10,7 +10,7 @@
 - Folders with collapse, nesting, rename in place, drag to reorder and move.
 - Connection rows use `ConnectionLabel`. Opening one lists tables or collections, with estimated counts, below it.
 - Long lists are virtual. Typing while the sidebar has focus filters them.
-- Row states: closed, opening, needs AWS sign-in (click to sign in), failed (reason on hover), changed outside DataWicket (can only be deleted).
+- Row states: closed, opening, needs AWS sign-in (a key on the row, and a line "Sign in to AWS" below it to click), failed (reason on hover), changed outside DataWicket (can only be deleted).
 - First run shows one action: add a connection.
 - Panel sizes, window position and the tab in front are saved in the store and restored at launch. The shell already sends every change to a `watch` channel, and T16 saves the open tabs from it.
 
@@ -22,6 +22,18 @@
 - Production is preselected when the host or name contains `prod`.
 - "Test" shows the steps from T14. An expired session shows "Sign in to AWS" and carries on by itself after signing in. An unknown SSH host shows its fingerprint and asks. A missing tool shows the install command.
 - Editing a connection uses the same form.
+- A password only goes to the host, port, user and engine it was given for. When one of them changes, the form asks for it again.
+- Quitting waits for a change to a connection, up to five seconds, so that a new password is not left with the old settings.
+
+**Where the mock-ups do not hold**
+- "Sign in with" also offers "None". Local databases often need no password.
+- Mock-up 12 shows "Atlas cluster found, 3 hosts". A test has no such step: the driver looks the hosts up while it connects. The certificate has its own step instead.
+- The AWS profile of a bastion is picked next to the bastion's label.
+- A step that has not finished says what it will do, such as "Sign in to MongoDB". The mock-ups already say "Signed in to MongoDB".
+- A connection that was saved with a bastion in another region than the database shows both regions.
+
+**Known limit**
+- The text box of the component library keeps a typed password as plain text while it is in the box, and does not wipe the memory it frees. The form empties its boxes after a save and when it closes, and undo cannot bring the password back.
 
 ## Done when
 

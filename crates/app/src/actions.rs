@@ -3,7 +3,7 @@ use datawicket_ui::{Button, shortcut_text};
 use gpui::{Action, App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, Window, actions};
 use gpui_component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 
-use crate::grid;
+use crate::{connection_form, grid, sidebar};
 
 actions!(
     datawicket,
@@ -13,6 +13,9 @@ actions!(
         RunAll,
         CancelRun,
         NewQuery,
+        NewConnection,
+        NewFolder,
+        GoToConnections,
         CloseTab,
         Save,
         Find,
@@ -64,6 +67,9 @@ fn shortcuts() -> Vec<KeyBinding> {
         KeyBinding::new("shift-cmd-enter", RunAll, None),
         KeyBinding::new("cmd-.", CancelRun, None),
         KeyBinding::new("cmd-t", NewQuery, None),
+        KeyBinding::new("cmd-n", NewConnection, None),
+        KeyBinding::new("shift-cmd-n", NewFolder, None),
+        KeyBinding::new("cmd-0", GoToConnections, None),
         KeyBinding::new("cmd-w", CloseTab, None),
         KeyBinding::new("cmd-s", Save, None),
         KeyBinding::new("cmd-f", Find, None),
@@ -102,6 +108,8 @@ fn shortcuts() -> Vec<KeyBinding> {
         .chain(in_an_editor)
         .chain(tabs)
         .chain(grid::shortcuts())
+        .chain(sidebar::shortcuts())
+        .chain(connection_form::shortcuts())
         .collect()
 }
 
@@ -111,6 +119,8 @@ fn menus() -> Vec<Menu> {
         app_menu(),
         Menu::new("File").items([
             MenuItem::action("New Query", NewQuery),
+            MenuItem::action("New Connection", NewConnection),
+            MenuItem::action("New Folder", NewFolder),
             MenuItem::separator(),
             MenuItem::action("Save", Save),
             MenuItem::separator(),
@@ -133,6 +143,7 @@ fn menus() -> Vec<Menu> {
         ]),
         Menu::new("View").items([
             MenuItem::action("Search or Jump To…", SearchOrJump),
+            MenuItem::action("Connections", GoToConnections),
             MenuItem::action("Approvals", ShowApprovals),
             MenuItem::action("History", ShowHistory),
             MenuItem::action("Saved Queries", ShowSavedQueries),

@@ -23,6 +23,7 @@ gpui_platform.workspace = true
 objc2.workspace = true
 objc2-app-kit = { workspace = true, features = ["NSAlert", "NSApplication", "NSResponder"] }
 objc2-foundation = { workspace = true, features = ["NSString"] }
+secrecy.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 time.workspace = true

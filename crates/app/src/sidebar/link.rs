@@ -1,0 +1,141 @@
+use std::time::Instant;
+
+use datawicket_core::connection::ConnectionId;
+use datawicket_runtime::{ConnectionState, Connections, Owner, SessionKey, Step};
+use gpui::{Context, SharedString, Task};
+use tokio::sync::watch;
+
+use super::{
+    Sidebar,
+    objects::{Contents, objects},
+};
+use crate::console::{SHOWN_AFTER, sentence};
+
+/// What the sidebar follows of one saved connection.
+pub struct Link {
+    state: watch::Receiver<ConnectionState>,
+    /// `None` while the connection is folded up.
+    pub contents: Option<Contents>,
+    /// When it last started to open.
+    pub asked: Option<Instant>,
+    pub sign_in: SignIn,
+    /// Opening, or signing in to AWS. Dropping it gives up.
+    pub work: Option<Task<()>>,
+    _changes: Task<()>,
+}
+
+/// Signing in to AWS, which happens in the browser.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignIn {
+    NotAsked,
+    Waiting,
+    Failed(SharedString),
+}
+
+/// What a row says about its connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Status {
+    Closed,
+    Opening(&'static str),
+    Open,
+    NeedsAwsSignIn { profile: String },
+    WaitingForBrowser,
+    Failed(SharedString),
+}
+
+pub enum Listing {
+    Finished(Contents),
+    /// The state of the connection says why.
+    NotOpened,
+}
+
+impl Link {
+    pub fn new(state: watch::Receiver<ConnectionState>, cx: &Context<Sidebar>) -> Self {
+        let mut changes = state.clone();
+        Self {
+            state,
+            contents: None,
+            asked: None,
+            sign_in: SignIn::NotAsked,
+            work: None,
+            _changes: cx.spawn(async move |sidebar, cx| {
+                while changes.changed().await.is_ok()
+                    && sidebar.update(cx, Sidebar::state_changed).is_ok()
+                {}
+            }),
+        }
+    }
+
+    pub fn status(&self) -> Status {
+        match &self.sign_in {
+            SignIn::Waiting => Status::WaitingForBrowser,
+            SignIn::Failed(reason) => Status::Failed(reason.clone()),
+            SignIn::NotAsked => status(&self.state.borrow(), self.progress()),
+        }
+    }
+
+    /// While the connection is still opening, its own row says so.
+    pub fn contents_to_show(&self) -> Option<&Contents> {
+        if matches!(self.status(), Status::NeedsAwsSignIn { .. }) {
+            return Some(&Contents::NeedsAwsSignIn);
+        }
+        let contents = self.contents.as_ref()?;
+        let is_open = matches!(*self.state.borrow(), ConnectionState::Open);
+        let is_worth_showing = *contents != Contents::Loading
+            || (is_open && self.progress() == Progress::WorthShowing);
+        is_worth_showing.then_some(contents)
+    }
+
+    fn progress(&self) -> Progress {
+        match self
+            .asked
+            .is_some_and(|asked| asked.elapsed() < SHOWN_AFTER)
+        {
+            true => Progress::TooEarly,
+            false => Progress::WorthShowing,
+        }
+    }
+}
+
+/// Showing progress for something that ends at once would only flicker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Progress {
+    TooEarly,
+    WorthShowing,
+}
+
+fn status(state: &ConnectionState, progress: Progress) -> Status {
+    match (state, progress) {
+        (ConnectionState::Closed, _) | (ConnectionState::Opening(_), Progress::TooEarly) => {
+            Status::Closed
+        }
+        (ConnectionState::Opening(step), Progress::WorthShowing) => Status::Opening(match step {
+            Step::AwsSession => "Checking the AWS session",
+            Step::Tunnel => "Opening the tunnel",
+            Step::Certificate | Step::SignIn => "Signing in",
+        }),
+        (ConnectionState::Open, _) => Status::Open,
+        (ConnectionState::NeedsAwsSignIn { profile }, _) => Status::NeedsAwsSignIn {
+            profile: profile.clone(),
+        },
+        (ConnectionState::Failed(error), _) => Status::Failed(sentence(&error.to_string()).into()),
+    }
+}
+
+pub fn person(connection: ConnectionId) -> SessionKey {
+    SessionKey {
+        connection,
+        owner: Owner::Person,
+    }
+}
+
+/// Opens the connection if needed.
+pub async fn list(connections: Connections, connection: ConnectionId) -> Listing {
+    let Ok(session) = connections.open(person(connection)).await else {
+        return Listing::NotOpened;
+    };
+    Listing::Finished(match session.catalog().await {
+        Ok(catalog) => Contents::Listed(objects(&catalog)),
+        Err(error) => Contents::Failed(sentence(&error.to_string()).into()),
+    })
+}

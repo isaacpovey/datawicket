@@ -6,6 +6,9 @@ use gpui_component::ActiveTheme;
 /// Buttons, tabs and rows.
 pub const CONTROL_HEIGHT: Pixels = px(28.);
 pub const CONTROL_RADIUS: Pixels = px(6.);
+/// What people type or pick in a form.
+pub const FIELD_HEIGHT: Pixels = px(32.);
+pub const FIELD_RADIUS: Pixels = px(7.);
 
 static DARK: LazyLock<Tokens> = LazyLock::new(Tokens::dark);
 static LIGHT: LazyLock<Tokens> = LazyLock::new(Tokens::light);
