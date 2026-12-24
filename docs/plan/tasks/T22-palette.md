@@ -12,7 +12,7 @@
 - How well the name fits comes first. Among equals: results from the current connection, then recent, then the rest. A table is worth more than its columns.
 - Connections that are closed are searched from the last saved catalog, without connecting. The names are saved each time a connection opens, up to 32 MB for each connection. When that fails, the last names stay. Fields of collections are not among them, because finding those takes a sample of every collection.
 - `↵` opens data, `⌘↵` opens a console, `⌥↵` opens structure. Until T20, `↵` selects the table in the sidebar. `⌥↵` comes with T21, and `⌘↵` on a collection with T18. `Shell::open_object` and `Palette::ways` are the places to change.
-- History in the palette holds only your own runs, each text once. What agents ran is on the history page.
+- History in the palette holds only your own runs, each text once for each connection. Only the first 200 characters of a run are searched here. The history page searches the whole text, and also what agents ran.
 
 **Pages.** One tab each, opened from the sidebar or the palette, and not restored after a restart.
 - History: search, filter by connection, agent or you, and outcome. Open puts the text in a new tab and does not run it.

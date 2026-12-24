@@ -14,7 +14,7 @@ mod ways;
 use std::sync::Arc;
 
 use datawicket_core::connection::ConnectionId;
-use datawicket_store::{History, HistoryFilter, RanByFilter, SavedQueryId};
+use datawicket_store::{History, SavedQueryId};
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString,
     Subscription, Task, Window,
@@ -248,15 +248,9 @@ impl Palette {
 
 fn load_runs(services: &Services, cx: &Context<Palette>) -> Task<()> {
     let history = History::new(services.store.clone());
-    let loading = services.bridge.run(async move {
-        let yours = HistoryFilter {
-            words: Vec::new(),
-            connection: None,
-            ran_by: RanByFilter::You,
-            outcome: None,
-        };
-        history.list(yours).await.map(|runs| Runs::new(&runs))
-    });
+    let loading = services
+        .bridge
+        .run(async move { history.list_yours().await.map(|runs| Runs::new(&runs)) });
     cx.spawn(async move |palette, cx| {
         let loaded = loading.await.map_err(AppError::BackgroundWork);
         match loaded.and_then(|it| it.map_err(AppError::HistoryNotRead)) {

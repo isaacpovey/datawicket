@@ -30,26 +30,21 @@ pub struct Collected<'a> {
 }
 
 impl Runs {
-    /// The runs are sorted newest first. Only the last one of the same text can be found.
+    /// The runs are sorted newest first.
     pub fn new(runs: &[ListedRun]) -> Self {
-        let mut texts = HashSet::new();
-        let items = runs.iter().filter_map(|run| {
-            let name = one_line(&run.excerpt);
-            texts.insert(name.clone()).then(|| run_item(run, name))
-        });
         let mut used = HashSet::new();
         let connections = runs.iter().map(|run| run.connection);
         Self {
-            items: Arc::new(items.collect()),
+            items: Arc::new(runs.iter().map(run_item).collect()),
             connections: connections.filter(|id| used.insert(*id)).collect(),
         }
     }
 }
 
-fn run_item(run: &ListedRun, name: String) -> Item {
+fn run_item(run: &ListedRun) -> Item {
     let label = Label {
         icon: IconName::Clock.into(),
-        name: name.into(),
+        name: one_line(&run.excerpt).into(),
         detail: Detail::Words(format!("ran {}", time_since(run.started_at)).into()),
     };
     Item::new(

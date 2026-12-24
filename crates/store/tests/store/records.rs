@@ -176,6 +176,31 @@ async fn runs_are_listed_by_text_place_person_and_outcome() {
 }
 
 #[tokio::test]
+async fn your_runs_have_each_text_once_for_each_connection() {
+    let test = TestStore::new().await;
+    let history = four_runs(&test).await;
+    let long = |end| entry(&format!("select '{}' {end}", "a".repeat(500)));
+    let elsewhere = HistoryEntry {
+        connection: connection_id(2),
+        ..entry("select * from Orders")
+    };
+    let runs = [long("paid"), long("late"), elsewhere, long("paid")];
+    for run in runs.clone() {
+        history.record(run).await.unwrap();
+    }
+    let mut listed = Vec::new();
+    for run in history.list_yours().await.unwrap() {
+        assert_eq!(run.ran_by, RanBy::You);
+        listed.push(history.find(run.id).await.unwrap());
+    }
+    let [_, late, elsewhere, paid] = runs;
+    assert!(listed[..3] == [paid, elsewhere, late]);
+    assert_eq!(listed.len(), 5);
+    assert_eq!(listed[3].outcome, RunOutcome::Failed);
+    assert!(listed[4] == entry("select * from Orders"));
+}
+
+#[tokio::test]
 async fn a_listed_run_says_who_ran_it() {
     let test = TestStore::new().await;
     let runs = four_runs(&test).await.list(EVERY_RUN).await.unwrap();

@@ -164,6 +164,26 @@ impl History {
             .await
     }
 
+    /// What you ran, newest first. A text that ran more than once on a connection is there once.
+    pub async fn list_yours(&self) -> Result<Vec<ListedRun>, StoreError> {
+        self.store
+            .read(|scope| {
+                let mut statement = scope.sql.prepare(
+                    "select id, connection_id, agent_id, null as agent_name,
+                         substr(source, 1, ?1) as excerpt, started_at, took_ms, rows, outcome
+                     from history
+                     where id in (select max(id) from history where agent_id is null
+                             group by connection_id, source)
+                     order by id desc",
+                )?;
+                let runs = statement
+                    .query_map([EXCERPT_CHARACTERS], read_listed_run)?
+                    .collect::<Result<_, _>>()?;
+                Ok(runs)
+            })
+            .await
+    }
+
     /// The run with its whole text.
     pub async fn find(&self, id: HistoryId) -> Result<HistoryEntry, StoreError> {
         self.store

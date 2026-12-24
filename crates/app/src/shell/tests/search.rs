@@ -364,22 +364,40 @@ fn the_selection_stays_on_its_result_when_the_list_changes(cx: &mut TestAppConte
     it.wait_for_found(&["orders*", "shop"]);
 }
 
+impl Opened<'_> {
+    fn record_run(&mut self, (connection, source): (ConnectionId, &str)) {
+        let entry = HistoryEntry {
+            connection,
+            agent: None,
+            source: source.to_owned(),
+            started_at: OffsetDateTime::now_utc(),
+            took: std::time::Duration::from_millis(42),
+            rows: 3,
+            outcome: RunOutcome::Succeeded,
+        };
+        let history = History::new(self.store.clone());
+        self.runtime.block_on(history.record(entry)).unwrap();
+    }
+}
+
+#[gpui::test]
+fn long_queries_that_start_the_same_are_all_found(cx: &mut TestAppContext) {
+    let mut it = open("activity", cx);
+    let activity = it.connection("activity");
+    let start = format!("select {} from orders", "total, ".repeat(40));
+    for end in ["where paid", "where late", "where paid"] {
+        it.record_run((activity, &format!("{start} {end}")));
+    }
+    it.search("sel tot");
+    it.wait_for(|it| it.found().map(|rows| rows.len()), &Some(2));
+}
+
 #[gpui::test]
 fn a_query_that_was_run_opens_whole_and_does_not_run(cx: &mut TestAppContext) {
     let mut it = open("activity\nshop", cx);
     let shop = it.connection("shop");
     let source = format!("select {} from orders", "total, ".repeat(400));
-    let entry = HistoryEntry {
-        connection: shop,
-        agent: None,
-        source: source.clone(),
-        started_at: OffsetDateTime::now_utc(),
-        took: std::time::Duration::from_millis(42),
-        rows: 3,
-        outcome: RunOutcome::Succeeded,
-    };
-    let history = History::new(it.store.clone());
-    it.runtime.block_on(history.record(entry)).unwrap();
+    it.record_run((shop, &source));
     it.search("sel tot");
     it.wait_for(|it| it.found().map(|rows| rows.len()), &Some(1));
     it.cx.simulate_keystrokes("enter");
