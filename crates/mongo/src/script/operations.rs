@@ -5,7 +5,7 @@ use std::{
 };
 
 use datawicket_core::{
-    engine::{EngineError, Returned, RunEvent},
+    engine::{EngineError, Limits, Returned, RunEvent},
     operation::Operation,
     value::Value,
 };
@@ -39,12 +39,13 @@ struct OpenOperation {
 }
 
 impl Operations {
-    pub(super) fn reporting_to(events: Arc<Events>) -> Self {
+    pub(super) fn reporting_to(events: Arc<Events>, limits: Limits) -> Self {
         Self {
             events,
             ledger: Mutex::new(Ledger {
                 next: 0,
-                room: KEPT_BYTES,
+                // Without a limit the run is for a file, and nobody looks at its operations
+                room: limits.bytes.map_or(0, |_| KEPT_BYTES),
                 open: BTreeMap::new(),
                 is_closed: false,
             }),

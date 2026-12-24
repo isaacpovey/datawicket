@@ -108,12 +108,20 @@ impl Ran {
                     assert!(events.recv().await.is_none());
                     return ran;
                 }
+                RunEvent::MoreItems(more) => ran.last_items().extend(more),
                 RunEvent::Columns(_) | RunEvent::Rows(_) | RunEvent::Notice(_) => {
                     panic!("not for a script")
                 }
             }
         }
         panic!("no last event")
+    }
+
+    fn last_items(&mut self) -> &mut Vec<Value> {
+        let Some((_, Value::Array(items))) = self.results.last_mut() else {
+            panic!("there is no list");
+        };
+        items
     }
 
     /// The value of the last expression.
@@ -216,9 +224,10 @@ pub fn request(source: &str) -> RunRequest {
     RunRequest {
         tab: TabId::generate(),
         source: source.to_owned(),
+        database: None,
         limits: Limits {
             rows: NonZeroU64::new(500).unwrap(),
-            bytes: None,
+            bytes: Some(NonZeroU64::MAX),
             time: Duration::from_secs(60),
         },
         read_only: false,

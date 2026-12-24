@@ -46,6 +46,7 @@ pub(crate) const VALUE_DEPTH_LIMIT: usize = 100;
 
 pub(crate) const MESSAGE_LIMIT_CHARS: usize = 2_000;
 
+/// One place is kept for the last event.
 pub(crate) const EVENT_BUFFER: usize = 64;
 
 /// How long the last event waits for a killed program and a host call to be gone.

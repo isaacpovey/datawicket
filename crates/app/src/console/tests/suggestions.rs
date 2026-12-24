@@ -11,7 +11,7 @@ use tokio::runtime::Runtime;
 use super::{super::OpenQuery, *};
 use crate::{
     complete::{sql::tests::shop, typing::Reason},
-    test_world::{FakeDatabase, with_postgres::Server},
+    test_world::{FakeDatabase, connection, script_connection, with_postgres::Server},
 };
 
 fn with_shop(environment: Environment) -> World {
@@ -21,7 +21,7 @@ fn with_shop(environment: Environment) -> World {
 }
 
 impl Open<'_> {
-    fn write(&mut self, text: &str) {
+    pub(super) fn write(&mut self, text: &str) {
         self.console.update_in(self.cx, |console, window, cx| {
             console.editor.update(cx, |editor, cx| {
                 editor.set_value(text.to_owned(), window, cx);
@@ -37,7 +37,7 @@ impl Open<'_> {
     }
 
     /// The labels, when the list is for the text as it is.
-    fn suggested(&mut self) -> Option<Vec<String>> {
+    pub(super) fn suggested(&mut self) -> Option<Vec<String>> {
         self.console.read_with(self.cx, |console, cx| {
             let completion = console.completion.read(cx);
             let list = completion.list().filter(|_| completion.takes_keys())?;
@@ -92,12 +92,30 @@ impl Open<'_> {
 
 /// In any schema.
 fn knows_table(console: &Console, name: &str, cx: &App) -> bool {
-    let names = console.link.as_ref().unwrap().names.read(cx);
+    let names = console.link.as_ref().unwrap().names.as_ref().unwrap();
+    let names = names.read(cx);
     names
         .catalog
         .tables
         .iter()
         .any(|table| table.name() == name)
+}
+
+#[gpui::test]
+fn only_sql_has_suggestions(cx: &mut TestAppContext) {
+    let sql = connection(Environment::Development);
+    let scripts = script_connection(Environment::Development);
+    let (sql_id, scripts_id) = (sql.id, scripts.id);
+    let world = World::of(vec![sql, scripts]);
+    let mut open = open(&world, "", cx);
+    open.write("sel");
+    for (id, has_list) in [(sql_id, true), (scripts_id, false), (sql_id, true)] {
+        open.console
+            .update(open.cx, |console, cx| console.switch_to(id, cx));
+        open.cx.simulate_keystrokes("ctrl-space");
+        open.cx.run_until_parked();
+        assert_eq!(open.suggested().is_some(), has_list);
+    }
 }
 
 #[gpui::test]

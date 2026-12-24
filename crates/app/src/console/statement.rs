@@ -8,6 +8,8 @@ pub const SEARCHED_BYTES: usize = 4 * 1024 * 1024;
 
 /// In characters. An underline that goes on after this says nothing more.
 const LONGEST_WORD: usize = 200;
+/// In characters, on each side of the position.
+const LONGEST_LINE: usize = 1_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Wanted {
@@ -94,6 +96,28 @@ pub fn word_at(text: &Rope, position: usize) -> Option<Range<usize>> {
     Some(start..start + word.max(first.len_utf8()))
 }
 
+/// The whole line without the spaces around it, for an error that is about more than one word.
+pub fn line_at(text: &Rope, position: usize) -> Option<Range<usize>> {
+    let position = position.min(text.len());
+    if !text.is_char_boundary(position) {
+        return None;
+    }
+    let is_on_line = |character: &char| *character != '\n';
+    let before = text.chars_at(position).reversed().take_while(is_on_line);
+    let before: Vec<char> = before.take(LONGEST_LINE).collect();
+    let after = text.chars_at(position).take_while(is_on_line);
+    let line: String = before
+        .iter()
+        .rev()
+        .copied()
+        .chain(after.take(LONGEST_LINE))
+        .collect();
+    let start = position - before.iter().map(|it| it.len_utf8()).sum::<usize>();
+    let start = start + line.len() - line.trim_start().len();
+    let end = start + line.trim().len();
+    (start < end).then_some(start..end)
+}
+
 #[cfg(test)]
 mod tests {
     use datawicket_postgres::PostgresEngine;
@@ -169,6 +193,21 @@ mod tests {
         ] {
             let word = word_at(&Rope::from(text), position);
             assert_eq!(word.map(|word| &text[word]), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn an_error_in_a_script_underlines_its_line() {
+        for (text, position, expected) in [
+            ("let a = 1;\n  a.b.c();  \nlet d", 18, Some("a.b.c();")),
+            ("let a = 1;\n  a.b.c();", 11, Some("a.b.c();")),
+            ("print('é')", 0, Some("print('é')")),
+            ("let a = (", 100, Some("let a = (")),
+            ("let a\n\nlet b", 6, None),
+            ("", 0, None),
+        ] {
+            let line = line_at(&Rope::from(text), position);
+            assert_eq!(line.map(|line| &text[line]), expected, "{text}");
         }
     }
 

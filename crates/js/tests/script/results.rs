@@ -143,9 +143,33 @@ async fn a_host_object_at_the_end_gives_its_rows() {
     let ended = run_with("const rows = shop.orders.find({});\nrows", &shop).await;
 
     let rows = Value::Array((1..=3).map(row).collect());
-    assert_eq!(ended.values(), [&named("a Rows"), &rows]);
+    assert_eq!(ended.values(), [&rows]);
     let to_array = |shop: &Shop| shop.methods().iter().filter(|m| **m == "toArray").count();
     assert_eq!(to_array(&shop), 1);
+}
+
+/// Everything a script leaves has to fit into 64 MiB.
+#[tokio::test]
+async fn a_variable_at_the_end_is_shown_once() {
+    let ended = run_script("const a = 1, b = 2; a").await;
+    assert_eq!(ended.labels(), ["b", "a"]);
+    let ended = run_script("let a = 1; a = undefined; a").await;
+    assert_eq!(ended.labels(), [""; 0]);
+    let ended = run_script("const a = 'x'.repeat(40 * 1024 * 1024); a").await;
+    assert_eq!(ended.outcome, Ok(()));
+    assert_eq!(ended.labels(), ["a"]);
+}
+
+/// The jobs that wait run after the last expression.
+#[tokio::test]
+async fn a_variable_that_changed_after_the_end_is_shown_as_well() {
+    let then = |change: &str| format!("Promise.resolve().then(() => {{ {change} }}); a");
+    let ended = run_script(&format!("let a = 1; {}", then("a = 2"))).await;
+    let expected = [2, 1].map(|value| ("a".to_owned(), Int32(value)));
+    assert_eq!(ended.results, expected);
+    let ended = run_script(&format!("const a = [1]; {}", then("a.push(2)"))).await;
+    let both = Value::Array(vec![Int32(1), Int32(2)]);
+    assert_eq!(ended.results, [("a".to_owned(), both)]);
 }
 
 #[tokio::test]

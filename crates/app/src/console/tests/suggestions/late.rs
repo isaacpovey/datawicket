@@ -42,7 +42,7 @@ fn names_that_come_first_are_in_the_first_list(cx: &mut TestAppContext) {
     open.console.update(open.cx, |console, cx| {
         let completion = console.completion.clone();
         completion.update(cx, |completion, cx| completion.ask(Reason::Asked, cx));
-        let names = console.link.as_ref().unwrap().names.clone();
+        let names = console.link.as_ref().unwrap().names.clone().unwrap();
         names.update(cx, |names, cx| {
             names.catalog = Arc::new(Catalog::new(shop::data()));
             cx.emit(CatalogChanged);
@@ -85,7 +85,7 @@ fn a_click_before_a_switch_opens_nothing(cx: &mut TestAppContext) {
 
 /// The names in the console, as if they had just been loaded again.
 fn names_change(console: &Console, cx: &mut App) {
-    let names = console.link.as_ref().unwrap().names.clone();
+    let names = console.link.as_ref().unwrap().names.clone().unwrap();
     names.update(cx, |_, cx| cx.emit(CatalogChanged));
 }
 

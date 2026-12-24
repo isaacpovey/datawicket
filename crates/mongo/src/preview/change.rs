@@ -92,6 +92,18 @@ impl WrittenChange {
     }
 }
 
+/// `carts` for `db.getCollection("carts")`, with its database when that is written as well.
+pub(crate) fn written_collection(source: &str) -> Option<String> {
+    let Namespace {
+        database,
+        collection,
+    } = namespace(steps(source)?, "")?;
+    Some(match database.as_str() {
+        "" => collection,
+        database => format!("{database}.{collection}"),
+    })
+}
+
 fn steps(source: &str) -> Option<Vec<Step<'_>>> {
     if source.contains(ends_or_starts_differently) || has_rounded_number(source) {
         return None;

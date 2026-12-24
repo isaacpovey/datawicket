@@ -1,5 +1,6 @@
 use std::{ops::Range, sync::Arc};
 
+use datawicket_core::value::Value;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{
@@ -15,8 +16,8 @@ use crate::{
     error::{ScriptError, StartError},
     host::{Global, HostCall, HostError, HostObject, Reply},
     limits::{
-        ARGUMENT_LIMIT_BYTES, BUILD, KILL_GRACE, LONGEST_MESSAGE, MESSAGE_LIMIT_BYTES,
-        MESSAGE_LIMIT_CHARS, OUTPUT_LIMIT_BYTES, VALUE_DEPTH_LIMIT,
+        ARGUMENT_LIMIT_BYTES, BUILD, EVENT_BUFFER, KILL_GRACE, LONGEST_MESSAGE,
+        MESSAGE_LIMIT_BYTES, MESSAGE_LIMIT_CHARS, OUTPUT_LIMIT_BYTES, VALUE_DEPTH_LIMIT,
     },
     objects::HostObjects,
     position::Position,
@@ -172,6 +173,7 @@ impl<'a> Conversation<'a> {
             Ok(Reply::Value(value)) => SentReply::Value(value),
             Ok(Reply::Object(object)) => SentReply::Object(self.objects.give(object)?),
             Ok(Reply::Undefined) => SentReply::Undefined,
+            Ok(Reply::Part(_)) => return Err(ScriptError::EngineFailed),
             Err(message) => return Ok(Err(message)),
         }))
     }
@@ -207,11 +209,11 @@ impl<'a> Conversation<'a> {
     ) -> Result<Result<SentReply, String>, ScriptError> {
         let label = self.label(range)?;
         let object = self.objects.get(object)?;
-        let call = HostCall {
-            method: object.class().result.ok_or(Broken)?,
-            arguments: Vec::new(),
-        };
-        let value = match self.ask(object, call).await? {
+        let method = object.class().result.ok_or(Broken)?;
+        let value = match self.next_result(&object, method).await? {
+            Ok(Reply::Part(first)) => {
+                return self.show_parts((label, first), (object, method)).await;
+            }
             Ok(Reply::Value(value)) => cut_below(value, VALUE_DEPTH_LIMIT),
             Ok(Reply::Object(object)) => Unfit::HostObject(object.class().name).into_shown(),
             Ok(Reply::Undefined) => Unfit::Undefined.into_shown(),
@@ -219,6 +221,56 @@ impl<'a> Conversation<'a> {
         };
         self.emit(ScriptEvent::Result { label, value }).await?;
         Ok(Ok(SentReply::Undefined))
+    }
+
+    async fn next_result(
+        &mut self,
+        object: &Arc<dyn HostObject>,
+        method: &'static str,
+    ) -> Result<Result<Reply, String>, ScriptError> {
+        let call = HostCall {
+            method,
+            arguments: Vec::new(),
+        };
+        self.ask(Arc::clone(object), call).await
+    }
+
+    async fn show_parts(
+        &mut self,
+        (label, first): (String, Vec<Value>),
+        (object, method): (Arc<dyn HostObject>, &'static str),
+    ) -> Result<Result<SentReply, String>, ScriptError> {
+        let shown = |items: Vec<Value>| {
+            let items = items.into_iter();
+            items
+                .map(|item| cut_below(item, VALUE_DEPTH_LIMIT - 1))
+                .collect()
+        };
+        let value = Value::Array(shown(first));
+        self.emit_alone(ScriptEvent::Result { label, value })
+            .await?;
+        loop {
+            match self.next_result(&object, method).await? {
+                Ok(Reply::Part(items)) => {
+                    self.emit_alone(ScriptEvent::MoreItems(shown(items)))
+                        .await?;
+                }
+                Ok(Reply::Undefined) => return Ok(Ok(SentReply::Undefined)),
+                Ok(Reply::Value(_) | Reply::Object(_)) => return Err(ScriptError::EngineFailed),
+                Err(message) => return Ok(Err(message)),
+            }
+        }
+    }
+
+    /// Waits until the reader has taken every event before it, so it does not count towards the
+    /// limit on what can pile up.
+    async fn emit_alone(&self, event: ScriptEvent) -> Result<(), ScriptError> {
+        let every_place = self.events.reserve_many(EVENT_BUFFER - 1).await;
+        let mut places = every_place.or(Err(ScriptError::Cancelled))?;
+        if let Some(place) = places.next() {
+            place.send(event);
+        }
+        Ok(())
     }
 
     fn label(&self, range: Range<usize>) -> Result<String, Broken> {

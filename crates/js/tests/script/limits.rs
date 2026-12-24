@@ -1,12 +1,13 @@
 use std::{sync::Arc, time::Duration};
 
+use datawicket_core::value::Value;
 use datawicket_js::{SOURCE_LIMIT_BYTES, ScriptError, ScriptEvent, ScriptRequest, run};
 use tokio::{
     sync::mpsc::Receiver,
     time::{Instant, sleep, timeout},
 };
 
-use crate::support::{Shop, collect, next, prints, request, run_script, run_with};
+use crate::support::{Shop, TIME_LIMIT, collect, next, prints, request, run_script, run_with};
 
 const PROMPTLY: Duration = Duration::from_millis(200);
 
@@ -35,7 +36,7 @@ async fn until_printed(events: &mut Receiver<ScriptEvent>) {
     loop {
         match next(events).await {
             Some(ScriptEvent::Print(_)) => break,
-            Some(ScriptEvent::Result { .. }) => {}
+            Some(ScriptEvent::Result { .. } | ScriptEvent::MoreItems(_)) => {}
             ended => panic!("the script ended before it printed: {ended:?}"),
         }
     }
@@ -307,11 +308,45 @@ async fn many_small_prints_count_towards_the_output_limit() {
     let outcome = loop {
         match next(&mut events).await {
             Some(ScriptEvent::Finished(outcome)) => break outcome,
-            Some(ScriptEvent::Print(_) | ScriptEvent::Result { .. }) => {}
+            Some(
+                ScriptEvent::Print(_) | ScriptEvent::Result { .. } | ScriptEvent::MoreItems(_),
+            ) => {}
             None => panic!("the last event is missing"),
         }
     };
     assert_eq!(outcome, Err(ScriptError::TooMuchOutput));
+}
+
+/// Nothing piles up, so there is no limit on what goes through.
+#[tokio::test]
+async fn a_result_in_parts_waits_for_its_reader() {
+    let shop = Arc::default();
+    let mut events = run(request("print(1); shop.stream(12)", &shop));
+    let parts = || shop.methods().iter().filter(|it| **it == "part").count();
+    until(|| parts() > 0).await;
+    sleep(Duration::from_millis(50)).await;
+    assert_eq!(parts(), 1, "nobody has read what was printed");
+    assert_eq!(
+        next(&mut events).await,
+        Some(ScriptEvent::Print("1".to_owned()))
+    );
+    until(|| parts() == 2).await;
+
+    let ended = collect(events).await;
+    assert_eq!(ended.outcome, Ok(()));
+    let [(_, Value::Array(items))] = ended.results.as_slice() else {
+        panic!("one list was shown in parts");
+    };
+    assert_eq!(items.len(), 12);
+}
+
+async fn until(is_true: impl Fn() -> bool) {
+    let waited = async {
+        while !is_true() {
+            sleep(Duration::from_millis(1)).await;
+        }
+    };
+    timeout(TIME_LIMIT, waited).await.unwrap();
 }
 
 #[tokio::test]

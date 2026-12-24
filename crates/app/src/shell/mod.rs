@@ -92,6 +92,7 @@ impl OpenTab {
         };
         let Content {
             connection,
+            database,
             text,
             saved_query,
         } = self.view.content(cx);
@@ -99,6 +100,7 @@ impl OpenTab {
             id: self.id,
             kind,
             connection,
+            database,
             text,
             saved_query,
         })

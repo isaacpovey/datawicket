@@ -1,6 +1,7 @@
 //! Runs JavaScript in QuickJS, in a program of its own. The host supplies the objects a script
 //! can reach, and they stay in the app.
 
+mod calls;
 mod child;
 mod conversation;
 mod error;
@@ -18,6 +19,7 @@ mod show;
 mod unfit;
 mod wire;
 
+pub use calls::{FoundCall, find_calls};
 #[doc(hidden)]
 pub use child::serve_script;
 pub use error::{ScriptError, StartError};

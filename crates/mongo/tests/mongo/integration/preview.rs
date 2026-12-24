@@ -27,6 +27,7 @@ impl Playground {
     ) -> Result<Preview, EngineError> {
         let request = PreviewRequest {
             operation: self.operation(source).await,
+            database: None,
             gate,
         };
         self.session.preview(request).await

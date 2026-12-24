@@ -33,6 +33,8 @@ pub struct EngineDescriptor {
     pub sign_ins: &'static [SignInKind],
     pub routes: &'static [RouteKind],
     pub iam_region: IamRegion,
+    pub returns: Returns,
+    pub databases: DatabaseChoice,
 }
 
 /// Whether signing in with AWS IAM depends on a region.
@@ -42,6 +44,25 @@ pub enum IamRegion {
     Used,
     /// The AWS keys are sent as they are.
     Unused,
+}
+
+/// What a run gives back, and so how a console shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Returns {
+    /// One table for each statement.
+    Rows,
+    /// Named values, and what each operation of the script read.
+    Documents,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DatabaseChoice {
+    /// Fixed when connecting. A request that names a database is refused.
+    OnePerConnection,
+    OnePerRun {
+        /// Used when neither the request nor the connection names one.
+        default: &'static str,
+    },
 }
 
 /// One database type. Adding a type means implementing this and [`Session`],
@@ -149,6 +170,8 @@ pub struct ServerInfo {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prepared {
+    /// Of a script, the first stands for all of it. The others are changes that its text names,
+    /// for a person to read. It can make others, and need not make these.
     pub operations: Vec<Operation>,
     /// False for scripts, where later operations depend on earlier results.
     /// The gate sees the real operations while the script runs.
@@ -157,6 +180,8 @@ pub struct Prepared {
 
 pub struct PreviewRequest {
     pub operation: Operation,
+    /// As in the [`RunRequest`] it came from.
+    pub database: Option<String>,
     pub gate: Arc<dyn Gate>,
 }
 
@@ -169,6 +194,8 @@ pub struct RunRequest {
     /// Runs in the same tab share a server connection, so `set` and temporary tables last.
     pub tab: TabId,
     pub source: String,
+    /// Where the source starts out. `None` is the connection's own.
+    pub database: Option<String>,
     pub limits: Limits,
     pub read_only: bool,
     pub gate: Arc<dyn Gate>,
@@ -178,6 +205,7 @@ pub struct RunRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     pub rows: NonZeroU64,
+    /// `None` when the rows go to a file as they come. Then [`Returned`] only counts.
     pub bytes: Option<NonZeroU64>,
     pub time: Duration,
 }
@@ -216,6 +244,9 @@ pub enum RunEvent {
         label: String,
         value: Value,
     },
+    /// The next items of the list in the last [`Self::Result`]. Only when [`Limits::bytes`] is
+    /// `None`, where a list can be larger than memory.
+    MoreItems(Vec<Value>),
     Print(String),
     Notice(String),
     /// Not sent for an operation that failed or was cut off, which may still have written.
@@ -235,6 +266,7 @@ impl RunEvent {
     pub fn rows(&self) -> usize {
         match self {
             Self::Rows(rows) => rows.len(),
+            Self::MoreItems(items) => items.len(),
             Self::Result {
                 value: Value::Array(items),
                 ..
@@ -259,7 +291,7 @@ pub struct Returned {
     /// How many values the script got.
     pub count: u64,
     /// The first of them. Fewer than `count` once the operations of the run have used up the
-    /// memory they share.
+    /// memory they share, and none without a limit on bytes.
     pub values: Vec<Value>,
 }
 

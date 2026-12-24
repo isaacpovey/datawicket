@@ -24,6 +24,8 @@ use crate::error::malformed_answer;
 
 /// A script can hold this much of one collection at once.
 const ARRAY_BYTES: usize = 64 * 1024 * 1024;
+/// Of a result without a limit on its size. The last document can make it larger.
+const PART_BYTES: usize = 1024 * 1024;
 
 /// Not a method, so a script cannot call it.
 const NEXT_ITEM: &str = "next item";
@@ -75,11 +77,15 @@ enum State {
     InUse,
     /// Read to the end, closed, or failed.
     Finished,
+    /// And its last part was given as the result.
+    Shown,
 }
 
 struct Reading {
     index: usize,
     documents: VecDeque<RawDocumentBuf>,
+    /// How many are part of the result.
+    shown: usize,
     batches: RawBatchCursor,
     /// One of the cursors that a script may have open.
     _open: OwnedSemaphorePermit,
@@ -109,7 +115,7 @@ impl Cursor {
                 query.set(&mut call)?;
                 query.room.merge(room);
             }
-            State::Reading(_) | State::InUse | State::Finished => {
+            State::Reading(_) | State::InUse | State::Finished | State::Shown => {
                 return Err(already_read(call.method));
             }
         }
@@ -153,7 +159,7 @@ impl Cursor {
         let filled = match self.replace(State::InUse) {
             State::Waiting(query) => self.open(query).await,
             State::Reading(reading) => Ok(Some(reading)),
-            State::Finished => Ok(None),
+            State::Finished | State::Shown => Ok(None),
             State::InUse => return Err(On("a cursor").wrong("is being read")),
         };
         let filled = match filled {
@@ -207,6 +213,7 @@ impl Cursor {
             let reading = Box::new(Reading {
                 index,
                 documents: VecDeque::new(),
+                shown: 0,
                 batches,
                 _open: open,
             });
@@ -223,7 +230,8 @@ impl Cursor {
         while let Some(document) = self.next().await? {
             bytes += document.size();
             if bytes > ARRAY_BYTES {
-                let what = "gets more than a script can hold. Use limit, or read one at a time";
+                let what = "gets more than the 64 MiB that a script can hold. Use limit, read \
+                            one at a time, or leave out toArray to export all of it";
                 return Err(On("toArray").wrong(what));
             }
             documents.push(document);
@@ -231,16 +239,67 @@ impl Cursor {
         Ok(documents)
     }
 
-    /// The first rows, for a cursor that a script ends with.
-    async fn result(&self) -> Result<Vec<Value>, HostError> {
+    /// What a script ends with.
+    async fn result(&self) -> Result<Reply, HostError> {
         let limits = self.run.limits;
         let rows = usize::try_from(limits.rows.get()).unwrap_or(usize::MAX);
-        let bytes = limits.bytes.map_or(ARRAY_BYTES, |bytes| {
-            usize::try_from(bytes.get()).unwrap_or(ARRAY_BYTES)
-        });
         if let State::Waiting(query) = &mut *self.state() {
             query.ask_for_no_more_than(rows);
         }
+        match limits.bytes {
+            Some(bytes) => {
+                let bytes = usize::try_from(bytes.get()).unwrap_or(ARRAY_BYTES);
+                let documents = self.first((rows, bytes)).await?;
+                Ok(Reply::Value(Value::Array(documents)))
+            }
+            None => self.part(rows).await,
+        }
+    }
+
+    /// The next documents, however many there are after them.
+    async fn part(&self, rows: usize) -> Result<Reply, HostError> {
+        if matches!(*self.state(), State::Shown) {
+            return Ok(Reply::Undefined);
+        }
+        let mut documents = Vec::new();
+        let mut bytes = 0;
+        while bytes < PART_BYTES {
+            let Some(document) = self.next_shown(rows).await? else {
+                self.replace(State::Shown);
+                break;
+            };
+            bytes += document.size();
+            documents.push(document);
+        }
+        Ok(Reply::Part(documents))
+    }
+
+    /// `None` at the end, and once there are as many as may be shown.
+    async fn next_shown(&self, rows: usize) -> Result<Option<Value>, HostError> {
+        if !self.has_next().await? {
+            return Ok(None);
+        }
+        let is_full = match &mut *self.state() {
+            State::Reading(reading) if reading.shown < rows => {
+                reading.shown += 1;
+                false
+            }
+            State::Reading(_)
+            | State::Waiting(_)
+            | State::InUse
+            | State::Finished
+            | State::Shown => true,
+        };
+        if is_full {
+            self.run.cut_short();
+            self.close().await;
+            return Ok(None);
+        }
+        self.next().await
+    }
+
+    /// The first documents, within the limits on their number and size.
+    async fn first(&self, (rows, bytes): (usize, usize)) -> Result<Vec<Value>, HostError> {
         let mut documents: Vec<Value> = Vec::new();
         let mut room = bytes;
         while self.has_next().await? {
@@ -374,7 +433,7 @@ impl HostObject for Cursor {
         let array = |documents| Reply::Value(Value::Array(documents));
         match call.method {
             NEXT_ITEM => return Ok(self.next().await?.map_or(Reply::Undefined, Reply::Value)),
-            RESULT => return self.result().await.map(array),
+            RESULT => return self.result().await,
             _ => {}
         }
         let call = Call::of(call)?;

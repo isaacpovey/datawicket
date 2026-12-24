@@ -1,7 +1,7 @@
-use datawicket_core::{engine::Column, value::Value};
+use datawicket_core::engine::Column;
 use gpui::{Pixels, px};
 
-use super::{format::Row, text::cell_text};
+use super::{Nested, format::Row, text::nested_text};
 
 const ROWS_MEASURED: usize = 100;
 /// One character of the 12.5 px code font, which gives every character the same width.
@@ -19,7 +19,7 @@ const WIDEST: Pixels = px(360.);
 const NARROWEST_ROW_NUMBERS: Pixels = px(44.);
 
 /// How wide each column has to be for its name and its first rows. Somebody can drag them wider.
-pub fn fitted_widths(columns: &[Column], rows: &[Row]) -> Vec<Pixels> {
+pub fn fitted_widths(columns: &[Column], (rows, nested): (&[Row], Nested)) -> Vec<Pixels> {
     let measured = &rows[..rows.len().min(ROWS_MEASURED)];
     columns
         .iter()
@@ -28,7 +28,7 @@ pub fn fitted_widths(columns: &[Column], rows: &[Row]) -> Vec<Pixels> {
             let widest_value = measured
                 .iter()
                 .filter_map(|row| row.get(position))
-                .map(value_width)
+                .map(|value| text_width(&nested_text(value, nested), CODE_CHARACTER))
                 .fold(px(0.), Pixels::max);
             (header_width(column).max(widest_value) + BESIDE_TEXT).clamp(NARROWEST, WIDEST)
         })
@@ -44,10 +44,6 @@ pub fn row_number_width(rows: usize) -> Pixels {
     (text_width(&rows.to_string(), CODE_CHARACTER) + BESIDE_TEXT).max(NARROWEST_ROW_NUMBERS)
 }
 
-fn value_width(value: &Value) -> Pixels {
-    text_width(&cell_text(value), CODE_CHARACTER)
-}
-
 fn header_width(column: &Column) -> Pixels {
     text_width(&column.name, NAME_CHARACTER)
         + px(GAP_BEFORE_TYPE)
@@ -61,6 +57,8 @@ fn text_width(text: &str, character: f32) -> Pixels {
 
 #[cfg(test)]
 mod tests {
+    use datawicket_core::value::Value;
+
     use super::*;
 
     fn column(name: &str, type_name: &str) -> Column {
@@ -94,7 +92,7 @@ mod tests {
             ),
             ("a", vec!["x".repeat(5000).leak()], WIDEST),
         ] {
-            let widths = fitted_widths(&[column(name, "text")], &rows(&values));
+            let widths = fitted_widths(&[column(name, "text")], (&rows(&values), Nested::Written));
             let difference = (widths[0] - expected).abs();
             assert!(difference < px(0.5), "{name} {values:?} {widths:?}");
         }
@@ -105,10 +103,13 @@ mod tests {
         let mut texts = vec!["x"; 100];
         texts.push("much longer than all the others");
         let columns = [column("a", "text")];
-        assert_eq!(fitted_widths(&columns, &rows(&texts)), [px(66.8)]);
         assert_eq!(
-            fitted_widths(&columns, &rows(&texts)),
-            fitted_widths(&columns, &rows(&texts[..100]))
+            fitted_widths(&columns, (&rows(&texts), Nested::Written)),
+            [px(66.8)]
+        );
+        assert_eq!(
+            fitted_widths(&columns, (&rows(&texts), Nested::Written)),
+            fitted_widths(&columns, (&rows(&texts[..100]), Nested::Written))
         );
         assert!(has_enough_rows(&rows(&texts)));
         assert!(!has_enough_rows(&rows(&texts[..99])));

@@ -1,5 +1,6 @@
 mod access;
 mod on_postgres;
+mod scripts;
 mod suggestions;
 
 use std::time::Duration;
@@ -9,7 +10,7 @@ use datawicket_store::Connections as ConnectionStore;
 use gpui::{AppContext, Entity, Focusable, TestAppContext, VisualTestContext};
 use gpui_component::{Root, WindowExt};
 
-use super::{Access, Console, Page, results::Ending, run::Scope};
+use super::{Access, Console, Page, export::Subject, results::Ending, run::Scope};
 use crate::{
     actions,
     shell::{SavedTab, TabKind, View},
@@ -71,6 +72,11 @@ impl Open<'_> {
         wait_until(self.cx, |cx| {
             cx.update(|window, cx| window.has_active_dialog(cx))
         });
+    }
+
+    fn shows_results(&mut self) -> bool {
+        self.console
+            .read_with(self.cx, |console, _| console.shown.is_some())
     }
 
     fn has_problem(&mut self) -> bool {
@@ -231,7 +237,7 @@ fn an_export_never_moves_to_another_connection(cx: &mut TestAppContext) {
     open.run_all();
     open.wait_for_end();
     open.console.update_in(open.cx, |console, window, cx| {
-        console.export(&crate::grid::Csv, (window, cx));
+        console.export((&crate::grid::Csv, Subject::EveryRow), (window, cx));
     });
     open.cx.run_until_parked();
     open.switch_to(world.connections[1].id);
@@ -330,7 +336,7 @@ fn notices_have_a_page_that_opens_when_there_is_nothing_else(cx: &mut TestAppCon
 #[gpui::test]
 fn only_the_notices_on_screen_are_built(cx: &mut TestAppContext) {
     let world = World::new(&[Environment::Development]);
-    let mut open = open(&world, &"say hello;".repeat(300), cx);
+    let mut open = open(&world, "print hello 10100", cx);
     open.run_all();
     open.wait_for_end();
     open.cx.run_until_parked();
@@ -339,15 +345,15 @@ fn only_the_notices_on_screen_are_built(cx: &mut TestAppContext) {
     });
     assert_eq!(
         notices.item_count(),
-        201,
-        "200 notices and how many more there are"
+        10_001,
+        "10,000 notices and how many more there are"
     );
     assert!(notices.bounds_for_item(0).is_some());
     assert!(notices.bounds_for_item(150).is_none());
     notices.scroll_to_end();
     open.console.update(open.cx, |_, cx| cx.notify());
     open.cx.run_until_parked();
-    assert!(notices.bounds_for_item(200).is_some());
+    assert!(notices.bounds_for_item(10_000).is_some());
 }
 
 #[gpui::test]
@@ -360,7 +366,7 @@ fn an_export_reads_every_row_again_without_the_right_to_write(cx: &mut TestAppCo
     open.wait_for_end();
     let chosen = path.clone();
     open.console.update_in(open.cx, |console, window, cx| {
-        console.export(&crate::grid::Csv, (window, cx));
+        console.export((&crate::grid::Csv, Subject::EveryRow), (window, cx));
     });
     open.cx.run_until_parked();
     open.cx.simulate_new_path_selection(move |_| Some(chosen));

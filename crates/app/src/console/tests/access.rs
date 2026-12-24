@@ -1,6 +1,7 @@
 //! What may be sent, and when a person is asked first.
 
 use super::*;
+use crate::test_world::{connection, script_connection};
 
 #[gpui::test]
 fn production_starts_read_only_and_allows_writes_only_after_a_click(cx: &mut TestAppContext) {
@@ -147,23 +148,35 @@ fn a_new_name_changes_nothing_about_a_run(cx: &mut TestAppContext) {
     assert_eq!(open.access(), Some(Access::Writable));
 }
 
+/// The tab has the name of the new one.
 #[gpui::test]
-fn rows_of_a_connection_that_changed_stay_but_are_not_exported(cx: &mut TestAppContext) {
-    let world = World::new(&[Environment::Development]);
-    let folder = tempfile::TempDir::new().unwrap();
-    let path = folder.path().join("orders.csv");
-    let mut open = open(&world, "select 1", cx);
-    open.run_all();
-    open.wait_for_end();
-    open.change_environment(Environment::Production);
-    assert_eq!(open.cell_count(), 3);
-    open.console.update_in(open.cx, |console, window, cx| {
-        console.export(&crate::grid::Csv, (window, cx));
-    });
-    open.cx.run_until_parked();
-    open.cx.simulate_new_path_selection(move |_| Some(path));
-    open.wait_for_end();
-    assert_eq!(open.ran(), ["select 1"]);
+fn rows_leave_with_the_connection_they_came_from(cx: &mut TestAppContext) {
+    for connection in [connection, script_connection] {
+        let world = World::of(vec![connection(Environment::Development)]);
+        let mut open = open(&world, "select 1", cx);
+        let run = |open: &mut Open| {
+            open.run_all();
+            open.wait_for_end();
+            assert!(open.shows_results());
+        };
+        run(&mut open);
+        let mut changed = world.connections[0].clone();
+        changed.target.hosts[0].host = "elsewhere".to_owned();
+        world.save(changed);
+        let console = open.console.clone();
+        wait_until(open.cx, |cx| {
+            console.read_with(cx, |console, _| console.shown.is_none())
+        });
+
+        run(&mut open);
+        let saved = ConnectionStore::new(world.store.clone());
+        world
+            .block_on(saved.delete(world.connections[0].id))
+            .unwrap();
+        wait_until(open.cx, |cx| {
+            console.read_with(cx, |console, _| console.shown.is_none())
+        });
+    }
 }
 
 #[gpui::test]

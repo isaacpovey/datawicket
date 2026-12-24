@@ -25,9 +25,12 @@ use crate::{
     value::{sent_value, to_shell_text},
 };
 use change::WrittenChange;
+pub(crate) use change::written_collection;
 
 const TIME_LIMIT: Duration = Duration::from_secs(3);
 const SAMPLE: NonZeroU64 = NonZeroU64::MIN.saturating_add(19);
+/// Without a limit, a run does not keep the documents it read.
+const BYTE_LIMIT: NonZeroU64 = NonZeroU64::new(64 * 1024 * 1024).unwrap();
 const INDEX_OF_FIND: usize = 0;
 const INDEX_OF_COUNT: usize = 1;
 
@@ -37,14 +40,14 @@ impl Scripts {
         connected: Connected,
         request: PreviewRequest,
     ) -> Result<Preview, EngineError> {
-        let default_database = self.default_database();
-        let change = WrittenChange::of(&request.operation, default_database)
+        let default_database = self.database_of(request.database.clone())?;
+        let change = WrittenChange::of(&request.operation, &default_database)
             // JavaScript in a filter could do anything
             .filter(|change| filter_label(&change.filter).risk == Risk::Read);
         let Some(change) = change else {
             return Ok(unknown());
         };
-        let Some(source) = script(&change, default_database) else {
+        let Some(source) = script(&change, &default_database) else {
             return Ok(unknown());
         };
         let run = self.run(
@@ -52,16 +55,17 @@ impl Scripts {
             RunRequest {
                 tab: TabId::generate(),
                 source,
+                database: request.database,
                 limits: Limits {
                     rows: SAMPLE,
-                    bytes: None,
+                    bytes: Some(BYTE_LIMIT),
                     time: TIME_LIMIT,
                 },
                 read_only: true,
                 gate: request.gate,
                 cancel: CancellationToken::new(),
             },
-        );
+        )?;
         let found = Found::by(run).await?;
         let matched = match found.count {
             // It would make a document instead
@@ -136,6 +140,7 @@ impl Found {
                 | RunEvent::Started { .. }
                 | RunEvent::Columns(_)
                 | RunEvent::Rows(_)
+                | RunEvent::MoreItems(_)
                 | RunEvent::Result { .. }
                 | RunEvent::Print(_)
                 | RunEvent::Notice(_) => {}

@@ -34,7 +34,7 @@ impl Problem {
     pub fn other_connection() -> Self {
         Self::needs_attention(
             "Nothing was exported",
-            "These rows came from another connection, or it was changed since. Run the statement again first.",
+            "These rows came from another connection, or it was changed since. Run it again first.",
         )
     }
 
@@ -42,6 +42,13 @@ impl Problem {
         Self::needs_attention(
             "The run was stopped",
             "The settings of this connection were changed. Look at them before you run it again.",
+        )
+    }
+
+    pub fn database_changed() -> Self {
+        Self::needs_attention(
+            "The run was stopped",
+            "It was started in another database. Run it again for the one that is chosen now.",
         )
     }
 
@@ -78,11 +85,13 @@ impl Problem {
         let message = match error {
             ExportError::Run(RunError::Connection(ConnectionError::Engine(
                 EngineError::Refused(_),
-            ))) => "An export runs the statement again, and this one may change data.".to_owned(),
+            ))) => "An export runs this again, and it may change data.".to_owned(),
             ExportError::Run(error) => return Self::of_run(error).titled("Export failed"),
-            ExportError::File(_) | ExportError::NoRows | ExportError::Incomplete => {
-                sentence(&error.to_string())
-            }
+            ExportError::File(_)
+            | ExportError::NoRows
+            | ExportError::NoColumn
+            | ExportError::RepeatedField
+            | ExportError::Incomplete => sentence(&error.to_string()),
         };
         Self::failed("Export failed", message)
     }
@@ -115,7 +124,7 @@ fn of_engine(error: &EngineError) -> Problem {
         EngineError::Refused(Refusal::Denied | Refusal::NeedsApproval(_)) => {
             Problem::needs_attention(
                 "This tab is read only",
-                "The statement may change data. Click “Read only” to allow writes in this tab.",
+                "This may change data. Click “Read only” to allow writes in this tab.",
             )
         }
         EngineError::Query { message, code, .. } => {
@@ -123,7 +132,7 @@ fn of_engine(error: &EngineError) -> Problem {
                 .as_deref()
                 .map(|code| format!(" ({code})"))
                 .unwrap_or_default();
-            Problem::failed("The query failed", cut(message) + &code)
+            Problem::failed("The run failed", cut(message) + &code)
         }
         EngineError::AwsSessionExpired { profile } => Problem::needs_attention(
             "Your AWS session has expired",
@@ -152,9 +161,7 @@ fn of_engine(error: &EngineError) -> Problem {
         EngineError::Cancelled
         | EngineError::EditConflict
         | EngineError::Unsupported(_)
-        | EngineError::Driver(_) => {
-            Problem::failed("The query failed", sentence(&error.to_string()))
-        }
+        | EngineError::Driver(_) => Problem::failed("The run failed", sentence(&error.to_string())),
     }
 }
 

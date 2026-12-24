@@ -42,6 +42,7 @@ pub struct SavedTab {
     pub id: TabId,
     pub kind: TabKind,
     pub connection: Option<ConnectionId>,
+    pub database: Option<String>,
     pub text: Rope,
     /// The one ⌘S writes to.
     pub saved_query: Option<SavedQueryId>,
@@ -53,6 +54,7 @@ impl SavedTab {
             id: TabId::generate(),
             kind,
             connection: None,
+            database: None,
             text: Rope::new(),
             saved_query: None,
         }

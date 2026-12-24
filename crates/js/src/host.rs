@@ -53,6 +53,10 @@ pub struct HostCall {
 
 pub enum Reply {
     Value(Value),
+    /// Only for [`HostClass::result`]: some items of a list, which can be empty. The method is
+    /// called again for the next ones, once the reader has taken these, until it replies
+    /// [`Self::Undefined`].
+    Part(Vec<Value>),
     Object(Arc<dyn HostObject>),
     Undefined,
 }

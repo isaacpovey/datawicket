@@ -1,10 +1,7 @@
 use std::{cell::RefCell, path::PathBuf, pin::Pin, rc::Rc, sync::Arc};
 
 use datawicket_aws::{AwsError, AwsProfiles};
-use datawicket_core::{
-    connection::{Connection, ConnectionId},
-    engine::Language,
-};
+use datawicket_core::connection::{Connection, ConnectionId};
 use datawicket_runtime::{Connections, EngineRegistry};
 use datawicket_store::{Area, Checked, Connections as ConnectionStore, Store, StoreError};
 use datawicket_tunnel::Tunnels;
@@ -177,11 +174,8 @@ impl KnownConnections {
         self.tree.connection(id)
     }
 
-    pub fn using(&self, language: Language) -> impl Iterator<Item = &KnownConnection> {
-        self.tree
-            .connections
-            .iter()
-            .filter(move |connection| connection.engine.descriptor().language == language)
+    pub fn all(&self) -> &[KnownConnection] {
+        &self.tree.connections
     }
 }
 

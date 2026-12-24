@@ -30,7 +30,7 @@ impl Opened<'_> {
     }
 
     #[track_caller]
-    fn wait_for_found(&mut self, expected: &[&str]) {
+    pub fn wait_for_found(&mut self, expected: &[&str]) {
         let expected = expected.iter().map(|row| (*row).to_owned()).collect();
         self.wait_for(Self::found, &Some(expected));
     }
@@ -163,7 +163,7 @@ fn a_table_opens_in_a_console_that_runs_nothing(cx: &mut TestAppContext) {
 }
 
 /// What a server answers about one table with a column "status".
-fn names_of(name: &str) -> CompletionData {
+pub fn names_of(name: &str) -> CompletionData {
     CompletionData {
         objects: vec![CompletionObject {
             object: table(name).object,
@@ -434,7 +434,7 @@ fn the_selection_stays_on_a_query_that_gets_another_name(cx: &mut TestAppContext
 }
 
 impl Opened<'_> {
-    fn record_run(&mut self, (connection, source): (ConnectionId, &str)) {
+    pub fn record_run(&mut self, (connection, source): (ConnectionId, &str)) {
         let entry = HistoryEntry {
             connection,
             agent: None,

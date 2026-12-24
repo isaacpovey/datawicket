@@ -1,5 +1,6 @@
 use std::{
     collections::BTreeSet,
+    iter,
     ops::Range,
     sync::{Arc, Mutex},
     time::Duration,
@@ -12,9 +13,9 @@ use datawicket_core::{
     connection::{Connection, EngineId, TabId},
     edit::{PlannedEdit, RowEdit},
     engine::{
-        Column, ConnectRequest, EditRequest, Engine, EngineDescriptor, EngineError, IamRegion,
-        Language, ParsedUrl, Prepared, Preview, PreviewRequest, RunEvent, RunHandle, RunRequest,
-        RunSummary, ServerInfo, Session, SpecError,
+        Column, ConnectRequest, DatabaseChoice, EditRequest, Engine, EngineDescriptor, EngineError,
+        IamRegion, Language, ParsedUrl, Prepared, Preview, PreviewRequest, Returned, Returns,
+        RunEvent, RunHandle, RunRequest, RunSummary, ServerInfo, Session, SpecError,
     },
     operation::{Operation, Risk, Trait},
     value::Value,
@@ -25,9 +26,12 @@ use tokio::sync::{mpsc, watch};
 pub struct FakeDatabase {
     /// Everything that got past the gate, and whether it was sent read only.
     pub ran: Mutex<Vec<(String, bool)>>,
+    /// The one each run asked for.
+    pub databases: Mutex<Vec<Option<String>>>,
     pub closed_tabs: Mutex<Vec<TabId>>,
     pub cancelled: Mutex<usize>,
-    /// While it is set, no connection opens, and `linger` does not stop after it was cancelled.
+    /// While it is set, no connection opens, `hold` does not end, and `linger` does not stop after
+    /// it was cancelled.
     pub is_slow: watch::Sender<bool>,
     pub catalog: Mutex<Vec<CatalogObject>>,
     /// What it answers about names. An error until there is something.
@@ -75,6 +79,8 @@ pub struct FakeEngine {
 }
 
 impl FakeEngine {
+    pub const SCRIPTS: &str = "scripts";
+
     pub fn new(database: Arc<FakeDatabase>) -> Self {
         Self {
             database,
@@ -88,7 +94,23 @@ impl FakeEngine {
                 sign_ins: &[],
                 routes: &[],
                 iam_region: IamRegion::Used,
+                returns: Returns::Rows,
+                databases: DatabaseChoice::OnePerConnection,
             },
+        }
+    }
+
+    pub fn for_scripts(database: Arc<FakeDatabase>) -> Self {
+        let engine = Self::new(database);
+        Self {
+            descriptor: EngineDescriptor {
+                id: EngineId(Self::SCRIPTS.to_owned()),
+                language: Language::JavaScript,
+                returns: Returns::Documents,
+                databases: DatabaseChoice::OnePerRun { default: "test" },
+                ..engine.descriptor
+            },
+            ..engine
         }
     }
 }
@@ -138,7 +160,10 @@ impl Engine for FakeEngine {
     }
 
     fn statements(&self, source: &str) -> Vec<Range<usize>> {
-        split(source)
+        match self.descriptor.returns {
+            Returns::Rows => split(source),
+            Returns::Documents => iter::once(0..source.len()).collect(),
+        }
     }
 
     async fn connect(&self, _: ConnectRequest) -> Result<Arc<dyn Session>, EngineError> {
@@ -171,6 +196,12 @@ async fn perform(
     let mut returned = 0;
     for (index, range) in split(&request.source).into_iter().enumerate() {
         let start = range.start;
+        if let Some(said) = said_by_script(&request.source[range.clone()]) {
+            for event in said {
+                events.send(event).await.ok();
+            }
+            continue;
+        }
         let operation = operation(&request.source[range]);
         if request.cancel.is_cancelled() {
             return Err(EngineError::Cancelled);
@@ -179,11 +210,12 @@ async fn perform(
         let source = operation.source.clone();
         let sent = (source.clone(), request.read_only);
         database.ran.lock().unwrap().push(sent);
-        let mut affected = None;
+        let (mut affected, mut found) = (None, None);
         events
             .send(RunEvent::Started { index, operation })
             .await
             .unwrap();
+        end_early(database, request, (&source, start)).await?;
         match source.split(' ').next() {
             Some("select") => {
                 let has_limit = request.limits.rows.get() <= 1_000;
@@ -193,29 +225,76 @@ async fn perform(
                     events.send(event).await.ok();
                 }
             }
+            Some("find") => found = Some(one_document()),
             Some("say") => events.send(RunEvent::Notice(source)).await.unwrap(),
-            Some("fail") => {
-                return Err(EngineError::Query {
-                    message: "no such column".to_owned(),
-                    code: Some("42703".to_owned()),
-                    position: Some(start + "fail ".len()),
-                });
-            }
-            Some(word @ ("wait" | "linger")) => {
-                request.cancel.cancelled().await;
-                return Err(database.stop(word).await);
-            }
             _ => affected = Some(5),
         }
         let done = RunEvent::OperationDone {
             index,
             affected,
-            returned: None,
+            returned: found,
             took: Duration::from_millis(1),
         };
         events.send(done).await.ok();
     }
     Ok(returned)
+}
+
+async fn end_early(
+    database: &FakeDatabase,
+    request: &RunRequest,
+    (source, start): (&str, usize),
+) -> Result<(), EngineError> {
+    match source.split(' ').next() {
+        Some("fail") => Err(EngineError::Query {
+            message: "no such column".to_owned(),
+            code: Some("42703".to_owned()),
+            position: Some(start + "fail ".len()),
+        }),
+        Some("hold") => {
+            database.while_slow().await;
+            Ok(())
+        }
+        Some(word @ ("wait" | "linger")) => {
+            request.cancel.cancelled().await;
+            Err(database.stop(word).await)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// What a script does without asking the database.
+fn said_by_script(words: &str) -> Option<Vec<RunEvent>> {
+    let left = |label: &str, value| {
+        let label = label.to_owned();
+        Some(vec![RunEvent::Result { label, value }])
+    };
+    let words: Vec<_> = words.split(' ').collect();
+    match words[..] {
+        ["print", text] => Some(vec![RunEvent::Print(text.to_owned())]),
+        ["print", text, times] => {
+            let print = RunEvent::Print(text.to_owned());
+            Some(vec![print; times.parse().unwrap()])
+        }
+        ["leave", label] => left(label, Value::Int32(7)),
+        ["leave", label, count] => left(label, documents(count.parse().unwrap())),
+        _ => None,
+    }
+}
+
+fn document(id: i32) -> Value {
+    Value::Document(vec![("_id".to_owned(), Value::Int32(id))])
+}
+
+fn one_document() -> Returned {
+    Returned {
+        count: 1,
+        values: vec![document(0)],
+    }
+}
+
+fn documents(count: i32) -> Value {
+    Value::Array((0..count).map(document).collect())
 }
 
 fn answer(rows: u64) -> [RunEvent; 2] {
@@ -303,6 +382,8 @@ impl Session for FakeSession {
         let (sender, events) = mpsc::channel(8);
         let database = Arc::clone(&self.0);
         tokio::spawn(async move {
+            let asked = request.database.clone();
+            database.databases.lock().unwrap().push(asked);
             let finished = perform(&database, &request, &sender)
                 .await
                 .map(|returned| RunSummary {

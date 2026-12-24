@@ -35,6 +35,8 @@ pub trait View {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Content {
     pub connection: Option<ConnectionId>,
+    /// Where the text runs, when the connection reaches more than one.
+    pub database: Option<String>,
     pub text: Rope,
     pub saved_query: Option<SavedQueryId>,
 }

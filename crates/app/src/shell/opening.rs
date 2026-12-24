@@ -3,12 +3,12 @@
 use datawicket_core::{
     catalog::ObjectRef,
     connection::{ConnectionId, TabId},
-    engine::Language,
+    engine::DatabaseChoice,
 };
 use datawicket_store::{History, HistoryId, SavedQueryId};
 use gpui::{
-    AppContext, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement, Subscription,
-    Window,
+    App, AppContext, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement,
+    Subscription, Window,
 };
 
 use super::{
@@ -176,12 +176,16 @@ impl Shell {
         (window, cx): (&mut Window, &mut Context<Self>),
     ) {
         match (&found.target, found.open_as) {
-            (Target::Object(connection, _) | Target::Connection(connection), OpenAs::Console) => {
+            (Target::Object(connection, object), OpenAs::Console) => {
                 let console = SavedTab {
                     connection: Some(*connection),
+                    database: self.database_of((*connection, object), cx),
                     ..SavedTab::new(TabKind::Console)
                 };
                 self.open_tab(&console, (window, cx));
+            }
+            (Target::Connection(connection), OpenAs::Console) => {
+                self.open_text((*connection, ""), (window, cx));
             }
             (Target::Object(connection, object), OpenAs::Usual) => {
                 self.open_object((*connection, object), (window, cx));
@@ -200,6 +204,19 @@ impl Shell {
             }
             (Target::SavedQuery(query), _) => self.open_saved_query(*query, (window, cx)),
             (Target::Run(run), _) => self.open_run(*run, (window, cx)),
+        }
+    }
+
+    /// Where a run has to start to find it, on engines where it can choose.
+    fn database_of(
+        &self,
+        (connection, object): (ConnectionId, &ObjectRef),
+        cx: &App,
+    ) -> Option<String> {
+        let known = self.services.known.read(cx).find(connection)?;
+        match known.engine.descriptor().databases {
+            DatabaseChoice::OnePerConnection => None,
+            DatabaseChoice::OnePerRun { .. } => object.path.first().cloned(),
         }
     }
 
@@ -233,7 +250,7 @@ impl Shell {
             return;
         };
         let known = self.services.known.read(cx);
-        let has_choice = known.using(Language::Sql).nth(1).is_some();
+        let has_choice = known.all().len() > 1;
         match query.connection.or_else(|| only_connection(known)) {
             None if has_choice => self.search(LookFor::ConnectionFor(id), (window, cx)),
             connection => self.open_query_on((id, connection), (window, cx)),

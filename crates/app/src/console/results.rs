@@ -10,12 +10,13 @@ use super::run_error::RunError;
 
 /// Statements after these still run, but have no tab of their own.
 pub const MOST_TABS: usize = 50;
-const MOST_NOTICES: usize = 200;
+const MOST_NOTICES: usize = 10_000;
 const NOTICE_CHARACTERS: usize = 2_000;
 
 #[derive(Debug, Default)]
 pub struct Results {
     pub statements: Vec<Statement>,
+    /// Every line that a script printed is one.
     pub notices: Vec<String>,
     /// How many notices there were, also when not all of them are kept.
     pub notice_count: usize,
@@ -65,19 +66,15 @@ impl Results {
             }
             RunEvent::Columns(columns) => self.add(Some(columns), vec![]),
             RunEvent::Rows(rows) => self.add(None, rows),
-            RunEvent::Result { value, .. } => {
-                let is_first = self
-                    .last()
-                    .is_some_and(|statement| !matches!(statement.returned, Returned::Rows(_)));
-                let columns = is_first.then(document_column);
-                self.add(columns, as_rows(value))
+            // Only scripts have them, and those are shown by `Script`.
+            RunEvent::Result { .. } | RunEvent::MoreItems(_) => None,
+            RunEvent::Notice(text) => {
+                self.notice(&text);
+                None
             }
-            RunEvent::Print(text) | RunEvent::Notice(text) => {
-                self.notice_count += 1;
-                if self.notices.len() < MOST_NOTICES {
-                    self.notices
-                        .push(text.chars().take(NOTICE_CHARACTERS).collect());
-                }
+            // One call can print a whole file.
+            RunEvent::Print(text) => {
+                text.split('\n').for_each(|line| self.notice(line));
                 None
             }
             RunEvent::OperationDone { affected, took, .. } => {
@@ -95,6 +92,13 @@ impl Results {
                 });
                 None
             }
+        }
+    }
+
+    fn notice(&mut self, text: &str) {
+        self.notice_count += 1;
+        if self.notices.len() < MOST_NOTICES {
+            self.notices.push(cut(text));
         }
     }
 
@@ -173,20 +177,11 @@ impl From<RunError> for Ending {
     }
 }
 
-/// Documents have no columns in common, so each one fills a single cell.
-pub fn document_column() -> Vec<Column> {
-    vec![Column {
-        name: "document".to_owned(),
-        type_name: String::new(),
-    }]
-}
-
-/// One for each item of a list, and one for anything else.
-pub fn as_rows(result: Value) -> Vec<Vec<Value>> {
-    let Value::Array(items) = result else {
-        return vec![vec![result]];
-    };
-    items.into_iter().map(|item| vec![item]).collect()
+fn cut(text: &str) -> String {
+    match text.char_indices().nth(NOTICE_CHARACTERS) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_owned(),
+    }
 }
 
 #[cfg(test)]
@@ -216,13 +211,6 @@ mod tests {
             affected,
             took: Duration::from_millis(3),
             returned: None,
-        }
-    }
-
-    fn result(value: Value) -> RunEvent {
-        RunEvent::Result {
-            label: String::new(),
-            value,
         }
     }
 
@@ -300,36 +288,32 @@ mod tests {
     }
 
     #[test]
-    fn what_a_script_leaves_is_rows_with_one_cell() {
-        // Told after everything the script did, whether that read or wrote
-        for affected in [None, Some(1)] {
-            let mut results = after([started("db.orders"), done(affected)]);
-            let list = Value::Array(vec![Value::Int32(1), Value::Int32(2)]);
-            let first = results.take(result(list)).unwrap();
-            assert_eq!(first.columns, Some(document_column()));
-            assert_eq!(first.rows, [[Value::Int32(1)], [Value::Int32(2)]]);
-            let second = results.take(result(Value::Null)).unwrap();
-            assert_eq!(second.columns, None);
-            assert_eq!(second.rows, [[Value::Null]]);
-            assert_eq!(results.statements[0].returned, Returned::Rows(3));
-        }
-    }
-
-    #[test]
     fn a_flood_of_statements_and_notices_is_cut_short_and_says_so() {
         let results = after(
             (0..MOST_TABS + 1)
                 .flat_map(|_| [started("select"), RunEvent::Columns(columns())])
                 .chain([RunEvent::Rows(rows(2))])
-                .chain([result(Value::Null)])
-                .chain((0..500).map(|_| RunEvent::Notice("é".repeat(5_000)))),
+                .chain((0..MOST_NOTICES + 300).map(|_| RunEvent::Notice("é".repeat(5_000)))),
         );
         assert_eq!(results.statements.len(), MOST_TABS);
         assert!(results.has_hidden_statements());
-        assert_eq!(results.rows(), 3);
+        assert_eq!(results.rows(), 2);
         assert_eq!(results.notices.len(), MOST_NOTICES);
-        assert_eq!(results.notices[0].chars().count(), NOTICE_CHARACTERS);
-        assert_eq!(results.notice_count, 500);
+        assert_eq!(results.notices[0].chars().count(), NOTICE_CHARACTERS + 1);
+        assert_eq!(results.hidden_notices(), 300);
+    }
+
+    #[test]
+    fn every_printed_line_counts() {
+        let results = after([
+            RunEvent::Print("a\n\nb".to_owned()),
+            RunEvent::Print("c\n".repeat(MOST_NOTICES)),
+        ]);
+        assert_eq!(results.notices[..4], ["a", "", "b", "c"]);
+        assert_eq!(results.notices.len(), MOST_NOTICES);
+        assert_eq!(results.hidden_notices(), 4);
+        let notice = after([RunEvent::Notice("a\nb".to_owned())]);
+        assert_eq!(notice.notices, ["a\nb"]);
     }
 
     #[test]

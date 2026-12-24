@@ -63,7 +63,7 @@ impl Production<'_> {
             console.link.as_ref().unwrap().runner.dangers(prepare)
         });
         let answer = self.runtime.block_on(answer).unwrap();
-        answer.unwrap().unwrap()
+        answer.unwrap().unwrap().changes()
     }
 }
 

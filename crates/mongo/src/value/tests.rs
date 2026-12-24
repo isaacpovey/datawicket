@@ -8,7 +8,9 @@ use proptest::{collection::vec, prelude::*};
 use time::{Date, OffsetDateTime, Time, macros::datetime};
 use uuid::Uuid;
 
-use super::{MAX_DEPTH, ValueError, to_bson, to_shell_text, to_value};
+use super::{
+    MAX_DEPTH, ValueError, field_name_text, to_bson, to_extended_json, to_shell_text, to_value,
+};
 
 /// A value as the server sends it: its type byte and its payload.
 type Element = (u8, Vec<u8>);
@@ -489,4 +491,81 @@ fn shell_text_shows_the_scope_of_code() {
         to_shell_text(&read(holder.as_bytes()).unwrap()).as_deref(),
         Ok(r#"{ f: Code("a", { a: NumberLong("1") }) }"#)
     );
+}
+
+#[test]
+fn field_names_are_quoted_only_when_they_have_to_be() {
+    for (name, expected) in [
+        ("userId", "userId"),
+        ("$set", "$set"),
+        ("shipping.method", "\"shipping.method\""),
+        ("0", "\"0\""),
+        ("it's", "\"it's\""),
+    ] {
+        assert_eq!(field_name_text(name), expected);
+    }
+}
+
+#[test]
+fn extended_json_keeps_types_order_and_repeated_names() {
+    let field = |name: &str, value| (name.to_owned(), value);
+    let document = Value::Document(vec![
+        field("b", Value::Int32(1)),
+        field("2", Value::Int64(5_000_000_000)),
+        field("b", Value::Array(vec![Value::Null, Value::Bool(true)])),
+    ]);
+    for (value, expected) in [
+        (document, r#"{"b": 1, "2": 5000000000, "b": [null, true]}"#),
+        (Value::Double(5.0), "5.0"),
+        (Value::Double(2184.5), "2184.5"),
+        (Value::Double(f64::NAN), r#"{"$numberDouble":"NaN"}"#),
+        (
+            Value::Double(f64::NEG_INFINITY),
+            r#"{"$numberDouble":"-Infinity"}"#,
+        ),
+        (
+            Value::Decimal("1.50".to_owned()),
+            r#"{"$numberDecimal":"1.50"}"#,
+        ),
+        (Value::Text("a\"b".to_owned()), r#""a\"b""#),
+        (
+            Value::TimestampTz(datetime!(2026-02-04 09:30:00.5 UTC)),
+            r#"{"$date":"2026-02-04T09:30:00.5Z"}"#,
+        ),
+        (
+            Value::TimestampTz(datetime!(1969-12-31 23:59:59 UTC)),
+            r#"{"$date":{"$numberLong":"-1000"}}"#,
+        ),
+        (
+            Value::ObjectId([10; 12]),
+            r#"{"$oid":"0a0a0a0a0a0a0a0a0a0a0a0a"}"#,
+        ),
+        (
+            Value::Uuid(Uuid::from_bytes([1; 16])),
+            r#"{"$binary":{"base64":"AQEBAQEBAQEBAQEBAQEBAQ==","subType":"04"}}"#,
+        ),
+    ] {
+        assert_eq!(to_extended_json(&value), expected);
+    }
+}
+
+#[test]
+fn extended_json_names_the_types_that_only_mongodb_has() {
+    for (value, expected) in [
+        (tagged("minKey", ""), r#"{"$minKey":1}"#),
+        (
+            Value::Array(vec![tagged("function", "function")]),
+            r#"["function"]"#,
+        ),
+        (
+            tagged("timestamp", "7:1"),
+            r#"{"$timestamp":{"t":7,"i":1}}"#,
+        ),
+        (
+            tagged("regex", "/^a/i"),
+            r#"{"$regularExpression":{"pattern":"^a","options":"i"}}"#,
+        ),
+    ] {
+        assert_eq!(to_extended_json(&value), expected);
+    }
 }

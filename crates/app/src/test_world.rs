@@ -57,12 +57,16 @@ pub struct World {
 
 impl World {
     pub fn new(environments: &[Environment]) -> Self {
+        Self::of(environments.iter().map(|it| connection(*it)).collect())
+    }
+
+    pub fn of(connections: Vec<Connection>) -> Self {
         let database = Arc::new(FakeDatabase::default());
-        let engine = Arc::new(FakeEngine::new(Arc::clone(&database)));
-        Self::with_engine(
-            environments.iter().map(|it| connection(*it)).collect(),
-            (database, engine),
-        )
+        let engines: Vec<Arc<dyn Engine>> = vec![
+            Arc::new(FakeEngine::new(Arc::clone(&database))),
+            Arc::new(FakeEngine::for_scripts(Arc::clone(&database))),
+        ];
+        Self::with_engines(connections, (database, engines))
     }
 
     pub fn with_engine(
@@ -266,6 +270,14 @@ pub fn press_and_release(cx: &mut VisualTestContext, key: &'static str) {
     cx.simulate_keystrokes(key);
     let keystroke = Keystroke::parse(key).unwrap();
     cx.simulate_event(KeyUpEvent { keystroke });
+}
+
+/// To a server that runs scripts instead of statements.
+pub fn script_connection(environment: Environment) -> Connection {
+    Connection {
+        engine: EngineId(FakeEngine::SCRIPTS.to_owned()),
+        ..connection(environment)
+    }
 }
 
 pub fn connection(environment: Environment) -> Connection {

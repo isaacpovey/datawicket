@@ -177,6 +177,7 @@ async fn a_preview_only_reads_whatever_the_gate_allows() {
     let change = attempt_on(&*session, "db.runs.deleteMany({ a: 1 })").await;
     let request = PreviewRequest {
         operation: change.asked.into_iter().next().unwrap(),
+        database: None,
         gate: Arc::new(Allowing::default()),
     };
     let refused = session.preview(request).await;

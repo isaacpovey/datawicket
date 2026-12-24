@@ -128,6 +128,16 @@ impl PostgresSession {
     }
 }
 
+/// A connection cannot leave the database it was opened in.
+fn stay_in_database(chosen: Option<&str>) -> Result<(), EngineError> {
+    match chosen {
+        None => Ok(()),
+        Some(_) => Err(EngineError::Unsupported(
+            "choosing a database for one run".to_owned(),
+        )),
+    }
+}
+
 #[async_trait]
 impl Session for PostgresSession {
     async fn server(&self) -> Result<ServerInfo, EngineError> {
@@ -186,6 +196,7 @@ impl Session for PostgresSession {
     }
 
     async fn run(&self, request: RunRequest) -> Result<RunHandle, EngineError> {
+        stay_in_database(request.database.as_deref())?;
         let channel = Channel::open().await.or(Err(EngineError::Lost))?;
         let run = TabRun {
             request,
@@ -202,6 +213,7 @@ impl Session for PostgresSession {
     }
 
     async fn preview(&self, request: PreviewRequest) -> Result<Preview, EngineError> {
+        stay_in_database(request.database.as_deref())?;
         let deadline = Instant::now() + preview::TIME_LIMIT;
         let preview =
             async |client: &mut Client| preview::preview(client, (&request, deadline)).await;
