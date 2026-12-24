@@ -6,7 +6,7 @@ use datawicket_core::{
 };
 use datawicket_js::{ScanOutcome, static_scan};
 
-const HIGH: [&str; 11] = [
+const HIGH: [&str; 12] = [
     "$out",
     "adminCommand",
     "createCollection",
@@ -16,6 +16,7 @@ const HIGH: [&str; 11] = [
     "dropDatabase",
     "dropIndex",
     "dropIndexes",
+    "mapReduce",
     "renameCollection",
     "runCommand",
 ];

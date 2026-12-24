@@ -341,6 +341,7 @@ async fn a_script_gets_a_guess_before_it_runs() {
             BTreeSet::new(),
         ),
         ("db.runCommand({ ping: 1 })", High, BTreeSet::new()),
+        ("db.carts.mapReduce(a, b)", High, BTreeSet::new()),
         ("db.carts['dr' + 'op']()", High, not_understood.clone()),
         ("db.carts['\\x64rop']()", High, not_understood),
     ];

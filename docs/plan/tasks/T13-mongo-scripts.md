@@ -12,7 +12,7 @@ mongosh-style JavaScript that runs real operations, each one labelled and checke
 - `db.<collection>`, `db["name"]`, `db.getCollection()`, `db.getSiblingDB()`.
 - Collection methods in the table in `02-security.md`, with mongosh's argument order and return shapes (`acknowledged`, `insertedId`, `matchedCount`).
 - Cursors run when first read: `sort`, `limit`, `skip`, `project`, `hint`, `collation`, `maxTimeMS`, `toArray`, `forEach`, `map`, `next`, `hasNext`, `count`, `explain`, `for … of`. An `aggregate` that ends in `$out` or `$merge` runs at once, as in mongosh.
-- `print`, `printjson`, and all the BSON types.
+- `print`, `printjson`, and the BSON types. A script can make every type except the two that mongosh cannot make either, `undefined` and `DBPointer`.
 - `db` is the connection's database, or `test`.
 - An option we do not know throws. It is never ignored.
 - Methods we do not support throw an error naming the method, and what to use instead when there is one.
@@ -24,16 +24,20 @@ mongosh-style JavaScript that runs real operations, each one labelled and checke
 - `prepare` uses the static scan. `ProvenSafe` gives one Read operation and `complete: false`. `MayExceed` gives the highest risk of the methods it names, or High if a method name is computed.
 - Read-only refuses anything above Read before sending it.
 - `Limits::time` sets `maxTimeMS`, with a second to spare. Cancel stops the script and kills the operation on the server by its comment, which is a unique run id. `Finished` comes after that.
-- `Limits::rows` is for each result, and `Limits::bytes` for everything the run shows.
-- A script has at most 20 cursors open, and the scripts of a session use at most 3 of its 5 connections.
-- An operation that was stopped has no `OperationDone`, and may have written. A cursor that was still open has one before `Finished`, with what was read.
+- `Limits::rows` is for each result, and `Limits::bytes` for all results and printed text together. What operations returned has its own limit of 64 MiB for the run, whatever `Limits` says.
+- A script has at most 20 cursors open, with those that its own commands opened, and those are closed before `Finished`. Cursors that nobody read yet hold no more than 64 MiB of filters and sources together.
+- The scripts of a session use at most 3 of its 5 connections.
+- An operation that failed or was stopped has no `OperationDone`, and may have written. The exception is one that is known to have written something, such as the first of an `insertMany`'s commands: it has one, with that number. A cursor that was still open has one before `Finished`, with what was read.
+- A slow reader holds the script back, but not its end. Once a run is cancelled, events that do not fit in the channel are dropped, and `Finished` says `Cancelled`.
 - `insertMany` and `bulkWrite` are one operation, however many commands they take.
 
 **Preview**: for `updateOne/Many` and `deleteOne/Many` with literal arguments: `countDocuments` and a sample of 20. "After" is shown for `$set`, `$unset` and `$inc`; otherwise show the update itself.
 - The source is read as data and never run. The two reads run as a read-only script, so they pass the same labels, gate and limits.
-- `Matched::Unknown` for anything else, for a filter that runs JavaScript, for an upsert that matches nothing, and after 3 seconds.
+- `Matched::Unknown` for anything else, for a filter that runs JavaScript, for an upsert that matches nothing, for a filter or an option that we do not know or the server refuses, and when the count is not there after 3 seconds. The sample is still shown if it came in time.
+- A field that the server would refuse to change shows the update itself.
+- The reads are refused when they would run the JavaScript of a view.
 
-**Edits**: filter on `_id` and the old value and type of each changed field, without the collection's collation. A filter on the field itself would also match inside arrays, so this compares in `$expr`. `null` as the old value also stands for a field that is not there. One transaction on a replica set. Without one, apply in order and stop at the first conflict, saying how many were saved.
+**Edits**: filter on `_id` and the old value and type of each changed field, without the collection's collation. A filter on the field itself would also match inside arrays, so this compares in `$expr`. `null` as the old value also stands for a field that is not there, as long as it could be put there. Known limit: the type of a number inside an object or array is not compared, so `{ n: 1 }` and `{ n: 1.0 }` are the same old value. One transaction on a replica set. Without one, apply in order and stop at the first conflict, saying how many were saved.
 
 ## Done when
 

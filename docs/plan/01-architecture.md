@@ -60,7 +60,7 @@ They live in [`crates/core`](../../crates/core) and [`crates/access`](../../crat
 | `AgentIdentity` | Who an agent is, as proved by macOS |
 | `Operation` | One thing the database will do, with a `Risk` and facts about it |
 | `Gate` | Asked before each operation is sent |
-| `RunEvent` | Stream of columns, rows, documents, output, named results and timings. `OperationDone` holds how many values an operation returned, and the values until the run has kept 64 MiB |
+| `RunEvent` | Stream of columns, rows, documents, output, named results and timings. For an operation of a MongoDB script, `OperationDone` also holds how many values the script got, and the values themselves until the run has kept 64 MiB |
 | `Value` | One cell or field, with no loss of precision |
 | `Access` | Chain of rules that decides for agents |
 
@@ -114,8 +114,8 @@ People and agents take the same path with different gates:
 - `Session::browse` is given no gate, and a filter can hold JavaScript in `$where`, `$function` or `$accumulator`. So each page is labelled, and only a `Read` is sent. The pipeline of a view can hold it too, and the server then ignores `maxTimeMS`. So the pipelines behind a view are read first, and a view with JavaScript is neither browsed nor sampled.
 - A page sorted by a field other than `_id` is sorted by a key that the server works out for each document. A filter's `$gt` only finds values of one type, so paging with it would skip every other type. The price is that no index helps: a page of a million documents takes about a second.
 
-- A script runs in `datawicket-js`. Each method builds one command document. The label, the gate and the server all get that same document, so there is no second description of the work that could be wrong.
-- Every command of a run carries a comment that is unique to it. When the run ends in any way, what still has that comment on the server is killed.
+- A script runs in `datawicket-js`. Each method builds the commands it needs: one, or several for a large `insertMany` or a `bulkWrite`. The label, the gate and the server all get those same documents, so there is no second description of the work that could be wrong. What the commands of one method do is one operation, with the highest of their labels.
+- Every command of a run carries a comment that is unique to it. When the run ends while the server still works on one of them, however it ends, that work is found by the comment and killed. Cursors that the script left open are closed. If the server does not stop within 5 seconds, or does not let us stop it, the connections are dropped.
 - A preview is a script that we write from the parsed arguments. It runs read-only and through the gate, like any other script.
 - Edits use a transaction on a replica set or through `mongos`. A single server has none, so there `PartlySaved` says how many were saved.
 
