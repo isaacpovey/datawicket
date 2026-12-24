@@ -1,7 +1,7 @@
 mod access;
 mod answers;
 mod consent;
-mod database;
+pub(crate) mod database;
 mod endings;
 mod floods;
 mod listing;
@@ -9,4 +9,4 @@ mod places;
 mod previews;
 mod questions;
 mod rules;
-mod scene;
+pub(crate) mod scene;

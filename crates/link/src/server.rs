@@ -1,9 +1,8 @@
-use std::{io, path::Path, sync::Arc, time::Duration};
+use std::{io, path::Path, time::Duration};
 
 use datawicket_core::agent::Caller;
 use tokio::{
     net::{UnixListener, UnixStream},
-    sync::{OwnedSemaphorePermit, Semaphore},
     task::spawn_blocking,
     time::timeout,
 };
@@ -11,13 +10,12 @@ use tokio::{
 use crate::{
     error::{IdentityError, LinkError},
     identity::{BRIDGE_NAME, Peer, TrustedBridge, own_team},
+    places::{Place, Places},
     platform::macos::AuditToken,
     socket::{listen, socket_folder},
     stream::{AgentStream, StreamParts},
 };
 
-/// Each connection holds two open files, and macOS gives an app 256 unless it asks for more.
-const MOST_CONNECTIONS: usize = 64;
 const LONGEST_IDENTIFICATION: Duration = Duration::from_secs(5);
 
 /// Listens for `datawicket-mcp`, the bridge that agents start.
@@ -25,7 +23,7 @@ const LONGEST_IDENTIFICATION: Duration = Duration::from_secs(5);
 pub struct LinkServer {
     listener: UnixListener,
     trusted: TrustedBridge,
-    slots: Arc<Semaphore>,
+    places: Places,
 }
 
 /// Lets tests use a socket and a bridge of their own.
@@ -51,7 +49,7 @@ impl LinkServer {
         Ok(Self {
             listener: UnixListener::from_std(listen(folder)?)?,
             trusted,
-            slots: Arc::new(Semaphore::new(MOST_CONNECTIONS)),
+            places: Places::new(),
         })
     }
 
@@ -59,11 +57,10 @@ impl LinkServer {
     pub async fn accept(&self) -> io::Result<NewConnection> {
         loop {
             let (socket, _) = self.listener.accept().await?;
-            let slot = Arc::clone(&self.slots).try_acquire_owned();
-            if let (Ok(slot), Ok(process)) = (slot, AuditToken::of_peer(&socket)) {
+            if let (Some(place), Ok(process)) = (self.places.take(), AuditToken::of_peer(&socket)) {
                 return Ok(NewConnection {
                     socket,
-                    slot,
+                    place,
                     peer: Peer {
                         process,
                         trusted: self.trusted.clone(),
@@ -88,7 +85,7 @@ fn own_bridge() -> Result<TrustedBridge, LinkError> {
 /// A caller that has not been identified. Nothing it sent has been read.
 pub struct NewConnection {
     socket: UnixStream,
-    slot: OwnedSemaphorePermit,
+    place: Place,
     peer: Peer,
 }
 
@@ -101,18 +98,24 @@ pub struct AgentConnection {
 impl NewConnection {
     /// Hangs up when it fails.
     pub async fn identify(self) -> Result<AgentConnection, IdentityError> {
-        let Self { socket, slot, peer } = self;
-        // The slot goes along, so checks that got stuck still count towards the limit.
-        let identifying = spawn_blocking(move || peer.identify().map(|agent| (agent, slot)));
-        let (agent, slot) = timeout(LONGEST_IDENTIFICATION, identifying)
+        let Self {
+            socket,
+            place,
+            peer,
+        } = self;
+        // The place goes along, so checks that got stuck still count towards the limit.
+        let identifying = spawn_blocking(move || peer.identify().map(|agent| (agent, place)));
+        let (agent, place) = timeout(LONGEST_IDENTIFICATION, identifying)
             .await
             .or(Err(IdentityError::TookTooLong))???;
+        let place = place.of(&agent.caller.identity);
+        let place = place.ok_or(IdentityError::TooManyConnections)?;
         Ok(AgentConnection {
             caller: agent.caller,
             stream: AgentStream::new(StreamParts {
                 socket,
                 watch: agent.watch,
-                slot,
+                place,
             })?,
         })
     }

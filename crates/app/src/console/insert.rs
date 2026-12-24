@@ -1,8 +1,8 @@
 use std::fmt::{self, Write};
 
-use datawicket_core::{engine::Column, value::Value};
+use datawicket_core::{engine::Column, text::write_text, value::Value};
 
-use crate::grid::{RowFormat, RowOf, write_text};
+use crate::grid::{RowFormat, RowOf};
 
 /// Stands where the table's name belongs, because a query does not say where its rows go.
 const TABLE: &str = "table_name";

@@ -8,9 +8,9 @@ use std::{
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf, unix::AsyncFd},
     net::UnixStream,
-    sync::OwnedSemaphorePermit,
 };
 
+use crate::places::AgentPlace;
 use crate::platform::macos::ProcessWatch;
 
 /// Bytes to and from one identified agent. It ends when the agent exits or runs another
@@ -21,13 +21,13 @@ pub struct AgentStream {
     /// Wakes a blocked writer. `AsyncFd::poll_read_ready` remembers one waker only, and that
     /// one belongs to the reader.
     writer_wakes: Pin<Box<dyn Future<Output = ()> + Send>>,
-    _slot: OwnedSemaphorePermit,
+    _place: AgentPlace,
 }
 
 pub(crate) struct StreamParts {
     pub socket: UnixStream,
     pub watch: ProcessWatch,
-    pub slot: OwnedSemaphorePermit,
+    pub place: AgentPlace,
 }
 
 impl AgentStream {
@@ -39,7 +39,7 @@ impl AgentStream {
             agent,
             // An error means the runtime is shutting down, which ends the connection too.
             writer_wakes: Box::pin(async move { drop(watched.readable().await) }),
-            _slot: parts.slot,
+            _place: parts.place,
         })
     }
 }

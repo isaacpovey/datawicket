@@ -2339,11 +2339,22 @@ dependencies = [
 name = "datawicket-mcp"
 version = "0.1.0"
 dependencies = [
+ "datawicket-aws",
  "datawicket-core",
  "datawicket-link",
+ "datawicket-mongo",
+ "datawicket-postgres",
+ "datawicket-runtime",
+ "datawicket-secrets",
+ "datawicket-store",
+ "datawicket-tunnel",
+ "jsonc-parser",
+ "shlex 2.0.1",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
+ "toml 1.2.3+spec-1.1.0",
 ]
 
 [[package]]
@@ -2409,15 +2420,19 @@ dependencies = [
  "datawicket-access",
  "datawicket-aws",
  "datawicket-core",
+ "datawicket-link",
  "datawicket-mongo",
  "datawicket-postgres",
  "datawicket-secrets",
  "datawicket-store",
  "datawicket-tunnel",
  "futures-util",
+ "rmcp",
  "rusqlite",
  "secrecy",
  "serde",
+ "serde_json",
+ "strsim",
  "tempfile",
  "testcontainers",
  "thiserror 2.0.21",
@@ -5344,6 +5359,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "jsonc-parser"
+version = "0.34.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "37d02357f104f0cb7ef2b2d8c18b814af0350311618e8741ffb201d834fcc3f7"
+
+[[package]]
 name = "keccak"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8091,6 +8112,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "rmcp"
+version = "3.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7c873a454021a27fbfcb2f04c63f8d1fae9998d3f0b3eff277795ed78794ffcf"
+dependencies = [
+ "futures",
+ "indexmap 2.15.0",
+ "jiff 1.1.1",
+ "libc",
+ "pastey 0.2.3",
+ "percent-encoding",
+ "pin-project-lite",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "unicode-general-category",
+ "unicode-normalization",
+ "uuid",
+]
+
+[[package]]
 name = "ropey"
 version = "2.0.0-beta.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10217,6 +10263,12 @@ name = "unicode-bidi"
 version = "0.3.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5c1cb5db39152898a79168971543b1cb5020dff7fe43c8dc468b0885f5e29df5"
+
+[[package]]
+name = "unicode-general-category"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b993bddc193ae5bd0d623b49ec06ac3e9312875fdae725a975c51db1cc1677f"
 
 [[package]]
 name = "unicode-id"

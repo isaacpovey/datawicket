@@ -14,6 +14,7 @@ datawicket-aws = { path = "crates/aws" }
 datawicket-core = { path = "crates/core" }
 datawicket-js = { path = "crates/js" }
 datawicket-link = { path = "crates/link" }
+datawicket-mcp = { path = "crates/mcp-bridge" }
 datawicket-mongo = { path = "crates/mongo" }
 datawicket-postgres = { path = "crates/postgres" }
 datawicket-runtime = { path = "crates/runtime" }
@@ -39,6 +40,7 @@ gpui = "=0.3.0"
 gpui-component = { version = "=1.1.0", features = ["tree-sitter-javascript", "tree-sitter-sql"] }
 gpui_platform = { version = "=0.3.0", features = ["font-kit"] }
 indexmap = "2.15.0"
+jsonc-parser = { version = "0.34.2", features = ["cst"] }
 libc = "0.2.192"
 mach2 = "0.6.0"
 mongodb = { version = "3.11.0", default-features = false, features = ["aws-auth", "bson-3", "compat-3-3-0", "dns-resolver", "rustls-tls"] }
@@ -51,7 +53,7 @@ pg_query = "18.1.0"
 postgres-protocol = "0.6.13"
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
-rmcp = { version = "3.17.0", features = ["server", "transport-async-rw"] }
+rmcp = { version = "3.17.0", default-features = false, features = ["server", "transport-async-rw"] }
 rquickjs = "0.15.0"
 rusqlite = { version = "0.44.0", features = ["bundled", "fallible_uint"] }
 russh = { version = "0.67.1", default-features = false }
@@ -64,6 +66,7 @@ security-framework-sys = "2.17.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 shlex = "2.0.1"
+strsim = "0.11.1"
 tempfile = "3"
 testcontainers = "0.29.2"
 thiserror = "2"
@@ -73,6 +76,7 @@ tokio-postgres = "0.7.19"
 tokio-postgres-rustls = "0.14.0"
 tokio-rustls = { version = "0.26.6", default-features = false }
 tokio-util = "0.7"
+toml = "1.2.3"
 tray-icon = "0.28.0"
 tree-sitter = "0.27.2"
 # Stays on the version gpui-component uses: two copies would define the same C symbols

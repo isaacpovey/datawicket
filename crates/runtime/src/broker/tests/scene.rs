@@ -17,13 +17,16 @@ use datawicket_store::{
     AccessLevels, Agent, Agents, Approval, History, HistoryEntry, OpenStore, Store,
 };
 use time::OffsetDateTime;
-use tokio::{task::JoinHandle, time::sleep};
+use tokio::{
+    task::JoinHandle,
+    time::{Instant, sleep},
+};
 
 use super::database::{Database, FakeEngine};
 use crate::{
     broker::{
         AgentClient, AgentFailure, AgentRequest, AgentResult, Answer, Broker, BrokerError,
-        BrokerSetup, DecideError, Outcome, PendingApproval, Verdict,
+        BrokerSetup, DecideError, Outcome, PendingApproval, Verdict, client::ANSWERS_WITHIN,
     },
     connections::{
         Clock,
@@ -163,6 +166,7 @@ impl Scene {
                 bytes: None,
                 time: Duration::from_secs(30),
             },
+            answer_by: soon_enough(),
         }
     }
 
@@ -220,7 +224,7 @@ impl Scene {
     }
 
     pub async fn result(&self, request: RequestId) -> Result<AgentOutcome, BrokerError> {
-        self.client().result(request).await
+        self.client().result((request, soon_enough())).await
     }
 
     pub async fn sees(&self, sent: &[&str]) {
@@ -260,6 +264,11 @@ impl Scene {
         let hook: Hook = Box::new(|| thread::spawn(elsewhere).join().unwrap());
         *self.clock.hook.lock().unwrap() = Some(hook);
     }
+}
+
+/// When a call that starts now has to be answered.
+pub fn soon_enough() -> Instant {
+    Instant::now() + ANSWERS_WITHIN
 }
 
 pub fn verified(identifier: &str) -> AgentIdentity {

@@ -5,13 +5,24 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+datawicket-core.workspace = true
 datawicket-link.workspace = true
+jsonc-parser.workspace = true
+shlex.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
+toml.workspace = true
 
 [dev-dependencies]
-datawicket-core.workspace = true
-tempfile.workspace = true
+datawicket-aws.workspace = true
+datawicket-mongo.workspace = true
+datawicket-postgres.workspace = true
+datawicket-runtime.workspace = true
+datawicket-secrets.workspace = true
+datawicket-store.workspace = true
+datawicket-tunnel.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", "time"] }
+tokio-util.workspace = true
 
 [lints]
 workspace = true

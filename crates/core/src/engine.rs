@@ -431,7 +431,8 @@ pub enum EngineError {
         /// May hold the server's own words, so it is never logged.
         error: Box<EngineError>,
     },
-    /// This object or server cannot do that, such as editing a table with no key.
+    /// This object or server cannot do that, such as editing a table with no key. Agents read the
+    /// text, so it names nothing from the connection.
     #[error("not supported: {0}")]
     Unsupported(String),
     #[error("the connection was lost")]

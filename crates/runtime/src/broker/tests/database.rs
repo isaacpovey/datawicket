@@ -9,7 +9,7 @@ use std::{
 use async_trait::async_trait;
 use datawicket_core::{
     browse::{BrowseRequest, Page},
-    catalog::{CatalogObject, CompletionData, ObjectDetail, ObjectKind, ObjectRef},
+    catalog::{CatalogObject, CompletionData, Field, ObjectDetail, ObjectKind, ObjectRef},
     connection::{Connection, EngineId, RouteKind, SignInKind, TabId},
     edit::{PlannedEdit, RowEdit},
     engine::{
@@ -34,7 +34,9 @@ use tokio_util::sync::CancellationToken;
 /// - `broken` before one loses the connection after sending it.
 /// - `slow` before one says that it is done once told to go on.
 /// - `wait` goes on when told to, or ends when cancelled. `deaf` only does the first.
-/// - `rows n`, `print x`, `notice x`, `value x`, `more x` and `fail` do as they say.
+/// - `driver x` fails with something that only the person may read.
+/// - `rows n`, `print x`, `notice x`, `value x`, `more x` and `fail` do as they say. `fail` takes
+///   a code and a position.
 pub struct Database {
     pub sent: Mutex<Vec<String>>,
     pub previewed: Mutex<Vec<String>>,
@@ -47,10 +49,17 @@ pub struct Database {
     pub goes_on: watch::Sender<bool>,
     /// Connecting, preparing and looking up wait while this is false.
     pub answers: watch::Sender<bool>,
+    /// Describing something waits while this is false.
+    pub describes: watch::Sender<bool>,
     /// How many previews it answers.
     pub shows: watch::Sender<usize>,
     /// What connecting fails with, also when it is for a lookup.
     pub refusal: Mutex<Option<EngineError>>,
+    /// What the catalog lists, all of them tables.
+    pub tables: Mutex<Vec<String>>,
+    /// What every table has.
+    pub fields: Mutex<Vec<Field>>,
+    pub comment: Mutex<Option<String>>,
     descriptor: EngineDescriptor,
 }
 
@@ -74,8 +83,12 @@ impl Database {
             looked_up: Mutex::default(),
             goes_on: watch::Sender::new(false),
             answers: watch::Sender::new(true),
+            describes: watch::Sender::new(true),
             shows: watch::Sender::new(usize::MAX),
             refusal: Mutex::default(),
+            tables: Mutex::new(vec!["orders".to_owned()]),
+            fields: Mutex::default(),
+            comment: Mutex::default(),
             descriptor: EngineDescriptor {
                 id: EngineId("fake".to_owned()),
                 name: "Fake",
@@ -225,10 +238,11 @@ impl Script {
                 self.told_to_go_on().await;
                 Step::Continue(())
             }
+            "driver" => Step::Break(EngineError::Driver(rest.to_owned())),
             "fail" => Step::Break(EngineError::Query {
                 message: "no such table".to_owned(),
-                code: None,
-                position: None,
+                code: rest.split_whitespace().next().map(str::to_owned),
+                position: rest.split_whitespace().nth(1).map(|at| at.parse().unwrap()),
             }),
             _ => {
                 self.show((word, rest)).await;
@@ -351,21 +365,25 @@ impl Session for ClientSession {
     async fn catalog(&self) -> Result<Vec<CatalogObject>, EngineError> {
         self.0.database.look_up()?;
         self.0.database.is_asked().await;
-        Ok(vec![CatalogObject {
-            object: operation("read orders").objects.remove(0),
+        let tables = self.0.database.tables.lock().unwrap();
+        let tables = tables.iter().map(|table| CatalogObject {
+            object: operation(&format!("read {table}")).objects.remove(0),
             estimated_rows: Some(3),
             size_bytes: None,
-        }])
+        });
+        Ok(tables.collect())
     }
 
     async fn describe(&self, object: &ObjectRef) -> Result<ObjectDetail, EngineError> {
         self.0.database.look_up()?;
+        let mut describes = self.0.database.describes.subscribe();
+        describes.wait_for(|yes| *yes).await.unwrap();
         Ok(ObjectDetail {
             object: object.clone(),
             estimated_rows: None,
             size_bytes: None,
-            comment: None,
-            fields: vec![],
+            comment: self.0.database.comment.lock().unwrap().clone(),
+            fields: self.0.database.fields.lock().unwrap().clone(),
             indexes: Some(vec![]),
             relations: vec![],
             constraints: vec![],

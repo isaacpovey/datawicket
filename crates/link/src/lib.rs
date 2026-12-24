@@ -1,6 +1,7 @@
 mod code;
 mod error;
 mod identity;
+mod places;
 mod platform {
     pub mod macos;
 }

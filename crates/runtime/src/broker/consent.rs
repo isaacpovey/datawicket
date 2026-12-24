@@ -313,6 +313,12 @@ impl AgentClient {
         }
     }
 
+    /// Asks nobody. Every call finds out by itself too, for whoever is blocked later.
+    pub async fn is_blocked(&self) -> bool {
+        let known = self.desk.known_agent(&self.caller).await;
+        matches!(known, Err(BrokerError::Blocked))
+    }
+
     fn wait_for_sheet(&self, ends: SheetEnds) {
         *self.sheet.lock().unwrap_or_else(PoisonError::into_inner) = Some(ends);
     }
@@ -321,14 +327,15 @@ impl AgentClient {
 impl Desk {
     /// `None` for one that nobody let in. Asks nobody.
     pub(super) async fn known_agent(&self, caller: &Caller) -> Result<Option<Agent>, BrokerError> {
-        match self.agent_access().await? {
-            AgentAccess::On => {}
-            AgentAccess::Paused => return Err(BrokerError::Paused),
-        }
         let agents = self.trusted_agents().await?;
-        match find_agent(&agents, (&caller.identity, self.clock.now())) {
-            Some(agent) if agent.blocked => Err(BrokerError::Blocked),
-            agent => Ok(agent.cloned()),
+        let agent = find_agent(&agents, (&caller.identity, self.clock.now()));
+        // Before the pause, which ends, while a blocked agent never has to come back.
+        if agent.is_some_and(|agent| agent.blocked) {
+            return Err(BrokerError::Blocked);
+        }
+        match self.agent_access().await? {
+            AgentAccess::On => Ok(agent.cloned()),
+            AgentAccess::Paused => Err(BrokerError::Paused),
         }
     }
 

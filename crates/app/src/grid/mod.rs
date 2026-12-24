@@ -29,7 +29,7 @@ pub use self::{
     details::{Details, field},
     format::{Csv, Formats, Json, RowFormat, RowOf, TabSeparated, is_no_value, no_value},
     keys::{SelectEverything, shortcuts},
-    text::{cell_text, one_line, visible, write_text},
+    text::{cell_text, one_line, visible},
 };
 use self::{
     format::Cells,

@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use datawicket_core::value::Value;
+use datawicket_core::{text::write_json, value::Value};
 use datawicket_ui::{ActiveTokens, Tokens, code_text};
 use gpui::{
     App, Context, Div, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
@@ -9,7 +9,6 @@ use gpui::{
 
 use super::{
     Grid,
-    json::write_json,
     selection::{CellAt, GridSize, Selection, Span},
     text::{Cut, LINE_CHARACTERS},
 };

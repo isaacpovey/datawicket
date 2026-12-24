@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use super::{
     database::FakeEngine,
     questions::question,
-    scene::{ALLOW, ASK, CAREFUL, Scene},
+    scene::{ALLOW, ASK, CAREFUL, Scene, soon_enough},
 };
 use crate::{
     broker::{
@@ -449,7 +449,10 @@ async fn an_agent_never_hears_where_a_connection_leads() {
     let outcome = scene.outcome("read orders").await;
     let error = AgentFailure::CannotConnect;
     assert!(matches!(outcome, Outcome::Failed { error: why, .. } if why == error));
-    let refused = scene.client().catalog(scene.connection.id).await;
+    let refused = scene
+        .client()
+        .catalog((scene.connection.id, soon_enough()))
+        .await;
     let error = AgentFailure::CannotConnect;
     assert!(matches!(refused, Err(BrokerError::Failed(why)) if why == error));
 }

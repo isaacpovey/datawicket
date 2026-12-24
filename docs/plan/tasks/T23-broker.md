@@ -24,8 +24,8 @@ pub enum Outcome<F = Failure> {
 `Changes` lists what the run may have changed, each as done or as "may have run". It comes from what the gate let through, because events can get lost when a run is cut off.
 
 - `Broker::client(caller)` gives an `AgentClient` that lives as long as the agent's connection. Dropping it stops what runs for the agent, also after `Running`. A run that the person approved goes on, and so does a question.
-- `AgentClient::submit(AgentRequest { connection, source, reason, limits })`:
-  1. Find the agent by identity. Unknown waits for consent; blocked fails.
+- `AgentClient::submit(AgentRequest { connection, source, reason, limits, answer_by })`, where `answer_by` can only make the wait shorter:
+  1. Find the agent by identity. Unknown waits for consent; blocked fails, also while agents are paused.
   2. `prepare`, then `Access::decide` for each operation. The strictest wins.
   3. Allow: run with an `AgentGate`. Ask: show the question, then count what it would change, and wait up to 50 s. Deny: say why.
   4. A run that takes longer than the 50 s gives `Running`, and `result` waits for the rest.
@@ -39,7 +39,7 @@ pub enum Outcome<F = Failure> {
 - A request holds for the connection as it was when the agent asked. Any change to it but its place in the sidebar ends the request, also while it runs.
 - More than 32 scripts at a time are refused, and scripts of agents and people count together.
 - `AgentGate` checks access again for every operation while running, so removing an agent or lowering a level stops a script in progress.
-- Catalog and describe calls send fixed commands, which skip the gate. Check that the agent can see the connection and what Read is set to before opening it, again before making one, and again before answering. These calls and the list of connections count as running requests.
+- Catalog and describe calls send fixed commands, which skip the gate. Check that the agent can see the connection and what Read is set to before opening it, again before making one, and again before answering. At the end, also check that the saved connection is still the one that was asked, or the answer could be about another database. These calls and the list of connections count as running requests.
 - Reads run with `read_only: true` always. Only an approved or allowed change runs without it.
 - A run takes 5 minutes at most. Once that is over the answer is the timeout, whatever the engine says afterwards. A source is 1 MiB at most, with 1,000 operations at most. That number is for what is known before the run. A MongoDB script counts as one, and one more for each different change that its text names. While it runs it may send any number, because stopping it at a count would leave half of its changes. What is kept of a run has a limit instead: 100 changes with 1 KiB of source each, then only their number. A reason has 1,000 characters at most, and so has the note of a rejection.
 - Agents get an `AgentFailure`: what the server said about their own statement or about an object that does not exist, and of anything else only the kind. An engine connects again whenever it needs to, so before anything of the agent was sent, any other error with a code counts as one about connecting. Host names, key files and AWS profiles stay with the person, who gets the `Failure`.

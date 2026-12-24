@@ -39,6 +39,8 @@ pub enum IdentityError {
     ScriptChanged,
     #[error("the agent could not be looked up: {0}")]
     Lookup(#[from] io::Error),
+    #[error("the agent has too many connections already")]
+    TooManyConnections,
     #[error("identifying the agent took too long")]
     TookTooLong,
     #[error("identifying the agent was stopped")]

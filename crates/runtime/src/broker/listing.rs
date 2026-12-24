@@ -1,12 +1,12 @@
 //! What an agent can look up without a query. The engines send only fixed commands for these,
 //! which skip the gate, so the check is here.
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{collections::BTreeSet, iter, sync::Arc};
 
 use datawicket_access::Levels;
 use datawicket_core::{
     catalog::{CatalogObject, ObjectDetail, ObjectRef},
-    connection::{AgentId, Connection, ConnectionId},
+    connection::{AgentId, Connection, ConnectionId, Folder, FolderId},
     engine::{EngineError, Session},
     operation::{Operation, Risk},
 };
@@ -30,49 +30,68 @@ pub struct ObjectOf {
 /// Holds everything about the connection. Agents get its name and kind, never its hosts.
 #[derive(Debug, Clone)]
 pub struct VisibleConnection {
+    /// The names of the folders it is in, outermost first.
+    pub folders: Vec<String>,
     pub connection: Connection,
     pub levels: Levels,
 }
 
+#[derive(Debug, Clone)]
+pub struct Described {
+    pub detail: ObjectDetail,
+    /// Where it came from. Nobody changed it before the detail was there.
+    pub connection: Connection,
+}
+
 impl AgentClient {
-    /// Only those this agent may see.
-    pub async fn connections(&self) -> Result<Vec<VisibleConnection>, BrokerError> {
+    /// Only those this agent may see. What is saved is read once and not for each connection, so
+    /// that the time tells little about how many others there are.
+    pub async fn connections(
+        &self,
+        answer_by: Instant,
+    ) -> Result<Vec<VisibleConnection>, BrokerError> {
         let desk = &self.desk;
-        let deadline = Instant::now() + ANSWERS_WITHIN;
         let active = (&self.caller.identity, Call::Active);
         let _busy = desk.requests.begin_call(active)?;
-        let agent = self.agent(deadline).await?;
+        let agent = self.agent(answer_by).await?;
         desk.note_use(&agent).await?;
         let tree = desk.saved.load_tree().await?;
-        let mut visible = vec![];
-        for connection in tree.connections.into_iter().filter_map(trusted) {
-            let standing = desk.standing(agent.id, connection.id).await?;
-            if standing.agent().is_ok() {
-                let levels = standing.levels;
-                visible.push(VisibleConnection { connection, levels });
-            }
-        }
-        Ok(visible)
+        let rights = desk.rights(agent.id).await?;
+        let connections = tree.connections.into_iter().filter_map(trusted);
+        let visible = connections.filter(|connection| rights.agent(connection.id).is_ok());
+        let visible = visible.map(|connection| VisibleConnection {
+            folders: folder_names((&tree.folders, connection.folder)),
+            levels: rights.levels(connection.id),
+            connection,
+        });
+        Ok(visible.collect())
     }
 
     pub async fn catalog(
         &self,
-        connection: ConnectionId,
+        (connection, answer_by): (ConnectionId, Instant),
     ) -> Result<Vec<CatalogObject>, BrokerError> {
-        let lookup = self.look_up(connection).await?;
+        let lookup = self.look_up((connection, answer_by)).await?;
         let session = Arc::clone(&lookup.session);
-        lookup.answer(session.catalog()).await
+        let (catalog, _) = lookup.answer(session.catalog()).await?;
+        Ok(catalog)
     }
 
-    pub async fn describe(&self, of: ObjectOf) -> Result<ObjectDetail, BrokerError> {
-        let lookup = self.look_up(of.connection).await?;
+    pub async fn describe(
+        &self,
+        (of, answer_by): (ObjectOf, Instant),
+    ) -> Result<Described, BrokerError> {
+        let lookup = self.look_up((of.connection, answer_by)).await?;
         let session = Arc::clone(&lookup.session);
-        lookup.answer(session.describe(&of.object)).await
+        let (detail, connection) = lookup.answer(session.describe(&of.object)).await?;
+        Ok(Described { detail, connection })
     }
 
-    async fn look_up(&self, connection: ConnectionId) -> Result<Lookup<'_>, BrokerError> {
+    async fn look_up(
+        &self,
+        (connection, deadline): (ConnectionId, Instant),
+    ) -> Result<Lookup<'_>, BrokerError> {
         let desk = &self.desk;
-        let deadline = Instant::now() + ANSWERS_WITHIN;
         let active = (&self.caller.identity, Call::Active);
         let busy = desk.requests.begin_call(active)?;
         let agent = self.agent(deadline).await?;
@@ -82,13 +101,15 @@ impl AgentClient {
             connection,
             owner: Owner::Agent(agent.id),
         };
-        let opened = timeout_at(deadline, desk.connections.open(key)).await;
+        let opened = timeout_at(deadline, desk.connections.open_with_settings(key)).await;
         let opened = opened.unwrap_or(Err(EngineError::TimedOut(ANSWERS_WITHIN).into()));
+        let opened = opened.map_err(|error| self.hears(Failure::Opening(error)));
+        let (session, connection) = opened?;
         Ok(Lookup {
-            desk,
+            client: self,
             agent: agent.id,
             connection,
-            session: opened.map_err(|error| AgentFailure::from(Failure::Opening(error)))?,
+            session,
             deadline,
             _busy: busy,
         })
@@ -97,27 +118,43 @@ impl AgentClient {
 
 /// An agent that may read a connection, and counts as busy until it has its answer.
 struct Lookup<'a> {
-    desk: &'a Desk,
+    client: &'a AgentClient,
     agent: AgentId,
-    connection: ConnectionId,
+    /// As it was when the session was opened.
+    connection: Connection,
     session: Arc<dyn Session>,
     deadline: Instant,
     _busy: CountedCall<'a>,
 }
 
 impl Lookup<'_> {
+    /// With the connection that it is about, which was the same all the time.
     async fn answer<T>(
         self,
         asked: impl Future<Output = Result<T, EngineError>>,
-    ) -> Result<T, BrokerError> {
-        let who = (self.agent, self.connection);
+    ) -> Result<(T, Connection), BrokerError> {
+        let desk = &self.client.desk;
+        let who = (self.agent, self.connection.id);
         // Both opening the connection and the answer can take a while.
-        self.desk.may_read(who).await?;
+        desk.may_read(who).await?;
         let answer = timeout_at(self.deadline, asked).await;
-        self.desk.may_read(who).await?;
+        desk.may_read(who).await?;
+        let still_same = desk.still_same(&self.connection).await;
+        still_same.map_err(AgentFailure::from)?;
         let answer = answer.unwrap_or(Err(EngineError::TimedOut(ANSWERS_WITHIN)));
-        Ok(answer.map_err(|error| AgentFailure::from(Failure::before_any_statement(error)))?)
+        let failure = |error| self.client.hears(Failure::before_any_statement(error));
+        Ok((answer.map_err(failure)?, self.connection))
     }
+}
+
+fn folder_names((folders, innermost): (&[Folder], Option<FolderId>)) -> Vec<String> {
+    let find = |id: Option<FolderId>| folders.iter().find(|folder| Some(folder.id) == id);
+    let path = iter::successors(find(innermost), |folder| find(folder.parent));
+    // Without an end, folders that were put inside each other outside the app would go on forever.
+    let path = path.take(folders.len());
+    let mut names: Vec<_> = path.map(|folder| folder.name.clone()).collect();
+    names.reverse();
+    names
 }
 
 impl Desk {

@@ -1,6 +1,10 @@
 use std::cell::Cell;
 
-use datawicket_core::{engine::Column, value::Value};
+use datawicket_core::{
+    engine::Column,
+    text::{write_json, write_text},
+    value::Value,
+};
 use datawicket_ui::{ActiveTokens, Tokens, code_text};
 use gpui::{
     AnyElement, App, Div, FontWeight, IntoElement, ListAlignment, ListState, ParentElement, Styled,
@@ -9,9 +13,9 @@ use gpui::{
 
 use super::{
     Grid,
-    json::{pretty, write_json},
+    json::pretty,
     table::{Look, value_look},
-    text::{Cut, one_line, write_text},
+    text::{Cut, one_line},
 };
 
 /// Laying out more than this would hold up the window. Copying the cell gives all of it.

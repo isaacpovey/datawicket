@@ -177,7 +177,7 @@ impl Script {
             Ok(()) if self.events.is_incomplete() => Err(ScriptError::Cancelled),
             outcome => outcome,
         };
-        let outcome = outcome.map_err(|error| self.explain(error));
+        let outcome = outcome.map_err(|error| explain((error, &self.closed)));
         last_event.send(RunEvent::Finished(outcome.map(|()| RunSummary {
             returned: results.returned,
             truncated: results.truncated || self.run.truncated.load(Ordering::Relaxed),
@@ -208,35 +208,33 @@ impl Script {
         self.cancel.cancel();
         std::future::pending().await
     }
+}
 
-    fn explain(&self, error: ScriptError) -> EngineError {
-        let query = |position: Option<usize>| {
-            move |message: String| EngineError::Query {
-                message,
-                code: None,
-                position,
-            }
-        };
-        match error {
-            ScriptError::Thrown { message, position } => {
-                query(position.map(|at| at.offset))(message)
-            }
-            ScriptError::NeverSettles
-            | ScriptError::OutOfMemory
-            | ScriptError::SourceTooLong
-            | ScriptError::TooMuchOutput => query(None)(error.to_string()),
-            ScriptError::TooManyScripts
-            | ScriptError::EngineFailed
-            | ScriptError::NotStarted(_) => EngineError::Driver(error.to_string()),
-            ScriptError::Cancelled | ScriptError::StoppedByHost(EngineError::Cancelled) => {
-                match self.closed.is_cancelled() {
-                    true => EngineError::Lost,
-                    false => EngineError::Cancelled,
-                }
-            }
-            ScriptError::TimedOut(limit) => EngineError::TimedOut(limit),
-            ScriptError::StoppedByHost(error) => error,
+fn explain((error, closed): (ScriptError, &CancellationToken)) -> EngineError {
+    let query = |position: Option<usize>| {
+        move |message: String| EngineError::Query {
+            message,
+            code: None,
+            position,
         }
+    };
+    match error {
+        ScriptError::Thrown { message, position } => query(position.map(|at| at.offset))(message),
+        ScriptError::NeverSettles
+        | ScriptError::OutOfMemory
+        | ScriptError::SourceTooLong
+        | ScriptError::TooMuchOutput => query(None)(error.to_string()),
+        ScriptError::TooManyScripts | ScriptError::EngineFailed | ScriptError::NotStarted(_) => {
+            EngineError::Driver(error.to_string())
+        }
+        ScriptError::Cancelled | ScriptError::StoppedByHost(EngineError::Cancelled) => {
+            match closed.is_cancelled() {
+                true => EngineError::Lost,
+                false => EngineError::Cancelled,
+            }
+        }
+        ScriptError::TimedOut(limit) => EngineError::TimedOut(limit),
+        ScriptError::StoppedByHost(error) => error,
     }
 }
 
@@ -265,5 +263,17 @@ impl Relay<'_> {
             }
         }
         Err(ScriptError::EngineFailed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Nothing is wrong with the script then.
+    #[test]
+    fn a_script_that_could_not_start_is_not_blamed() {
+        let error = explain((ScriptError::TooManyScripts, &CancellationToken::new()));
+        assert!(matches!(error, EngineError::Driver(_)));
     }
 }

@@ -22,7 +22,10 @@ mod usage;
 use std::sync::Arc;
 
 use datawicket_aws::AwsProfiles;
-use datawicket_core::{connection::ConnectionId, engine::Session};
+use datawicket_core::{
+    connection::{Connection, ConnectionId},
+    engine::Session,
+};
 use datawicket_secrets::Secrets;
 use datawicket_store::{Connections as SavedConnections, History, Store};
 use datawicket_tunnel::Tunnels;
@@ -113,6 +116,15 @@ impl Connections {
     ///
     /// [`EngineError::Lost`]: datawicket_core::engine::EngineError::Lost
     pub async fn open(&self, key: SessionKey) -> Result<Arc<dyn Session>, ConnectionError> {
+        let (session, _) = self.open_with_settings(key).await?;
+        Ok(session)
+    }
+
+    /// Also gives what the connection was when it was opened.
+    pub(crate) async fn open_with_settings(
+        &self,
+        key: SessionKey,
+    ) -> Result<(Arc<dyn Session>, Connection), ConnectionError> {
         let asked = self.manager.slots.ask(key);
         loop {
             // Every time, so that a session never outlives the settings it was opened with.
@@ -124,12 +136,15 @@ impl Connections {
                     return Err(error);
                 }
             };
-            let wanted = Wanted { asked, connection };
+            let wanted = Wanted {
+                asked,
+                connection: connection.clone(),
+            };
             match self.manager.claim(wanted) {
-                Claim::Open(session) => return Ok(session),
+                Claim::Open(session) => return Ok((session, connection)),
                 Claim::Opening(attempt) => {
                     let session = attempt.await?;
-                    return Ok(session);
+                    return Ok((session, connection));
                 }
                 Claim::Unchecked(session) => session.check().await,
                 Claim::Closed => return Err(ConnectionError::ClosedWhileOpening),

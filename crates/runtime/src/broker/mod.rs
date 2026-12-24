@@ -8,6 +8,7 @@ mod covers;
 mod decide;
 mod ending;
 mod error;
+mod expired;
 mod gate;
 mod journal;
 mod limits;
@@ -20,7 +21,7 @@ mod run;
 mod size;
 mod standing;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::{sync::Arc, time::Duration};
 
@@ -30,14 +31,19 @@ use datawicket_store::{
     Agents, Connections as SavedConnections, History, Settings, Store, StoreError,
 };
 use time::OffsetDateTime;
-use tokio::{sync::watch, time::sleep};
+use tokio::{
+    sync::{broadcast, watch},
+    time::sleep,
+};
 
+pub(crate) use self::{client::ANSWERS_WITHIN, limits::MOST_ROWS};
 pub use self::{
     client::{AgentClient, AgentRequest},
     consent::{ConsentAnswer, ConsentId, ConsentVerdict, PendingConsent},
     covers::WhyAsked,
     error::{AgentFailure, BrokerError, DecideError, Failure},
-    listing::{ObjectOf, VisibleConnection},
+    expired::ExpiredSession,
+    listing::{Described, ObjectOf, VisibleConnection},
     outcome::{
         AgentResult, Change, ChangeEnding, Changes, DenyReason, NamedValue, Outcome, RowSet,
     },
@@ -47,7 +53,7 @@ pub use self::{
     },
     standing::AgentAccess,
 };
-use self::{consent::Consents, requests::Requests};
+use self::{consent::Consents, expired::ExpiredSessions, requests::Requests};
 use crate::connections::{Clock, Connections};
 
 /// Tokio's clock stands still while the Mac sleeps, so a long wait has to look again.
@@ -76,6 +82,7 @@ struct Desk {
     clock: Arc<dyn Clock>,
     requests: Requests,
     consents: Consents,
+    expired_sessions: ExpiredSessions,
 }
 
 impl Broker {
@@ -96,6 +103,7 @@ impl Broker {
             clock,
             requests: Requests::new(),
             consents: Consents::new(),
+            expired_sessions: ExpiredSessions::new(),
         };
         Self {
             desk: Arc::new(desk),
@@ -126,6 +134,12 @@ impl Broker {
     /// Works once for each question.
     pub async fn decide_consent(&self, answer: ConsentAnswer) -> Result<(), DecideError> {
         Arc::clone(&self.desk).decide_consent(answer).await
+    }
+
+    /// Each time an agent was told that the person has to sign in again, but not twice within ten
+    /// minutes for the same profile.
+    pub fn expired_sessions(&self) -> broadcast::Receiver<ExpiredSession> {
+        self.desk.expired_sessions.subscribe()
     }
 
     pub async fn agent_access(&self) -> Result<AgentAccess, StoreError> {
