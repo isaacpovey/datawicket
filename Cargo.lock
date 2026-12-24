@@ -2305,7 +2305,7 @@ dependencies = [
  "datawicket-core",
  "nix",
  "rquickjs",
- "rustix",
+ "rustix 1.1.7",
  "tempfile",
  "thiserror 2.0.21",
  "time",
