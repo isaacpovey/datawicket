@@ -11,7 +11,7 @@ use super::{
     read::{Command, Reader},
 };
 use crate::{
-    script::only_reads,
+    script::{READS_COLLECTION, only_reads},
     value::{to_bson, to_value},
 };
 
@@ -19,9 +19,7 @@ use crate::{
 const MAX_LEVELS: usize = 20;
 /// Of all pipelines that one view leads to. Nobody writes this much by hand.
 const MAX_BYTES: usize = 1024 * 1024;
-/// These read a collection that may be a view too.
-const READS_ANOTHER: [&str; 3] = ["$graphLookup", "$lookup", "$unionWith"];
-/// How those name the collection, and the database if it is a different one.
+/// How a stage names the collection, and the database if it is a different one.
 const COLLECTION: [&str; 2] = ["from", "coll"];
 const DATABASE: &str = "db";
 
@@ -156,7 +154,7 @@ fn read_by(listed: &RawDocument) -> Option<Names> {
 
 fn add_all(names: &mut Names, document: &Document) -> Option<()> {
     for (name, value) in document {
-        if READS_ANOTHER.contains(&name.as_str()) {
+        if READS_COLLECTION.contains(&name.as_str()) {
             add_source(names, value)?;
         }
         add_inside(names, value)?;

@@ -5,7 +5,8 @@
 pub(super) const REPLACES_COLLECTION: &str = "$out";
 pub(super) const WRITES_DOCUMENTS: &str = "$merge";
 pub(super) const RUNS_JAVASCRIPT: [&str; 3] = ["$accumulator", "$function", "$where"];
-pub(super) const READS_COLLECTION: [&str; 3] = ["$graphLookup", "$lookup", "$unionWith"];
+/// The collection may be a view, whose pipeline the server then runs too.
+pub(crate) const READS_COLLECTION: [&str; 3] = ["$graphLookup", "$lookup", "$unionWith"];
 
 const STAGES: &str = "
     $addFields $bucket $bucketAuto $changeStream $changeStreamSplitLargeEvent $collStats $count
