@@ -111,6 +111,16 @@ async fn an_index_and_a_time_limit_of_the_script_are_sent() {
     }
 }
 
+/// Its one document is always in the first answer.
+#[tokio::test]
+async fn find_one_does_not_ask_for_an_empty_batch() {
+    for size in [0, 5] {
+        let source = format!("db.carts.findOne({{}}, null, {{ batchSize: {size} }})");
+        let Sent { command, .. } = sent(&source).await;
+        assert_eq!(command.get("batchSize"), Some(&Bson::Int32(1)), "{size}");
+    }
+}
+
 /// The script ends first, so the server's own limit is for when it cannot be told.
 #[tokio::test]
 async fn the_server_gets_a_second_more_than_the_script() {

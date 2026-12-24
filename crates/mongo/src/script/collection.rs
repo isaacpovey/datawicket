@@ -226,7 +226,8 @@ impl Target {
     async fn find_one(&self, mut call: Call) -> Result<Reply, HostError> {
         let (mut command, options) = self.find_command(&mut call)?;
         options.end()?;
-        command.extend(doc! { "limit": 1, "singleBatch": true });
+        // An empty first batch would be the only one
+        command.extend(doc! { "limit": 1, "batchSize": 1, "singleBatch": true });
         self.run
             .ask(self.request(&call, vec![command]), |reply| {
                 let found = first_document(reply)?.map(|found| script_value(found.into()));

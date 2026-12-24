@@ -49,6 +49,10 @@ const READS: &[(&str, &str)] = &[
     ("db.carts.findOne({ a: 2 })", r#"{"_id":2,"a":2}"#),
     ("db.carts.findOne({ a: 9 })", "null"),
     (
+        "db.carts.findOne({ a: 2 }, null, { batchSize: 0 })",
+        r#"{"_id":2,"a":2}"#,
+    ),
+    (
         "const it = db.carts.find({ a: 2 }); [it.hasNext(), it.next(), it.hasNext(), it.next()]",
         r#"[true,{"_id":2,"a":2},false,null]"#,
     ),
