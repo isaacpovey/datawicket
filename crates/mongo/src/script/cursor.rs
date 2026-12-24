@@ -5,7 +5,7 @@ use datawicket_core::{engine::EngineError, value::Value};
 use datawicket_js::{HostCall, HostClass, HostError, HostObject, Reply};
 use futures_util::StreamExt;
 use mongodb::{
-    bson::{Bson, Document, RawDocumentBuf, doc},
+    bson::{RawDocumentBuf, doc},
     raw_batch_cursor::{RawBatch, RawBatchCursor},
 };
 use tokio::{
@@ -17,7 +17,8 @@ use super::{
     arguments::wrong,
     methods::{method, unsupported},
     perform::{Answer, count, script_value},
-    run::{Admitted, OnError, Request, Run, stop},
+    query::Query,
+    run::{Admitted, Run, stop},
     target::Call,
 };
 use crate::error::malformed_answer;
@@ -67,16 +68,6 @@ pub(super) struct Cursor {
     state: Arc<Mutex<State>>,
 }
 
-/// What a cursor will ask, until it is first read.
-pub(super) struct Query {
-    /// The collection, or the database when there is none.
-    pub on: String,
-    pub method: &'static str,
-    pub source: String,
-    pub database: String,
-    pub command: Document,
-}
-
 enum State {
     Waiting(Query),
     Reading(Box<Reading>),
@@ -92,49 +83,6 @@ struct Reading {
     _open: OwnedSemaphorePermit,
 }
 
-impl Query {
-    fn is_find(&self) -> bool {
-        self.command.contains_key("find")
-    }
-
-    /// The same question asked in another way.
-    fn request(&self, method: &str, command: Document) -> Request {
-        Request {
-            summary: format!("{method} {}", self.on),
-            source: self.source.clone(),
-            database: self.database.clone(),
-            commands: vec![command],
-            on_error: OnError::Stop,
-        }
-    }
-
-    fn set(&mut self, call: &mut Call) -> Result<(), HostError> {
-        let arguments = &mut call.arguments;
-        let value: Bson = match call.method {
-            "sort" | "project" | "projection" | "collation" => arguments.document("it")?.into(),
-            "hint" => arguments.required("an index")?,
-            _ => arguments.whole_number("it")?.into(),
-        };
-        arguments.end()?;
-        match call.method {
-            "batchSize" if !self.is_find() => {
-                self.command.insert("cursor", doc! { "batchSize": value });
-            }
-            "sort" | "limit" | "skip" | "project" | "projection" if !self.is_find() => {
-                return Err(arguments.wrong("does not work here. Add a stage to the pipeline"));
-            }
-            "project" => {
-                self.command.insert("projection", value);
-            }
-            name => {
-                self.command.insert(name, value);
-            }
-        }
-        self.source = format!("{}.{}", self.source, call.text);
-        Ok(())
-    }
-}
-
 impl Cursor {
     pub(super) fn new(run: Arc<Run>, query: Query) -> Self {
         Self {
@@ -145,7 +93,10 @@ impl Cursor {
 
     async fn configure(&self, mut call: Call) -> Result<Reply, HostError> {
         match &mut *self.state.lock().await {
-            State::Waiting(query) => query.set(&mut call)?,
+            State::Waiting(query) => {
+                query.room.merge(self.run.room_for(&call)?);
+                query.set(&mut call)?;
+            }
             State::Reading(_) | State::Finished => return Err(already_read(call.method)),
         }
         Ok(self.itself())
@@ -253,7 +204,9 @@ impl Cursor {
         let bytes = limits.bytes.map_or(ARRAY_BYTES, |bytes| {
             usize::try_from(bytes.get()).unwrap_or(ARRAY_BYTES)
         });
-        self.ask_for_no_more_than(rows).await;
+        if let State::Waiting(query) = &mut *self.state.lock().await {
+            query.ask_for_no_more_than(rows);
+        }
         let mut documents: Vec<Value> = Vec::new();
         let mut room = bytes;
         while self.has_next().await? {
@@ -273,18 +226,6 @@ impl Cursor {
         }
         self.close().await;
         Ok(documents)
-    }
-
-    /// One more says whether there are others.
-    async fn ask_for_no_more_than(&self, rows: usize) {
-        let batch = i32::try_from(rows.saturating_add(1)).unwrap_or(i32::MAX);
-        if let State::Waiting(query) = &mut *self.state.lock().await {
-            if !query.is_find() {
-                query.command.insert("cursor", doc! { "batchSize": batch });
-            } else if !query.command.contains_key("batchSize") {
-                query.command.insert("batchSize", batch);
-            }
-        }
     }
 
     async fn close(&self) {

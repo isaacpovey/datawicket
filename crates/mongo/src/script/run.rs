@@ -31,9 +31,10 @@ use super::{
     label::{Label, label},
     operations::Operations,
     raw_cursors::RawCursors,
+    target::Call,
 };
 use crate::{
-    catalog::{Call, javascript_in_any},
+    catalog::{Call as CatalogCall, javascript_in_any},
     error::Failures,
 };
 
@@ -42,6 +43,8 @@ use crate::{
 const SERVER_GRACE: Duration = Duration::from_secs(1);
 /// Each open cursor holds up to one batch of documents, which can be 16 MB.
 const MAX_OPEN_CURSORS: usize = 20;
+/// What the cursors that nobody read yet may take together, with their filters and sources.
+const WAITING_BYTES: usize = 64 * 1024 * 1024;
 
 /// What every object of one script shares.
 pub(super) struct Run {
@@ -60,6 +63,8 @@ pub(super) struct Run {
     pub turns: Arc<Semaphore>,
     pub cursors: Arc<Semaphore>,
     pub raw_cursors: RawCursors,
+    /// Bytes left for cursors that wait to be read.
+    pub waiting: Arc<Semaphore>,
     /// Commands on their way. They outlive the script, which can stop at any time.
     pub sent: TaskTracker,
     /// Cancelled when the server did not end them in time.
@@ -106,6 +111,10 @@ pub(super) fn open_cursors() -> Arc<Semaphore> {
     Arc::new(Semaphore::new(MAX_OPEN_CURSORS))
 }
 
+pub(super) fn waiting_bytes() -> Arc<Semaphore> {
+    Arc::new(Semaphore::new(WAITING_BYTES))
+}
+
 pub(super) fn run_id() -> String {
     format!("datawicket {}", Uuid::now_v7())
 }
@@ -149,7 +158,7 @@ impl Run {
 
     /// What the views that a command reads add to its label. The server runs their pipelines.
     async fn views(&self, label: &Label) -> Result<Label, HostError> {
-        let call = Call::on(self.client.clone());
+        let call = CatalogCall::on(self.client.clone());
         let found = javascript_in_any(call.reader(), &label.reads).await;
         let found = found.map_err(|error| stop(error.explain(&self.failures)))?;
         Ok(Label::of_reading(found))
@@ -158,6 +167,16 @@ impl Run {
     pub(super) async fn turn(&self) -> Result<OwnedSemaphorePermit, HostError> {
         let turns = Arc::clone(&self.turns);
         turns.acquire_owned().await.or(Err(stop(EngineError::Lost)))
+    }
+
+    /// Room for a call that waits until its cursor is read. Dropping it gives the room back.
+    pub(super) fn room_for(&self, call: &Call) -> Result<OwnedSemaphorePermit, HostError> {
+        let bytes = u32::try_from(call.size).unwrap_or(u32::MAX);
+        let room = Arc::clone(&self.waiting).try_acquire_many_owned(bytes);
+        room.or(Err(wrong(
+            call.method,
+            "needs too much memory for cursors that are not read. Read or close some first",
+        )))
     }
 
     /// Says whose command this is and how long it may take.

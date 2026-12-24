@@ -14,6 +14,7 @@ mod methods;
 mod operations;
 mod perform;
 mod prepare;
+mod query;
 mod raw_cursors;
 mod results;
 mod run;
@@ -49,7 +50,7 @@ use events::Events;
 use operations::Operations;
 use raw_cursors::RawCursors;
 use results::Results;
-use run::{Run, open_cursors, run_id};
+use run::{Run, open_cursors, run_id, waiting_bytes};
 use types::Types;
 
 const EVENT_BUFFER: usize = 64;
@@ -101,6 +102,7 @@ impl Scripts {
             turns: Arc::clone(&self.turns),
             raw_cursors: RawCursors::sharing(Arc::clone(&cursors)),
             cursors,
+            waiting: waiting_bytes(),
             sent: TaskTracker::new(),
             given_up: CancellationToken::new(),
             truncated: false.into(),

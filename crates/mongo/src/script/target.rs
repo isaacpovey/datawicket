@@ -23,13 +23,17 @@ pub(super) struct Call {
     /// Such as `find({ a: 1 })`.
     pub text: String,
     pub arguments: Arguments,
+    /// Roughly how many bytes the text and the arguments take in memory.
+    pub size: usize,
 }
 
 impl Call {
     pub(super) fn of(HostCall { method, arguments }: HostCall) -> Result<Self, HostError> {
+        let text = call_text(method, &arguments)?;
         Ok(Self {
             method,
-            text: call_text(method, &arguments)?,
+            size: text.len() + arguments.iter().map(Value::size).sum::<usize>(),
+            text,
             arguments: Arguments::of(method, arguments),
         })
     }

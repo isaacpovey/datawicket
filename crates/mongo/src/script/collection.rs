@@ -7,11 +7,12 @@ use mongodb::bson::{Bson, Document, RawBsonRef, RawDocument, doc};
 
 use super::{
     arguments::{Options, wrong},
-    cursor::{Cursor, Query},
+    cursor::Cursor,
     ids::add_ids,
     label::is_collection_name,
     methods::{method, unsupported},
     perform::{Answer, count, script_value},
+    query::Query,
     run::{Run, stop},
     target::{Call, Target},
     writes::{Change, Reach, number},
@@ -207,7 +208,7 @@ impl Target {
         let (mut command, mut options) = self.find_command(call)?;
         command.extend(options.take(&["limit"]));
         options.end()?;
-        let cursor = Cursor::new(Arc::clone(&self.run), self.query(call, command));
+        let cursor = Cursor::new(Arc::clone(&self.run), self.query(call, command)?);
         Ok(Reply::Object(Arc::new(cursor)))
     }
 
@@ -243,7 +244,7 @@ impl Target {
 
     async fn aggregate(&self, mut call: Call) -> Result<Reply, HostError> {
         let command = aggregate_command(self.collection().into(), &mut call)?;
-        let query = self.query(&call, command);
+        let query = self.query(&call, command)?;
         start_aggregate(&self.run, query).await
     }
 
@@ -309,15 +310,16 @@ impl Target {
             .await
     }
 
-    fn query(&self, call: &Call, command: Document) -> Query {
+    fn query(&self, call: &Call, command: Document) -> Result<Query, HostError> {
         let request = self.request(call, vec![]);
-        Query {
+        Ok(Query {
             on: self.collection().to_owned(),
             method: call.method,
             source: request.source,
             database: request.database,
             command,
-        }
+            room: self.run.room_for(call)?,
+        })
     }
 }
 

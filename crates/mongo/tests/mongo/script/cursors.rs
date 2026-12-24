@@ -119,3 +119,34 @@ async fn a_closed_cursor_gives_its_place_back() {
         assert_eq!(finish(&source).await.1, Ok(()), "{close}");
     }
 }
+
+/// Each `find` here holds a filter of 1 MB, once as it reads and once as it is sent.
+#[tokio::test]
+async fn cursors_that_nobody_reads_have_a_limit() {
+    let keeping = |cursor: &str| {
+        format!(
+            "const s = 'x'.repeat(1024 * 1024);
+            const kept = Array.from({{ length: 100 }}, () => {cursor}); 1"
+        )
+    };
+    for cursor in [
+        "db.carts.find({ s })",
+        "db.carts.aggregate([{ $match: { s } }])",
+        "db.aggregate([{ $documents: [{ s }] }])",
+        "db.carts.find().sort({ [s]: 1 })",
+    ] {
+        let (_, outcome) = finish(&keeping(cursor)).await;
+        assert!(
+            matches!(outcome, Err(EngineError::Query { .. })),
+            "{cursor}"
+        );
+    }
+    for cursor in [
+        "{ db.carts.find({ s }) }",
+        "db.carts.find({ s }).close()",
+        "{ const cursor = db.carts.find({ s }); cursor.close(); return cursor }",
+        "{ const cursor = db.carts.find({ s }); cursor.toArray(); return cursor }",
+    ] {
+        assert_eq!(finish(&keeping(cursor)).await.1, Ok(()), "{cursor}");
+    }
+}

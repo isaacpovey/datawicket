@@ -11,10 +11,10 @@ use super::{
         Collection, aggregate_command, checked_name, first_batch, start_aggregate, text,
         whole_answer,
     },
-    cursor::Query,
     label::is_database_name,
     methods::{method, unsupported},
     perform::{Answer, count, script_value},
+    query::Query,
     raw_cursors::ReadsOn,
     run::{OnError, Request, Run, stop},
     schema::ok,
@@ -136,6 +136,7 @@ impl HostObject for Database {
                     source: request.source,
                     database: request.database,
                     command,
+                    room: self.run.room_for(&call)?,
                 };
                 Box::pin(start_aggregate(&self.run, query)).await
             }
