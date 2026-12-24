@@ -172,13 +172,13 @@ impl World {
         });
     }
 
-    pub fn refuse_to_delete_connections(&self) {
+    /// Makes this fail from now on, such as `delete on connections`.
+    pub fn refuse(&self, change: &str) {
         rusqlite::Connection::open(self.folder.path().join("datawicket.db"))
             .unwrap()
-            .execute_batch(
-                "create trigger refuse before delete on connections
-                 begin select raise(abort, 'refused'); end",
-            )
+            .execute_batch(&format!(
+                "create trigger refuse before {change} begin select raise(abort, 'refused'); end"
+            ))
             .unwrap();
     }
 

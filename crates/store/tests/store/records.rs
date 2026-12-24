@@ -5,9 +5,9 @@ use datawicket_core::{
 };
 use datawicket_store::{
     Agents, Approval, ApprovalDecision, Catalog, Catalogs, Connections, History, HistoryEntry,
-    HistoryFilter, RanBy, RanByFilter, RunOutcome, SavedField, SavedObject, SavedQueries,
-    SavedQuery, SavedQueryId, Setting, SettingKey, Settings, StoreError, Tab, TabChange, TabKind,
-    Tabs,
+    HistoryFilter, QueryName, RanBy, RanByFilter, RunOutcome, SavedField, SavedObject,
+    SavedQueries, SavedQuery, SavedQueryId, Setting, SettingKey, Settings, StoreError, Tab,
+    TabChange, TabKind, Tabs,
 };
 use time::{Duration, OffsetDateTime, UtcOffset};
 use uuid::Uuid;
@@ -248,7 +248,7 @@ async fn deleting_a_connection_keeps_text_and_history() {
     tabs.apply(vec![TabChange::Save(tab(Some(id)))])
         .await
         .unwrap();
-    queries.save(query(Some(id))).await.unwrap();
+    queries.add(query(Some(id))).await.unwrap();
 
     connections.delete(id).await.unwrap();
     assert!(history.load().await.unwrap() == [by_agent]);
@@ -274,18 +274,7 @@ async fn approvals_load_from_an_exact_time_in_any_offset() {
 #[tokio::test]
 async fn saving_again_replaces() {
     let test = TestStore::new().await;
-    let (tabs, queries) = (
-        Tabs::new(test.store.clone()),
-        SavedQueries::new(test.store.clone()),
-    );
-    let renamed = SavedQuery {
-        name: "Revenue by country".into(),
-        ..query(None)
-    };
-    queries.save(query(None)).await.unwrap();
-    queries.save(renamed.clone()).await.unwrap();
-    assert!(queries.load().await.unwrap() == [renamed]);
-
+    let tabs = Tabs::new(test.store.clone());
     let typed = Tab {
         text: "select 2".into(),
         ..tab(None)
@@ -300,8 +289,52 @@ async fn saving_again_replaces() {
         .await
         .unwrap();
     assert!(tabs.load::<Vec<u32>>().await.unwrap().tabs.is_empty());
-    queries.delete(query(None).id).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_query_keeps_what_was_not_changed() {
+    let test = TestStore::new().await;
+    let connections = Connections::new(test.store.clone());
+    connections.create(connection(1)).await.unwrap();
+    let queries = SavedQueries::new(test.store.clone());
+    let id = query(None).id;
+    queries.add(query(None)).await.unwrap();
+    let name = QueryName {
+        name: "Revenue by country".to_owned(),
+        connection: Some(connection_id(1)),
+    };
+    queries.rename(id, name.clone()).await.unwrap();
+    let renamed = SavedQuery {
+        name: name.name.clone(),
+        connection: name.connection,
+        ..query(None)
+    };
+    assert!(queries.load().await.unwrap() == [renamed.clone()]);
+
+    let later = NOW + Duration::hours(1);
+    let source = "select 2".to_owned();
+    queries
+        .save_source(id, (source.clone(), later))
+        .await
+        .unwrap();
+    let saved = SavedQuery {
+        source: source.clone(),
+        updated_at: later,
+        ..renamed
+    };
+    assert!(queries.load().await.unwrap() == [saved]);
+
+    queries.delete(id).await.unwrap();
     assert!(queries.load().await.unwrap().is_empty());
+    let changes = [
+        queries.rename(id, name).await,
+        queries.save_source(id, (source, later)).await,
+    ];
+    assert!(
+        changes
+            .iter()
+            .all(|it| matches!(it, Err(StoreError::NotFound)))
+    );
 }
 
 #[tokio::test]

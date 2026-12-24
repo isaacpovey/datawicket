@@ -1,7 +1,8 @@
 use datawicket_store::{SavedQueries, SavedQuery};
+use tokio::sync::oneshot;
 
 use super::{
-    connections::{Opened, open},
+    connections::{Opened, open, open_on},
     search::query_on,
     *,
 };
@@ -49,6 +50,18 @@ impl Opened<'_> {
         self.cx.update(|window, cx| window.has_active_dialog(cx))
     }
 
+    /// Nothing that is saved from now on gets to the store until the sender is used or dropped.
+    fn hold_changes(&mut self) -> oneshot::Sender<()> {
+        let (release, released) = oneshot::channel();
+        let work = async move {
+            released.await.ok();
+            Ok(())
+        };
+        self.shell
+            .read_with(self.cx, |shell, cx| shell.services.change(work, cx));
+        release
+    }
+
     fn open_page(&mut self) {
         self.search("> saved");
         self.cx.simulate_keystrokes("enter");
@@ -70,6 +83,72 @@ fn a_query_is_named_once_and_updated_from_then_on(cx: &mut TestAppContext) {
     assert!(!it.is_asked());
     it.wait_for_saved(&[("One", "select 10", true)]);
     assert_eq!(it.consoles().len(), 1);
+}
+
+#[gpui::test]
+fn saving_again_before_the_first_time_is_done_makes_one_query(cx: &mut TestAppContext) {
+    let mut it = open("activity", cx);
+    it.cx.simulate_keystrokes("cmd-t");
+    it.cx.simulate_input("select 1");
+    let release = it.hold_changes();
+    it.save_as("One");
+    it.cx.simulate_input("0");
+    it.cx.simulate_keystrokes("cmd-s");
+    assert!(!it.is_asked());
+    drop(release);
+    it.wait_for_saved(&[("One", "select 10", true)]);
+}
+
+#[gpui::test]
+fn a_query_that_could_not_be_saved_is_still_a_new_one(cx: &mut TestAppContext) {
+    let world = World::new(&[]);
+    world.refuse("insert on saved_queries");
+    let mut it = open_on(world, "activity", cx);
+    it.cx.simulate_keystrokes("cmd-t");
+    it.cx.simulate_input("select 1");
+    it.save_as("One");
+    let changes = it
+        .shell
+        .read_with(it.cx, |shell, _| shell.services.saved.clone());
+    it.runtime.block_on(changes.finish());
+    it.cx.run_until_parked();
+    assert_eq!(it.layout.borrow().tabs[0].saved_query, None);
+    it.cx.simulate_keystrokes("cmd-s");
+    it.wait_for(Opened::is_asked, &true);
+}
+
+#[gpui::test]
+fn a_new_name_and_a_new_text_do_not_undo_each_other(cx: &mut TestAppContext) {
+    let mut it = open("activity", cx);
+    let query = SavedQuery {
+        source: "0".to_owned(),
+        ..query_on(None)
+    };
+    it.save_query(query);
+    it.search("revenue");
+    it.cx.simulate_keystrokes("enter");
+    it.open_page();
+    let to_console = "cmd-1";
+    let save = |it: &mut Opened, digit: &str| {
+        it.cx.simulate_keystrokes(to_console);
+        it.cx.simulate_input(digit);
+        it.cx.simulate_keystrokes("cmd-s");
+    };
+    let rename = |it: &mut Opened, name: &str| {
+        it.cx.simulate_keystrokes("cmd-2 f2");
+        it.give_name(name);
+    };
+    let release = it.hold_changes();
+    save(&mut it, "1");
+    rename(&mut it, "First");
+    drop(release);
+    it.wait_for_saved(&[("First", "10", false)]);
+
+    let release = it.hold_changes();
+    rename(&mut it, "Second");
+    save(&mut it, "2");
+    drop(release);
+    it.wait_for_saved(&[("Second", "120", false)]);
 }
 
 #[gpui::test]

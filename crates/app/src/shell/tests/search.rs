@@ -57,7 +57,7 @@ impl Opened<'_> {
     pub fn save_query(&mut self, query: SavedQuery) {
         let queries = SavedQueries::new(self.store.clone());
         let name = query.name.clone();
-        self.runtime.block_on(queries.save(query)).unwrap();
+        self.runtime.block_on(queries.add(query)).unwrap();
         let is_known = |it: &mut Self| {
             it.shell.read_with(it.cx, |shell, cx| {
                 let known = shell.services.queries.read(cx);

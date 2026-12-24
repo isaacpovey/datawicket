@@ -315,7 +315,7 @@ mod tests {
         world.block_on(async {
             let created = saved.clone().create(with_password(shop, "hunter2"));
             created.await.unwrap();
-            world.refuse_to_delete_connections();
+            world.refuse("delete on connections");
             assert!(saved.clone().delete(id).await.is_err());
             let expected = ("localhost".to_owned(), Some("hunter2".to_owned()));
             assert_eq!(found(&saved, id).await, expected);

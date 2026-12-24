@@ -113,7 +113,7 @@ async fn other_writes_announce_their_own_area() {
             history.record_approval(approval(1, NOW)).await,
             Area::History,
         ),
-        (queries.save(query(None)).await, Area::SavedQueries),
+        (queries.add(query(None)).await, Area::SavedQueries),
         (queries.delete(query(None).id).await, Area::SavedQueries),
         (
             tabs.apply(vec![TabChange::Save(tab(None))]).await,

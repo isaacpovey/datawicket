@@ -6,6 +6,6 @@ mod page;
 
 pub use self::{
     known::KnownQueries,
-    naming::{Reason, ask_for_name, save_query},
+    naming::{Reason, ask_for_name},
     page::SavedQueriesPage,
 };

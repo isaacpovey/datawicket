@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use datawicket_store::{SavedQueries, SavedQuery, SavedQueryId};
+use datawicket_store::{QueryName, SavedQueries, SavedQuery, SavedQueryId};
 use datawicket_ui::{ActiveTokens, ConnectionLabel, EmptyState, code_text, title};
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
@@ -102,10 +102,24 @@ impl SavedQueriesPage {
     }
 
     fn rename(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(query) = self.selected().cloned() {
-            let request = (query, Reason::Rename, |_, _: &mut App| {});
-            ask_for_name(request, &self.services, (window, cx));
-        }
+        let Some(query) = self.selected() else {
+            return;
+        };
+        let (id, services) = (query.id, self.services.clone());
+        let before = QueryName {
+            name: query.name.clone(),
+            connection: query.connection,
+        };
+        let rename = move |now, cx: &mut App| {
+            let queries = SavedQueries::new(services.store.clone());
+            let work = async move {
+                let renamed = queries.rename(id, now).await;
+                renamed.map_err(AppError::QueriesNotChanged)
+            };
+            services.change(work, cx);
+        };
+        let request = (before, Reason::Rename, rename);
+        ask_for_name(request, &self.services, (window, cx));
     }
 
     fn delete(&self, window: &mut Window, cx: &mut Context<Self>) {

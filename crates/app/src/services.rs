@@ -63,6 +63,18 @@ impl Services {
         work: impl Future<Output = Result<(), AppError>> + Send + 'static,
         cx: &App,
     ) {
+        self.change_or((work, |_| {}), cx);
+    }
+
+    /// Also does something else when it fails.
+    pub fn change_or(
+        &self,
+        (work, when_failed): (
+            impl Future<Output = Result<(), AppError>> + Send + 'static,
+            impl FnOnce(&mut App) + 'static,
+        ),
+        cx: &App,
+    ) {
         let made = CancellationToken::new();
         let before = self.last_change.0.replace(Some(made.clone()));
         // Also when the work fails, panics or never starts.
@@ -76,9 +88,13 @@ impl Services {
         }));
         cx.spawn(async move |cx| {
             let changed = changing.await.map_err(AppError::BackgroundWork).flatten();
-            if let Err(error) = changed {
-                cx.update(|cx| alert::show(error, Afterwards::KeepRunning, cx));
-            }
+            let Err(error) = changed else {
+                return;
+            };
+            cx.update(|cx| {
+                when_failed(cx);
+                alert::show(error, Afterwards::KeepRunning, cx);
+            });
         })
         .detach();
     }

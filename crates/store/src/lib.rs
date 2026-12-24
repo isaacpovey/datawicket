@@ -27,7 +27,7 @@ pub use history::{
     RanByFilter, RunOutcome,
 };
 pub use levels::AccessLevels;
-pub use saved_queries::{SavedQueries, SavedQuery, SavedQueryId};
+pub use saved_queries::{QueryName, SavedQueries, SavedQuery, SavedQueryId};
 pub use seal::Checked;
 pub use settings::{Setting, SettingKey, Settings};
 pub use store::{Area, OpenStore, Store};
