@@ -7,11 +7,14 @@ use std::{
 
 use async_trait::async_trait;
 use datawicket_core::{
-    engine::{EngineError, Gate, Refusal, RunEvent, RunHandle},
+    engine::{EngineError, Gate, Limits, Refusal, RunEvent, RunHandle, RunRequest},
     operation::Operation,
 };
 use mongodb::bson::{Document, RawDocument, doc};
-use tokio::time::{sleep, timeout};
+use tokio::{
+    task::block_in_place,
+    time::{sleep, timeout},
+};
 use tokio_util::sync::CancellationToken;
 
 use super::{Allowing, on_server, request};
@@ -149,4 +152,29 @@ async fn an_operation_that_never_started_is_never_done() {
         let has_started = events.iter().any(started);
         assert!(has_started || !events.iter().any(done), "{prints}");
     }
+}
+
+/// Holds up its thread, as reading a very large operation does.
+struct Slow;
+
+#[async_trait]
+impl Gate for Slow {
+    async fn admit(&self, _: &Operation) -> Result<(), Refusal> {
+        block_in_place(|| std::thread::sleep(Duration::from_secs(2)));
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_starts_once_the_time_is_up() {
+    let run = request("db.carts.insertOne({ a: 1 })", Arc::new(Slow));
+    let time = Duration::from_millis(500);
+    let limits = Limits { time, ..run.limits };
+    let session = on_server(carts).await;
+    let run = session.run(RunRequest { limits, ..run }).await.unwrap();
+    let events = rest_of(run).await;
+    let [RunEvent::Finished(outcome)] = events.as_slice() else {
+        panic!("{events:?}");
+    };
+    assert_eq!(*outcome, Err(EngineError::TimedOut(time)));
 }

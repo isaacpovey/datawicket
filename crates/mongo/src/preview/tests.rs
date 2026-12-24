@@ -254,6 +254,9 @@ fn an_id_is_shown_only_as_it_was() {
         let shown = row(update.clone(), document.clone());
         assert_eq!(shown, [expression(text)], "{update}");
     }
+    let null = Value::Document(vec![("_id".to_owned(), Value::Null)]);
+    let gone = row(doc! { "$unset": { "_id": "" } }, null);
+    assert_eq!(gone, [expression("$unset: \"\"")]);
     let other = row(doc! { "$set": { "_identity": 2 } }, document);
     assert_eq!(other, [Value::Int32(2)]);
 }

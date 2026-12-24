@@ -27,6 +27,7 @@ struct Ledger {
     next: usize,
     room: usize,
     open: BTreeMap<usize, OpenOperation>,
+    is_closed: bool,
 }
 
 #[derive(Default)]
@@ -45,6 +46,7 @@ impl Operations {
                 next: 0,
                 room: KEPT_BYTES,
                 open: BTreeMap::new(),
+                is_closed: false,
             }),
         }
     }
@@ -59,11 +61,19 @@ impl Operations {
             .filter(|_| !self.events.is_cancelled())
             .ok_or_else(cancelled)?;
         let mut ledger = self.ledger();
+        if ledger.is_closed {
+            return Err(cancelled());
+        }
         let index = ledger.next;
         ledger.next += 1;
         ledger.open.insert(index, OpenOperation::default());
         room.send(RunEvent::Started { index, operation });
         Ok(index)
+    }
+
+    /// Lets no other operation start. A script that ran out of time can still be busy with one.
+    pub(super) fn close(&self) {
+        self.ledger().is_closed = true;
     }
 
     pub(super) fn is_cancelled(&self) -> bool {

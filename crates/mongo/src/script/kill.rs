@@ -21,6 +21,7 @@ impl Run {
     /// Ends whatever the server still does for this run, and waits for it. A command can still
     /// be on its way, so this looks more than once.
     pub(super) async fn end_on_server(&self) {
+        self.operations.close();
         self.sent.close();
         if self.sent.is_empty() {
             return;
