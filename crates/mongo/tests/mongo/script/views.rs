@@ -9,13 +9,16 @@ use std::{
     },
 };
 
-use datawicket_core::operation::{
-    Risk::{self, Change, High, Read},
-    Trait::{self, HiddenEffects, NoFilter},
+use datawicket_core::{
+    engine::{EngineError, PreviewRequest, Refusal},
+    operation::{
+        Risk::{self, Change, High, Read},
+        Trait::{self, HiddenEffects, NoFilter},
+    },
 };
 use mongodb::bson::{Document, RawDocument, doc};
 
-use super::{attempt_on, on_server};
+use super::{Allowing, attempt_on, on_server};
 use crate::hostile_server::{documents, name_of};
 
 /// In every database, `runs` has JavaScript, `over` reads it and `plain` reads `carts`.
@@ -165,4 +168,17 @@ async fn a_view_that_cannot_be_checked_counts_too() {
         assert_eq!(asked[0].risk, Change);
         assert_eq!(asked[0].traits, BTreeSet::from([HiddenEffects]));
     }
+}
+
+/// Its reads run the JavaScript of a view, which could write.
+#[tokio::test]
+async fn a_preview_only_reads_whatever_the_gate_allows() {
+    let session = on_server(views).await;
+    let change = attempt_on(&*session, "db.runs.deleteMany({ a: 1 })").await;
+    let request = PreviewRequest {
+        operation: change.asked.into_iter().next().unwrap(),
+        gate: Arc::new(Allowing::default()),
+    };
+    let refused = session.preview(request).await;
+    assert_eq!(refused.unwrap_err(), EngineError::Refused(Refusal::Denied));
 }

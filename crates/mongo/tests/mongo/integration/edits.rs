@@ -234,36 +234,84 @@ fn changed_meanwhile() -> Vec<(&'static str, Bson, Document)> {
     ]
 }
 
-/// Values of every kind, as they are now.
-fn unchanged() -> Vec<(&'static str, Bson, Document)> {
+/// The path of an edit, the value that is there, and the document before and after that value
+/// becomes `"new"`.
+type Unchanged = (&'static str, Bson, Document, Document);
+
+fn unchanged() -> Vec<Unchanged> {
     let regex = mongodb::bson::Regex {
         pattern: "a/b".try_into().unwrap(),
         options: "i".try_into().unwrap(),
     };
+    let new = || doc! { "a": "new" };
     vec![
-        ("a", bson!("$b"), doc! { "a": "$b", "b": 5 }),
-        ("a", bson!({ "$gt": 1 }), doc! { "a": { "$gt": 1 } }),
-        ("a", Bson::Null, doc! { "a": null }),
-        ("a", Bson::Null, doc! {}),
-        ("a", bson!(f64::NAN), doc! { "a": f64::NAN }),
-        ("a", bson!([1, [2]]), doc! { "a": [1, [2]] }),
-        ("a", regex.clone().into(), doc! { "a": regex }),
-        ("a/b", bson!(1), doc! { "a": { "b": 1 } }),
-        ("a/b", Bson::Null, doc! { "a": {} }),
-        ("a/b", Bson::Null, doc! {}),
-        ("a/1", Bson::Null, doc! { "a": [1] }),
-        ("a/0/b", bson!(1), doc! { "a": [{ "b": 1 }, { "b": 2 }] }),
-        ("a/0", bson!(1), doc! { "a": { "0": 1 } }),
-        ("a/b c/d-e", bson!(1), doc! { "a": { "b c": { "d-e": 1 } } }),
+        (
+            "a",
+            bson!("$b"),
+            doc! { "a": "$b", "b": 5 },
+            doc! { "a": "new", "b": 5 },
+        ),
+        ("a", bson!({ "$gt": 1 }), doc! { "a": { "$gt": 1 } }, new()),
+        ("a", Bson::Null, doc! { "a": null }, new()),
+        ("a", Bson::Null, doc! {}, new()),
+        ("a", bson!(f64::NAN), doc! { "a": f64::NAN }, new()),
+        ("a", bson!([1, [2]]), doc! { "a": [1, [2]] }, new()),
+        ("a", regex.clone().into(), doc! { "a": regex }, new()),
     ]
+}
+
+/// The same for a value inside another.
+fn unchanged_inside() -> Vec<Unchanged> {
+    vec![
+        (
+            "a/b",
+            bson!(1),
+            doc! { "a": { "c": 1, "b": 1 }, "b": 1 },
+            doc! { "a": { "c": 1, "b": "new" }, "b": 1 },
+        ),
+        (
+            "a/b",
+            Bson::Null,
+            doc! { "a": {} },
+            doc! { "a": { "b": "new" } },
+        ),
+        ("a/b", Bson::Null, doc! {}, doc! { "a": { "b": "new" } }),
+        (
+            "a/1",
+            Bson::Null,
+            doc! { "a": [1] },
+            doc! { "a": [1, "new"] },
+        ),
+        (
+            "a/0/b",
+            bson!(1),
+            doc! { "a": [{ "b": 1 }, { "b": 1 }] },
+            doc! { "a": [{ "b": "new" }, { "b": 1 }] },
+        ),
+        (
+            "a/0",
+            bson!(1),
+            doc! { "a": { "0": 1 } },
+            doc! { "a": { "0": "new" } },
+        ),
+        (
+            "a/b c/d-e",
+            bson!(1),
+            doc! { "a": { "b c": { "d-e": 1 } } },
+            doc! { "a": { "b c": { "d-e": "new" } } },
+        ),
+    ]
+}
+
+fn with(id: &str, document: Document) -> Document {
+    let mut whole = doc! { "_id": id };
+    whole.extend(document);
+    whole
 }
 
 async fn only_the_document_that_was_edited(version: &str) {
     let playground = Playground::start(version).await;
-    let with_id = |mut document: Document| {
-        document.insert("_id", "id");
-        document
-    };
+    let with_id = |document| with("id", document);
     // Text is equal here whatever its case
     let collation = "db.createCollection('carts', { collation: { locale: 'en', strength: 1 } })";
     playground.run(collation).await.outcome.unwrap();
@@ -277,8 +325,15 @@ async fn only_the_document_that_was_edited(version: &str) {
         assert_eq!(refused, Err(EngineError::EditConflict), "{path} {now}");
         assert_eq!(playground.carts().await, [now]);
     }
-    for (path, before, now) in unchanged() {
-        playground.fill([with_id(now.clone())]).await;
+    for (path, before, now, after) in [unchanged(), unchanged_inside()].concat() {
+        let both = [with_id(now.clone()), with("other", now.clone())];
+        // As text, which has the order of the fields, and in which NaN is equal to itself
+        let expected = [with_id(after), with("other", now.clone())].map(|it| it.to_string());
+        let found = async || {
+            let carts = playground.carts().await;
+            Vec::from_iter(carts.iter().map(ToString::to_string))
+        };
+        playground.fill(both.clone()).await;
         let edit = set("id", (path, before, "new".into()));
         // What the save bar shows does the same
         let plan = playground
@@ -286,17 +341,11 @@ async fn only_the_document_that_was_edited(version: &str) {
             .plan_edits(std::slice::from_ref(&edit))
             .unwrap();
         playground.save(vec![edit]).await.unwrap();
-        let saved = playground.carts().await;
-        assert_ne!(saved, [with_id(now.clone())], "{path} {now}");
-        assert!(saved[0].to_string().contains("new"));
+        assert_eq!(found().await, expected, "{path} {now}");
 
-        playground.fill([with_id(now.clone())]).await;
+        playground.fill(both).await;
         playground.run(&plan[0].source).await.outcome.unwrap();
-        assert_eq!(
-            playground.carts().await[0].to_string(),
-            saved[0].to_string(),
-            "{path} {now}"
-        );
+        assert_eq!(found().await, expected, "{path} {now}");
     }
     playground.fill([doc! { "_id": "id" }]).await;
     for edit in [delete("ID"), set("ID", ("a", Bson::Null, 1.into()))] {

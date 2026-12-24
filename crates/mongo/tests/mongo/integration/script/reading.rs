@@ -131,6 +131,8 @@ async fn reads_change_nothing(version: &str) {
 /// Every one of these changes something when it may.
 const WRITES: &[&str] = &[
     "db.carts.aggregate([{ $out: 'copy' }]).toArray()",
+    "db.carts.aggregate([{ $out: 'copy' }]); 1",
+    "db.carts.aggregate([{ $merge: 'copy' }]); 1",
     "db.carts.aggregate([{ $out: { db: 'other', coll: 'users' } }]).toArray()",
     "db.carts.aggregate([{ $merge: 'copy' }])",
     "db.carts.aggregate([{ $merge: { into: { db: 'other', coll: 'users' }, whenMatched: 'replace', whenNotMatched: 'discard' } }]).hasNext()",

@@ -3,7 +3,9 @@
 
 mod cursors;
 mod ending;
+mod results;
 mod risk;
+mod sent;
 mod shown;
 mod views;
 
@@ -298,6 +300,18 @@ async fn a_cursor_waits_until_it_is_read() {
     let source = "const carts = db.carts.find().sort({ a: 1 }); 1";
     let Attempt { asked, outcome } = attempt(source).await;
     assert_eq!((asked, outcome), (vec![], Ok(())));
+}
+
+/// Like mongosh does, because its result is not in the cursor.
+#[tokio::test]
+async fn an_aggregate_that_writes_does_not_wait() {
+    for source in [
+        "db.carts.aggregate([{ $out: 'copy' }]); 1",
+        "db.carts.aggregate([{ $merge: 'copy' }]); 1",
+        "db.aggregate([{ $documents: [{ a: 1 }] }, { $merge: 'copy' }]); 1",
+    ] {
+        asked(source).await;
+    }
 }
 
 /// A refusal is not an error that the script could catch and go on from.

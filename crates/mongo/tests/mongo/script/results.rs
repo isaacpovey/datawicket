@@ -1,0 +1,92 @@
+//! What a run shows, next to its limits.
+
+use std::{num::NonZeroU64, sync::Arc};
+
+use datawicket_core::{
+    engine::{Limits, RunEvent},
+    value::Value,
+};
+
+use super::{Allowing, on_server, only_plain_collections, request};
+
+/// Everything a script showed, and whether that was all.
+struct Shown {
+    results: Vec<Vec<Value>>,
+    printed: Vec<String>,
+    returned: u64,
+    truncated: bool,
+}
+
+async fn show(source: &str, (rows, bytes): (u64, Option<u64>)) -> Shown {
+    let mut request = request(source, Arc::new(Allowing::default()));
+    request.limits = Limits {
+        rows: NonZeroU64::new(rows).unwrap(),
+        bytes: bytes.and_then(NonZeroU64::new),
+        ..request.limits
+    };
+    let session = on_server(only_plain_collections).await;
+    let mut run = session.run(request).await.unwrap();
+    let mut shown = Shown {
+        results: vec![],
+        printed: vec![],
+        returned: 0,
+        truncated: false,
+    };
+    while let Some(event) = run.events.recv().await {
+        if let RunEvent::Print(text) = event {
+            shown.printed.push(text);
+        } else if let RunEvent::Result { label, value } = event {
+            let Value::Array(rows) = value else {
+                panic!("{label}: {value:?}");
+            };
+            shown.results.push(rows);
+        } else if let RunEvent::Finished(outcome) = event {
+            let summary = outcome.unwrap();
+            shown.returned = summary.returned;
+            shown.truncated = summary.truncated;
+        }
+    }
+    shown
+}
+
+fn numbers(numbers: impl IntoIterator<Item = i32>) -> Vec<Value> {
+    numbers.into_iter().map(Value::Int32).collect()
+}
+
+#[tokio::test]
+async fn every_result_may_have_all_its_rows() {
+    let source = "const a = [1, 2, 3, 4]; const b = [5, 6, 7]; print('x'); [8]";
+    let shown = show(source, (3, None)).await;
+    assert_eq!(
+        shown.results,
+        [numbers(1..=3), numbers(5..=7), numbers([8])]
+    );
+    assert_eq!(shown.printed, ["x"]);
+    assert_eq!((shown.returned, shown.truncated), (7, true));
+
+    let shown = show("const a = [1, 2, 3]; [4, 5, 6]", (3, None)).await;
+    assert_eq!((shown.returned, shown.truncated), (6, false));
+}
+
+/// Two results and what is printed share it.
+#[tokio::test]
+async fn everything_shown_together_has_a_number_of_bytes() {
+    let row = u64::try_from(Value::Int32(1).size()).unwrap();
+    let source = "print('x'.repeat(10)); const a = [1, 2]; [3, 4]";
+    for (rows_that_fit, expected) in [
+        (4, vec![numbers([1, 2]), numbers([3, 4])]),
+        (3, vec![numbers([1, 2]), numbers([3])]),
+        (1, vec![numbers([1]), numbers([])]),
+    ] {
+        let shown = show(source, (3, Some(10 + rows_that_fit * row))).await;
+        assert_eq!(shown.results, expected);
+        assert_eq!(shown.printed.len(), 1);
+        assert_eq!(shown.returned, rows_that_fit);
+        assert_eq!(shown.truncated, rows_that_fit < 4);
+    }
+    // Nothing is shown after what did not fit, even if it is small
+    let shown = show("print('x'.repeat(200)); print('y'); [1]", (3, Some(150))).await;
+    assert_eq!(shown.printed, Vec::<String>::new());
+    assert_eq!(shown.results, [[]]);
+    assert_eq!((shown.returned, shown.truncated), (0, true));
+}

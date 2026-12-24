@@ -221,6 +221,8 @@ async fn results_stay_within_limits(version: &str) {
     assert_eq!(returned.count, 160);
     assert_eq!(returned.values.len(), 67);
 
+    operations_share_what_is_kept(&playground).await;
+
     let ran = playground.run("db.large.find().toArray()").await;
     assert!(matches!(ran.outcome, Err(EngineError::Query { .. })));
     // It stops at its own limit, before the script's memory is full
@@ -251,6 +253,29 @@ async fn results_stay_within_limits(version: &str) {
         .await;
     assert_eq!(rows(&ran), (4, 4, true));
     cursors_are_limited(&playground).await;
+}
+
+/// Each of the two would fit.
+async fn operations_share_what_is_kept(playground: &Playground) {
+    let source = "for (const from of [0, 100]) {
+            for (const _ of db.large.find({ _id: { $gte: from } }).sort({ _id: 1 }).limit(40)) {}
+        }";
+    let ran = playground.run(source).await;
+    assert!(ran.outcome.is_ok(), "{:?}", ran.outcome);
+    let kept = |index: usize| {
+        let returned = &ran.done[&index].returned;
+        assert_eq!(returned.count, 40);
+        let ids = returned.values.iter().map(|value| {
+            let Value::Document(fields) = value else {
+                panic!("{value:?}");
+            };
+            fields[0].1.clone()
+        });
+        Vec::from_iter(ids)
+    };
+    // The first of each, up to 64 MiB of both
+    assert_eq!(kept(0), Vec::from_iter((0..40).map(Value::Int32)));
+    assert_eq!(kept(1), Vec::from_iter((100..127).map(Value::Int32)));
 }
 
 async fn cursors_are_limited(playground: &Playground) {

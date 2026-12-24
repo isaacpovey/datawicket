@@ -139,6 +139,16 @@ async fn counts(playground: &Playground) {
     for (source, matched, rows) in [
         ("db.carts.deleteMany({})", Matched::Exact(50), 20),
         ("db.carts.deleteOne({})", Matched::Exact(1), 1),
+        (
+            "db.carts.updateOne({ n: 1 }, { $set: { a: 1 } })",
+            Matched::Exact(1),
+            1,
+        ),
+        (
+            "db.carts.updateOne({ n: 1 }, { $set: { a: 1 } }, { upsert: true })",
+            Matched::Exact(1),
+            1,
+        ),
         ("db.carts.deleteMany({ n: 7 })", Matched::Exact(0), 0),
         (
             "db.carts.updateOne({ n: 7 }, { $set: { a: 1 } }, { upsert: true })",
