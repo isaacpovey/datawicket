@@ -44,11 +44,8 @@ impl HostObjects {
         self.given.remove(&handle).map(drop).ok_or(Broken)
     }
 
-    pub fn get(&self, handle: Handle) -> Result<&dyn HostObject, Broken> {
-        self.given
-            .get(&handle)
-            .map(|object| &**object)
-            .ok_or(Broken)
+    pub fn get(&self, handle: Handle) -> Result<Arc<dyn HostObject>, Broken> {
+        self.given.get(&handle).cloned().ok_or(Broken)
     }
 
     /// Only what [`HostClass`] says a script can ask of that object.
@@ -56,7 +53,7 @@ impl HostObjects {
         &self,
         handle: Handle,
         question: Question,
-    ) -> Result<(&dyn HostObject, HostCall), Broken> {
+    ) -> Result<(Arc<dyn HostObject>, HostCall), Broken> {
         let object = self.get(handle)?;
         let class = object.class();
         let method = match (question.asked, question.arguments.as_slice()) {

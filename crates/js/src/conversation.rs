@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -7,15 +7,16 @@ use tokio::{
         unix::{OwnedReadHalf, OwnedWriteHalf},
     },
     sync::mpsc::Sender,
+    task::JoinSet,
     time::{Instant, timeout, timeout_at},
 };
 
 use crate::{
     error::{ScriptError, StartError},
-    host::{Global, HostCall, HostError, Reply},
+    host::{Global, HostCall, HostError, HostObject, Reply},
     limits::{
-        ARGUMENT_LIMIT_BYTES, BUILD, LONGEST_MESSAGE, MESSAGE_LIMIT_BYTES, MESSAGE_LIMIT_CHARS,
-        OUTPUT_LIMIT_BYTES, VALUE_DEPTH_LIMIT,
+        ARGUMENT_LIMIT_BYTES, BUILD, KILL_GRACE, LONGEST_MESSAGE, MESSAGE_LIMIT_BYTES,
+        MESSAGE_LIMIT_CHARS, OUTPUT_LIMIT_BYTES, VALUE_DEPTH_LIMIT,
     },
     objects::HostObjects,
     position::Position,
@@ -39,6 +40,8 @@ pub(crate) struct Conversation<'a> {
     messages: BufReader<OwnedReadHalf>,
     answers: OwnedWriteHalf,
     objects: HostObjects,
+    /// At most one, since the next message waits for it.
+    calls: JoinSet<Result<Reply, HostError>>,
     output_left: usize,
 }
 
@@ -57,11 +60,12 @@ impl<'a> Conversation<'a> {
             messages: BufReader::new(messages),
             answers,
             objects: HostObjects::default(),
+            calls: JoinSet::new(),
             output_left: OUTPUT_LIMIT_BYTES,
         }
     }
 
-    pub async fn hold(mut self, globals: Vec<Global>) -> Result<(), ScriptError> {
+    pub async fn hold(&mut self, globals: Vec<Global>) -> Result<(), ScriptError> {
         let globals: Result<_, ScriptError> = globals
             .into_iter()
             .map(|global| {
@@ -164,12 +168,34 @@ impl<'a> Conversation<'a> {
         question: Question,
     ) -> Result<Result<SentReply, String>, ScriptError> {
         let (object, call) = self.objects.check(object, question)?;
-        Ok(Ok(match thrown_or_stopped(object.call(call).await)? {
+        Ok(Ok(match self.ask(object, call).await? {
             Ok(Reply::Value(value)) => SentReply::Value(value),
             Ok(Reply::Object(object)) => SentReply::Object(self.objects.give(object)?),
             Ok(Reply::Undefined) => SentReply::Undefined,
             Err(message) => return Ok(Err(message)),
         }))
+    }
+
+    /// Runs the call in a task of its own, because one that blocks its thread must not hold back
+    /// the time limit. The inner error is for the script, the outer one ends it.
+    async fn ask(
+        &mut self,
+        object: Arc<dyn HostObject>,
+        call: HostCall,
+    ) -> Result<Result<Reply, String>, ScriptError> {
+        self.calls.spawn(async move { object.call(call).await });
+        match self.calls.join_next().await {
+            Some(Ok(Ok(reply))) => Ok(Ok(reply)),
+            Some(Ok(Err(HostError::Throw(message)))) => Ok(Err(message)),
+            Some(Ok(Err(HostError::Stop(reason)))) => Err(ScriptError::StoppedByHost(reason)),
+            // It panicked
+            Some(Err(_)) | None => Err(ScriptError::EngineFailed),
+        }
+    }
+
+    /// Gives up a call in progress, and waits a moment until it let go of its object.
+    pub async fn end(mut self) {
+        drop(timeout(KILL_GRACE, self.calls.shutdown()).await);
     }
 
     /// Shows what a host object left at the end of a script stands for, such as the rows of a
@@ -185,7 +211,7 @@ impl<'a> Conversation<'a> {
             method: object.class().result.ok_or(Broken)?,
             arguments: Vec::new(),
         };
-        let value = match thrown_or_stopped(object.call(call).await)? {
+        let value = match self.ask(object, call).await? {
             Ok(Reply::Value(value)) => cut_below(value, VALUE_DEPTH_LIMIT),
             Ok(Reply::Object(object)) => Unfit::HostObject(object.class().name).into_shown(),
             Ok(Reply::Undefined) => Unfit::Undefined.into_shown(),
@@ -217,16 +243,5 @@ impl<'a> Conversation<'a> {
             Failure::TooMuchOutput => ScriptError::TooMuchOutput,
             Failure::EngineFailed => ScriptError::EngineFailed,
         }
-    }
-}
-
-/// The inner error is for the script, the outer one ends it.
-fn thrown_or_stopped(
-    reply: Result<Reply, HostError>,
-) -> Result<Result<Reply, String>, ScriptError> {
-    match reply {
-        Ok(reply) => Ok(Ok(reply)),
-        Err(HostError::Throw(message)) => Ok(Err(message)),
-        Err(HostError::Stop(reason)) => Err(ScriptError::StoppedByHost(reason)),
     }
 }

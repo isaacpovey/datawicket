@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use datawicket_core::value::Value;
 use tokio::{
-    select,
+    join, select,
     sync::{
         Semaphore,
         mpsc::{self, Sender},
@@ -58,7 +58,7 @@ impl ScriptEvent {
 /// Runs a script in a program of its own. Dropping the receiver cancels it.
 ///
 /// The program is killed when the script ends in any way, and is normally gone before the last
-/// event is sent. The host objects are let go of by then too.
+/// event is sent. So are the host objects, except one whose call blocks its thread.
 ///
 /// # Panics
 ///
@@ -99,7 +99,7 @@ async fn conduct(
     let InstalledProgram { path, sandbox } = program?;
     let (mut program, socket) = ScriptProgram::start(&path)?;
     let mut conversation = Conversation::over(socket, &request.source, events);
-    let conversation = async {
+    let ended = async {
         conversation.expect_greeting(sandbox, start_by).await?;
         conversation.hold(request.globals).await
     };
@@ -108,9 +108,9 @@ async fn conduct(
         () = request.cancel.cancelled() => Err(ScriptError::Cancelled),
         () = events.closed() => Err(ScriptError::Cancelled),
         () = out_of_time => Err(ScriptError::TimedOut(request.time_limit)),
-        outcome = conversation => outcome,
+        outcome = ended => outcome,
         () = program.until_long_gone() => Err(ScriptError::EngineFailed),
     };
-    program.end(slot).await;
+    join!(program.end(slot), conversation.end());
     outcome
 }

@@ -4,6 +4,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
+    thread,
     time::Duration,
 };
 
@@ -16,7 +17,7 @@ use datawicket_js::{
     Global, HostCall, HostClass, HostError, HostObject, Method, Reply, ScriptError, ScriptEvent,
     ScriptRequest, run,
 };
-use tokio::{sync::mpsc::Receiver, time::timeout};
+use tokio::{sync::mpsc::Receiver, task::block_in_place, time::timeout};
 use tokio_util::sync::CancellationToken;
 
 /// Holds when the limits under test do not.
@@ -66,6 +67,7 @@ static SHOP: HostClass = HostClass {
         method("lose", &[]),
         method("remove", &["filter"]),
         method("wait", &[]),
+        method("block", &[]),
         method("integer", &["digits"]),
         method("deep", &["levels"]),
         method("broken", &[]),
@@ -114,6 +116,10 @@ impl HostObject for ShopObject {
     async fn call(&self, call: HostCall) -> Result<Reply, HostError> {
         self.0.calls.lock().unwrap().push(call.clone());
         match (call.method, call.arguments.as_slice()) {
+            ("block", _) => {
+                block_in_place(|| thread::sleep(Duration::from_secs(3)));
+                Ok(Reply::Undefined)
+            }
             ("table", [Value::Text(name)]) => Ok(Reply::Object(Arc::new(Table {
                 shop: Arc::clone(&self.0),
                 name: name.clone(),

@@ -48,7 +48,7 @@ pub(crate) const MESSAGE_LIMIT_CHARS: usize = 2_000;
 
 pub(crate) const EVENT_BUFFER: usize = 64;
 
-/// How long the last event waits for a killed program to be gone.
+/// How long the last event waits for a killed program and a host call to be gone.
 pub(crate) const KILL_GRACE: Duration = Duration::from_millis(100);
 
 /// How long the app goes on reading after a program ended by itself.

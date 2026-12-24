@@ -105,6 +105,20 @@ async fn a_script_ends_at_its_time_limit() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_host_call_that_blocks_its_thread_does_not_hold_back_the_time_limit() {
+    let shop = Arc::default();
+    let mut request = request("shop.block()", &shop);
+    request.time_limit = Duration::from_secs(1);
+    let started = Instant::now();
+    let ended = collect(run(request)).await;
+
+    let timed_out = ScriptError::TimedOut(Duration::from_secs(1));
+    assert_eq!(ended.outcome, Err(timed_out));
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert_eq!(shop.methods(), ["block"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn cancel_drops_the_host_call_and_starts_no_other() {
     let shop = Arc::<Shop>::default();
     let source = "try { print(1); shop.wait() } catch { shop.echo(1) } finally { shop.echo(2) }";
