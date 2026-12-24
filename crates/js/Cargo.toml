@@ -24,6 +24,7 @@ tree-sitter-javascript.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
+tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 
 [lints]

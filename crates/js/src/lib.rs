@@ -5,6 +5,8 @@ mod child;
 mod conversation;
 mod error;
 mod host;
+#[cfg(test)]
+mod hostile;
 mod lexing;
 mod limits;
 mod objects;

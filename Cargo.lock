@@ -2306,6 +2306,7 @@ dependencies = [
  "nix",
  "rquickjs",
  "rustix",
+ "tempfile",
  "thiserror 2.0.21",
  "time",
  "tokio",

@@ -148,3 +148,72 @@ impl Decoder<'_> {
         utc.checked_to_offset(offset).ok_or(Broken)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use datawicket_core::value::Value;
+    use time::{Date, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
+    use uuid::Uuid;
+
+    use crate::wire::{FromChild, Room, decode, frame};
+
+    fn sent(value: Value) -> Value {
+        let message = frame(&FromChild::Result { label: 0..0, value });
+        let room = Room {
+            bytes: usize::MAX,
+            levels: 2,
+        };
+        let content = &message[crate::wire::LENGTH_BYTES..];
+        let Ok(FromChild::Result { value, .. }) = decode(content, room) else {
+            panic!("expected the same message");
+        };
+        value
+    }
+
+    #[test]
+    fn values_arrive_as_they_were_sent() {
+        let text = || "a\0\u{1f600}".to_owned();
+        let utc = OffsetDateTime::from_unix_timestamp_nanos(-1).unwrap();
+        let moment = utc.to_offset(UtcOffset::from_hms(-3, -30, -15).unwrap());
+        let simple = vec![
+            Value::Null,
+            Value::Bool(true),
+            Value::Int32(i32::MIN),
+            Value::Int64(i64::MIN),
+            Value::Double(f64::NEG_INFINITY),
+            Value::Decimal("1.10".to_owned()),
+            Value::Text(text()),
+            Value::Json("{}".to_owned()),
+            Value::Bytes(vec![0, 255]),
+            Value::Uuid(Uuid::from_u128(1)),
+            Value::ObjectId([7; 12]),
+            Value::Date(Date::MIN),
+            Value::Time(Time::MAX),
+            Value::Timestamp(PrimitiveDateTime::MAX),
+            Value::TimestampTz(moment),
+            Value::Tagged {
+                type_name: "type".to_owned(),
+                text: text(),
+            },
+        ];
+        let fields = vec![(text(), Value::Array(simple)), (text(), Value::Null)];
+        let value = Value::Document(fields);
+        assert_eq!(sent(value.clone()), value);
+
+        // Moments are equal whatever their offset
+        let Value::TimestampTz(arrived) = sent(Value::TimestampTz(moment)) else {
+            panic!("expected a moment");
+        };
+        assert_eq!(arrived.offset(), moment.offset());
+    }
+
+    #[test]
+    fn numbers_keep_every_bit() {
+        for number in [-0.0, f64::NAN, -f64::NAN] {
+            let Value::Double(arrived) = sent(Value::Double(number)) else {
+                panic!("expected a number");
+            };
+            assert_eq!(arrived.to_bits(), number.to_bits());
+        }
+    }
+}
