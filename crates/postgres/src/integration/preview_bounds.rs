@@ -38,7 +38,6 @@ on_each_version!(
     large_rows,
     row_security,
     row_security_of_a_table_in_the_filter,
-    many_values_and_a_long_filter,
 );
 
 /// Of the whole call.
@@ -297,27 +296,4 @@ async fn row_security_of_a_table_in_the_filter(server: Server) {
         .matched("delete from orders where id in (select id from regions)")
         .await;
     assert_eq!(matched, Exact(0));
-}
-
-/// A copy of the filter for each value would be millions of nodes.
-async fn many_values_and_a_long_filter(server: Server) {
-    let console = Console::with_orders(&server).await;
-    let columns: Vec<_> = (0..500).map(|column| format!("c{column} int")).collect();
-    console
-        .setup(&format!(
-            "create table wide (id int, {})",
-            columns.join(", ")
-        ))
-        .await;
-    let assignments: Vec<_> = (0..500)
-        .map(|column| format!("c{column} = {column}"))
-        .collect();
-    let preview = console
-        .preview(&format!(
-            "update wide set {} where id in (0{})",
-            assignments.join(", "),
-            ", 1".repeat(5_000)
-        ))
-        .await;
-    assert_eq!(preview.matched, Exact(0));
 }

@@ -98,3 +98,21 @@ pub(super) async fn values(rows: Vec<Vec<Node>>) -> Result<String, PostgresError
     })))
     .await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_value_does_not_carry_the_filter() {
+        let filter = tree::own_column("id");
+        let source = Source {
+            target: &RangeVar::default(),
+            filter: Some(&filter),
+        };
+        let NodeEnum::SelectStmt(query) = source.new_value(tree::null()) else {
+            panic!("a value is computed by a select");
+        };
+        assert_eq!(query.where_clause, None);
+    }
+}
