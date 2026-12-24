@@ -205,6 +205,11 @@ async fn the_source_reads_like_the_script() {
             "count carts",
             "db.getCollection(\"carts\").find({ a: BSONRegExp(\"x\\\\/y\", \"i\") }).count()",
         ),
+        (
+            "db.carts.findOne({ a: [BinData(0, 'AAEC'), BinData(5, 'AAEC'), new BinData(128, '')] })",
+            "findOne carts",
+            "db.getCollection(\"carts\").findOne({ a: [BinData(0, \"AAEC\"), BinData(5, \"AAEC\"), BinData(128, \"\")] })",
+        ),
     ];
     for (source, summary, text) in cases {
         let operation = asked(source).await;
