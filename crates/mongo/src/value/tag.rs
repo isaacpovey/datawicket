@@ -14,3 +14,7 @@ pub(super) const BINARY: &str = "binary";
 pub(super) const DATE: &str = "date";
 /// A decimal whose text would not give the same bytes back.
 pub(super) const DECIMAL: &str = "decimal128";
+/// What a script calls its regular expressions. Never comes from the server.
+pub(super) const SCRIPT_REGEX: &str = "RegExp";
+/// A whole number that a script wants stored as a double. Never comes from the server.
+pub(crate) const DOUBLE: &str = "double";

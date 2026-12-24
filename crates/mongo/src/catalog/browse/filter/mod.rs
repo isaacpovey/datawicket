@@ -6,8 +6,9 @@ mod scan;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use call::{Call as Literal, literal};
 use datawicket_core::engine::EngineError;
-use mongodb::bson::Document;
+use mongodb::bson::{Bson, Document};
 
 use scan::Scanner;
 
@@ -59,4 +60,10 @@ pub(super) fn parse(typed: &str) -> Result<Document, FilterError> {
         return Err(FilterError { problem, at: 0 });
     }
     Scanner::of(typed).only_document()
+}
+
+/// Reads the values in the brackets that `typed` starts with, such as the arguments of a call.
+/// Also gives what comes after them. `None` when there is anything but values.
+pub(crate) fn bracketed(typed: &str) -> Option<(Vec<Bson>, &str)> {
+    (typed.len() <= MAX_BYTES).then(|| Scanner::of(typed).bracketed().ok())?
 }

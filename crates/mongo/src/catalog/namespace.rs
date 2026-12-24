@@ -1,3 +1,5 @@
+use std::fmt::{self, Display, Formatter};
+
 use datawicket_core::catalog::{ObjectKind, ObjectRef};
 use mongodb::bson::{RawDocument, RawDocumentBuf, doc};
 
@@ -12,7 +14,7 @@ const MAX_DATABASE_BYTES: usize = 64;
 const MAX_BYTES: usize = 255;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(super) struct Namespace {
+pub(crate) struct Namespace {
     pub database: String,
     pub collection: String,
 }
@@ -61,15 +63,20 @@ impl Namespace {
 
     /// `None` when no server can have it.
     pub(super) fn named(database: &str, collection: &str) -> Option<Self> {
-        let fits = can_be_a_database(database)
-            && database.len() + ".".len() + collection.len() <= MAX_BYTES;
-        fits.then(|| Self {
+        let named = Self {
             database: database.to_owned(),
             collection: collection.to_owned(),
-        })
+        };
+        named.fits().then_some(named)
     }
 
-    pub(super) fn object(&self, kind: ObjectKind) -> ObjectRef {
+    /// Whether a server can have names this long.
+    pub(crate) fn fits(&self) -> bool {
+        can_be_a_database(&self.database)
+            && self.database.len() + ".".len() + self.collection.len() <= MAX_BYTES
+    }
+
+    pub(crate) fn object(&self, kind: ObjectKind) -> ObjectRef {
         ObjectRef {
             kind,
             path: vec![self.database.clone(), self.collection.clone()],
@@ -77,8 +84,11 @@ impl Namespace {
     }
 
     /// As in a script. `db.stats` is a method, so a collection is never written like that.
-    pub(super) fn in_shell(&self, default_database: &str) -> String {
-        let database = shell_database(&self.database, default_database);
+    pub(crate) fn in_shell(&self, default_database: &str) -> String {
+        let database = ShellDatabase {
+            name: &self.database,
+            default: default_database,
+        };
         format!("{database}.getCollection({})", quoted(&self.collection))
     }
 
@@ -104,14 +114,22 @@ impl Namespace {
     }
 }
 
-pub(super) fn can_be_a_database(name: &str) -> bool {
+pub(crate) fn can_be_a_database(name: &str) -> bool {
     name.len() <= MAX_DATABASE_BYTES
 }
 
-pub(super) fn shell_database(database: &str, default_database: &str) -> String {
-    match database == default_database {
-        true => "db".to_owned(),
-        false => format!("db.getSiblingDB({})", quoted(database)),
+/// A database as a script names it, where `db` is the default one.
+pub(crate) struct ShellDatabase<'a> {
+    pub name: &'a str,
+    pub default: &'a str,
+}
+
+impl Display for ShellDatabase<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self.name == self.default {
+            true => f.write_str("db"),
+            false => write!(f, "db.getSiblingDB({})", quoted(self.name)),
+        }
     }
 }
 

@@ -96,6 +96,7 @@ fn failed_step(error: &EngineError) -> Step {
         | EngineError::Refused(_)
         | EngineError::Query { .. }
         | EngineError::EditConflict
+        | EngineError::PartlySaved { .. }
         | EngineError::Unsupported(_)
         | EngineError::Lost
         | EngineError::Driver(_) => Step::SignIn,

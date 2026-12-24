@@ -211,16 +211,56 @@ pub enum RunEvent {
     },
     Columns(Vec<Column>),
     Rows(Vec<Vec<Value>>),
-    Documents(Vec<Value>),
+    /// What a script left in a variable, or its last expression.
+    Result {
+        label: String,
+        value: Value,
+    },
     Print(String),
     Notice(String),
+    /// Not sent for an operation that failed or was cut off, which may still have written.
     OperationDone {
         index: usize,
         affected: Option<u64>,
         took: Duration,
+        /// What a script got back. `None` when the operation's rows arrive as [`Self::Rows`].
+        returned: Option<Returned>,
     },
     /// Always the last event.
     Finished(Result<RunSummary, EngineError>),
+}
+
+impl RunEvent {
+    /// How many rows or documents this event shows.
+    pub fn rows(&self) -> usize {
+        match self {
+            Self::Rows(rows) => rows.len(),
+            Self::Result {
+                value: Value::Array(items),
+                ..
+            } => items.len(),
+            Self::Result {
+                value: Value::Document(_),
+                ..
+            } => 1,
+            Self::Result { .. }
+            | Self::Started { .. }
+            | Self::Columns(_)
+            | Self::Print(_)
+            | Self::Notice(_)
+            | Self::OperationDone { .. }
+            | Self::Finished(_) => 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Returned {
+    /// How many values the script got.
+    pub count: u64,
+    /// The first of them. Fewer than `count` once the operations of the run have used up the
+    /// memory they share.
+    pub values: Vec<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -311,6 +351,13 @@ pub enum EngineError {
     },
     #[error("someone else changed this row")]
     EditConflict,
+    /// The server has no transactions, so the edits before the one that failed stay.
+    #[error("{saved} of the changes were saved, then: {error}")]
+    PartlySaved {
+        saved: usize,
+        /// May hold the server's own words, so it is never logged.
+        error: Box<EngineError>,
+    },
     /// This object or server cannot do that, such as editing a table with no key.
     #[error("not supported: {0}")]
     Unsupported(String),

@@ -3,8 +3,11 @@
 mod bastion;
 mod browse;
 mod catalog;
+mod edits;
 mod limits;
+mod preview;
 mod rights;
+mod script;
 mod server;
 mod session;
 mod shell;

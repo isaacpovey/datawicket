@@ -200,6 +200,7 @@ async fn perform(
         let done = RunEvent::OperationDone {
             index,
             affected,
+            returned: None,
             took: Duration::from_millis(1),
         };
         events.send(done).await.ok();

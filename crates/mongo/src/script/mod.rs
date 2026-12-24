@@ -1,0 +1,246 @@
+//! Runs mongosh-style JavaScript. Each thing a script asks of the server becomes one operation,
+//! which is labelled from the command that is sent and passes the gate first.
+
+mod arguments;
+mod bulk;
+mod collection;
+mod cursor;
+mod database;
+mod events;
+mod ids;
+mod kill;
+mod label;
+mod methods;
+mod operations;
+mod perform;
+mod prepare;
+mod query;
+mod raw_cursors;
+mod results;
+mod run;
+mod schema;
+mod statements;
+mod target;
+mod types;
+mod writes;
+
+use std::sync::{Arc, atomic::Ordering};
+
+use datawicket_core::engine::{EngineError, RunEvent, RunHandle, RunRequest, RunSummary};
+use datawicket_js::{Global, ScriptError, ScriptEvent, ScriptRequest};
+use mongodb::Client;
+use tokio::{
+    select,
+    sync::{
+        Semaphore,
+        mpsc::{self, Receiver, Sender},
+    },
+    time::Instant,
+};
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
+
+pub(crate) use label::{Label, READS_COLLECTION, filter_label, label, only_reads};
+pub(crate) use perform::{count, write_error};
+pub(crate) use prepare::prepare;
+pub(crate) use run::is_unanswered;
+pub(crate) use statements::Reach;
+
+use crate::error::Failures;
+use database::Database;
+use events::Events;
+use operations::Operations;
+use raw_cursors::RawCursors;
+use results::Results;
+use run::{Run, open_cursors, run_id, waiting_bytes};
+use types::Types;
+
+const EVENT_BUFFER: usize = 64;
+/// How many of the client's connections scripts may use at once. The rest are for the catalog,
+/// pages, and ending scripts.
+const TURNS: usize = 3;
+
+/// What the scripts of one session share.
+pub(crate) struct Scripts {
+    /// What `db` means.
+    default_database: Arc<str>,
+    turns: Arc<Semaphore>,
+}
+
+/// The connection a script runs on.
+pub(crate) struct Connected {
+    pub client: Client,
+    pub failures: Arc<Failures>,
+    pub closed: CancellationToken,
+}
+
+impl Scripts {
+    pub(crate) fn default_database(&self) -> &str {
+        &self.default_database
+    }
+
+    pub(crate) fn on(default_database: &str) -> Self {
+        Self {
+            default_database: default_database.into(),
+            turns: Arc::new(Semaphore::new(TURNS)),
+        }
+    }
+
+    pub(crate) fn run(&self, connected: Connected, request: RunRequest) -> RunHandle {
+        let (sender, receiver) = mpsc::channel(EVENT_BUFFER);
+        let cancel = request.cancel.child_token();
+        let events = Arc::new(Events::to(sender.clone(), cancel.clone()));
+        let cursors = open_cursors();
+        let run = Run {
+            client: connected.client,
+            failures: connected.failures,
+            id: run_id(),
+            default_database: Arc::clone(&self.default_database),
+            gate: request.gate,
+            read_only: request.read_only,
+            limits: request.limits,
+            deadline: Instant::now() + request.limits.time,
+            operations: Operations::reporting_to(Arc::clone(&events)),
+            turns: Arc::clone(&self.turns),
+            raw_cursors: RawCursors::sharing(Arc::clone(&cursors)),
+            cursors,
+            waiting: waiting_bytes(),
+            sent: TaskTracker::new(),
+            given_up: CancellationToken::new(),
+            truncated: false.into(),
+        };
+        let script = Script {
+            run: Arc::new(run),
+            source: request.source,
+            cancel,
+            closed: connected.closed,
+            events,
+        };
+        tokio::spawn(script.conduct(sender));
+        RunHandle { events: receiver }
+    }
+}
+
+struct Script {
+    run: Arc<Run>,
+    source: String,
+    cancel: CancellationToken,
+    /// The session's.
+    closed: CancellationToken,
+    events: Arc<Events>,
+}
+
+impl Script {
+    async fn conduct(self, sender: Sender<RunEvent>) {
+        // Reserved first, so a full channel cannot hold back the last event
+        let Ok(last_event) = sender.clone().reserve_owned().await else {
+            return;
+        };
+        let started = Instant::now();
+        let mut results = Results::within(self.run.limits);
+        let script = datawicket_js::run(ScriptRequest {
+            source: self.source.clone(),
+            globals: self.globals(),
+            time_limit: self.run.limits.time,
+            cancel: self.cancel.clone(),
+        });
+        let relay = Relay {
+            script,
+            events: &self.events,
+            results: &mut results,
+        };
+        let outcome = select! {
+            outcome = relay.until_finished() => outcome,
+            never = self.watch(&sender) => never,
+        };
+        self.run.end_on_server().await;
+        self.run.close_raw_cursors().await;
+        self.run.operations.close_all().await;
+        let outcome = match outcome {
+            Ok(()) if self.events.is_incomplete() => Err(ScriptError::Cancelled),
+            outcome => outcome,
+        };
+        let outcome = outcome.map_err(|error| self.explain(error));
+        last_event.send(RunEvent::Finished(outcome.map(|()| RunSummary {
+            returned: results.returned,
+            truncated: results.truncated || self.run.truncated.load(Ordering::Relaxed),
+            took: started.elapsed(),
+        })));
+    }
+
+    fn globals(&self) -> Vec<Global> {
+        let database = Database {
+            run: Arc::clone(&self.run),
+            name: self.run.default_database.to_string(),
+        };
+        vec![
+            Global::Object {
+                name: "db",
+                object: Arc::new(database),
+            },
+            Global::Functions(Arc::new(Types)),
+        ]
+    }
+
+    /// Cancels the script when nobody reads its events, or its connection is closed.
+    async fn watch<T>(&self, sender: &Sender<RunEvent>) -> T {
+        select! {
+            () = sender.closed() => {}
+            () = self.closed.cancelled() => {}
+        }
+        self.cancel.cancel();
+        std::future::pending().await
+    }
+
+    fn explain(&self, error: ScriptError) -> EngineError {
+        let query = |position: Option<usize>| {
+            move |message: String| EngineError::Query {
+                message,
+                code: None,
+                position,
+            }
+        };
+        match error {
+            ScriptError::Thrown { message, position } => {
+                query(position.map(|at| at.offset))(message)
+            }
+            ScriptError::NeverSettles
+            | ScriptError::OutOfMemory
+            | ScriptError::SourceTooLong
+            | ScriptError::TooMuchOutput => query(None)(error.to_string()),
+            ScriptError::TooManyScripts | ScriptError::EngineFailed => {
+                EngineError::Driver(error.to_string())
+            }
+            ScriptError::Cancelled | ScriptError::StoppedByHost(EngineError::Cancelled) => {
+                match self.closed.is_cancelled() {
+                    true => EngineError::Lost,
+                    false => EngineError::Cancelled,
+                }
+            }
+            ScriptError::TimedOut(limit) => EngineError::TimedOut(limit),
+            ScriptError::StoppedByHost(error) => error,
+        }
+    }
+}
+
+/// Passes on what the script shows.
+struct Relay<'a> {
+    script: Receiver<ScriptEvent>,
+    events: &'a Events,
+    results: &'a mut Results,
+}
+
+impl Relay<'_> {
+    async fn until_finished(mut self) -> Result<(), ScriptError> {
+        while let Some(event) = self.script.recv().await {
+            let shown = match event {
+                ScriptEvent::Print(text) => self.results.print(text),
+                ScriptEvent::Result { label, value } => self.results.result(label, value),
+                ScriptEvent::Finished(outcome) => return outcome,
+            };
+            if let Some(shown) = shown {
+                self.events.tell(shown).await;
+            }
+        }
+        Err(ScriptError::EngineFailed)
+    }
+}

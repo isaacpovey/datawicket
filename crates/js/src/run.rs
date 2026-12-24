@@ -18,7 +18,6 @@ use crate::{
     host::Global,
     host_objects::HostObjects,
     limits::{EVENT_BUFFER, LIVE_THREAD_LIMIT, STOP_GRACE, THREAD_STACK_BYTES},
-    read::value_size,
     script::Script,
     session::{Session, Watch},
 };
@@ -52,7 +51,7 @@ impl ScriptEvent {
     pub(crate) fn size(&self) -> usize {
         let content = match self {
             Self::Print(text) => text.len(),
-            Self::Result { label, value } => label.len() + value_size(value),
+            Self::Result { label, value } => label.len() + value.size(),
             Self::Finished(_) => 0,
         };
         size_of::<Self>() + content

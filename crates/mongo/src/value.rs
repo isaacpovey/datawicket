@@ -6,10 +6,11 @@ mod tag;
 mod tests;
 
 pub use shell::to_shell_text;
-pub(crate) use shell::{quoted, shown};
+pub(crate) use shell::{is_listed_first, quoted, shown};
+pub(crate) use tag::DOUBLE;
 
 use datawicket_core::value::Value;
-use mongodb::bson::{Bson, RawBsonRef};
+use mongodb::bson::{Bson, RawBson, RawBsonRef};
 
 /// The server refuses anything nested deeper than this.
 const MAX_DEPTH: usize = 200;
@@ -38,6 +39,12 @@ pub enum ValueError {
 /// one follows nesting as deep as a hostile server cares to go.
 pub fn to_value(bson: RawBsonRef<'_>) -> Result<Value, ValueError> {
     Depth(0).decode(bson)
+}
+
+/// For what did not come from the server, but was made here to be sent there.
+pub(crate) fn sent_value(sent: &Bson) -> Result<Value, ValueError> {
+    let sent = RawBson::try_from(sent.clone()).or(Err(ValueError::Malformed))?;
+    to_value(sent.as_raw_bson_ref())
 }
 
 pub fn to_bson(value: &Value) -> Result<Bson, ValueError> {

@@ -1,7 +1,10 @@
 mod aws;
 mod catalog;
+mod edits;
 mod engine;
 mod error;
+mod preview;
+mod script;
 mod session;
 mod settings;
 mod url;

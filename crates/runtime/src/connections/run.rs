@@ -204,29 +204,16 @@ impl Relay {
     }
 
     fn watch(&mut self, event: &RunEvent) {
-        match event {
-            RunEvent::Rows(rows) => self.count(rows.len()),
-            RunEvent::Documents(documents) => self.count(documents.len()),
-            // Everything that can open a transaction has this risk, and so has ending one, so only
-            // closing the tab proves that none is open.
-            RunEvent::Started { operation, .. }
-                if operation.risk == Risk::High && !self.read_only =>
-            {
-                self.tab.set();
-            }
-            RunEvent::Started { .. }
-            | RunEvent::Columns(_)
-            | RunEvent::Print(_)
-            | RunEvent::Notice(_)
-            | RunEvent::OperationDone { .. }
-            | RunEvent::Finished(_) => {}
+        let rows = u64::try_from(event.rows()).unwrap_or(u64::MAX);
+        self.rows = self.rows.saturating_add(rows);
+        // Everything that can open a transaction has this risk, and so has ending one, so only
+        // closing the tab proves that none is open.
+        if let RunEvent::Started { operation, .. } = event
+            && operation.risk == Risk::High
+            && !self.read_only
+        {
+            self.tab.set();
         }
-    }
-
-    fn count(&mut self, rows: usize) {
-        self.rows = self
-            .rows
-            .saturating_add(u64::try_from(rows).unwrap_or(u64::MAX));
     }
 }
 
@@ -245,6 +232,7 @@ fn outcome_to_save(outcome: &Outcome) -> RunOutcome {
             | EngineError::TimedOut(_)
             | EngineError::Query { .. }
             | EngineError::EditConflict
+            | EngineError::PartlySaved { .. }
             | EngineError::Unsupported(_)
             | EngineError::Driver(_),
         ) => RunOutcome::Failed,

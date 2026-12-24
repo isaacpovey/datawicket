@@ -34,7 +34,9 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     aws::AwsKeySource,
     catalog::{Browsing, Call, Catalog, CatalogError, ReadsOnly, TIME_LIMIT},
+    edits::{Saving, plan},
     error::{Failures, malformed_answer},
+    script::{Connected, Scripts, prepare},
     settings::settings,
 };
 
@@ -50,6 +52,7 @@ pub(crate) struct MongoSession {
     client: Mutex<Option<Client>>,
     failures: Arc<Failures>,
     catalog: Catalog,
+    scripts: Scripts,
     /// Pages may be slow, so they take turns and leave the other connections to the catalog.
     pages: Semaphore,
     closed: CancellationToken,
@@ -64,10 +67,12 @@ impl MongoSession {
             .await
             .or(Err(failures.unreachable()))?
             .map_err(|error| failures.explain(&error))?;
+        let default_database = default_database(&request.connection.target);
         let session = Self {
             client: Mutex::new(Some(client(options, &failures)?)),
             failures,
-            catalog: Catalog::of(default_database(&request.connection.target)),
+            scripts: Scripts::on(&default_database),
+            catalog: Catalog::of(default_database),
             pages: Semaphore::new(1),
             closed: CancellationToken::new(),
         };
@@ -111,6 +116,14 @@ impl MongoSession {
 
     fn call(&self) -> Result<Call, EngineError> {
         self.client().map(Call::on)
+    }
+
+    fn connected(&self) -> Result<Connected, EngineError> {
+        Ok(Connected {
+            client: self.client()?,
+            failures: Arc::clone(&self.failures),
+            closed: self.closed.clone(),
+        })
     }
 
     fn client(&self) -> Result<Client, EngineError> {
@@ -209,10 +222,6 @@ fn server_info(answers: &Answers) -> Option<ServerInfo> {
     })
 }
 
-fn unsupported<T>(what: &str) -> Result<T, EngineError> {
-    Err(EngineError::Unsupported(what.to_owned()))
-}
-
 #[async_trait]
 impl Session for MongoSession {
     async fn server(&self) -> Result<ServerInfo, EngineError> {
@@ -273,24 +282,28 @@ impl Session for MongoSession {
             .map_err(|error| error.explain(&self.failures))
     }
 
-    async fn prepare(&self, _source: &str) -> Result<Prepared, EngineError> {
-        unsupported("scripts")
+    async fn prepare(&self, source: &str) -> Result<Prepared, EngineError> {
+        Ok(prepare(source))
     }
 
-    async fn run(&self, _request: RunRequest) -> Result<RunHandle, EngineError> {
-        unsupported("scripts")
+    async fn run(&self, request: RunRequest) -> Result<RunHandle, EngineError> {
+        Ok(self.scripts.run(self.connected()?, request))
     }
 
-    async fn preview(&self, _request: PreviewRequest) -> Result<Preview, EngineError> {
-        unsupported("previews")
+    async fn preview(&self, request: PreviewRequest) -> Result<Preview, EngineError> {
+        self.scripts.preview(self.connected()?, request).await
     }
 
-    fn plan_edits(&self, _edits: &[RowEdit]) -> Result<Vec<PlannedEdit>, EngineError> {
-        unsupported("editing documents")
+    fn plan_edits(&self, edits: &[RowEdit]) -> Result<Vec<PlannedEdit>, EngineError> {
+        plan(edits, self.scripts.default_database())
     }
 
-    async fn apply_edits(&self, _request: EditRequest) -> Result<(), EngineError> {
-        unsupported("editing documents")
+    async fn apply_edits(&self, request: EditRequest) -> Result<(), EngineError> {
+        let saving = Saving {
+            connected: self.connected()?,
+            default_database: self.scripts.default_database().to_owned(),
+        };
+        saving.save(request).await
     }
 
     /// Tabs share the one client, so there is nothing to end.
@@ -359,6 +372,7 @@ mod tests {
             failures: Arc::new(Failures::of("localhost".to_owned())),
             catalog: Catalog::of("activity".to_owned()),
             pages: Semaphore::new(1),
+            scripts: Scripts::on("activity"),
             closed: CancellationToken::new(),
         };
         let _turn = session.pages.acquire().await.unwrap();

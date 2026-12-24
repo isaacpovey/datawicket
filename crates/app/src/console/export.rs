@@ -138,11 +138,11 @@ impl FileText {
         match event {
             RunEvent::Columns(columns) => self.start(&columns),
             RunEvent::Rows(rows) => self.add(&rows).await?,
-            RunEvent::Documents(documents) => {
+            RunEvent::Result { value, .. } => {
                 if self.labels.is_none() {
                     self.start(&document_column());
                 }
-                self.add(&as_rows(documents)).await?;
+                self.add(&as_rows(value)).await?;
             }
             RunEvent::Finished(finished) => {
                 return Ok(Some(finished.map_err(RunError::from)?));

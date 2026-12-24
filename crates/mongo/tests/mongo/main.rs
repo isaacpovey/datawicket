@@ -16,6 +16,8 @@ mod integration;
 #[cfg(test)]
 mod memory;
 #[cfg(test)]
+mod script;
+#[cfg(test)]
 mod support;
 #[cfg(test)]
 mod url;

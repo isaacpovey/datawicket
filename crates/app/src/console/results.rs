@@ -65,12 +65,12 @@ impl Results {
             }
             RunEvent::Columns(columns) => self.add(Some(columns), vec![]),
             RunEvent::Rows(rows) => self.add(None, rows),
-            RunEvent::Documents(documents) => {
+            RunEvent::Result { value, .. } => {
                 let is_first = self
                     .last()
-                    .is_some_and(|statement| statement.returned == Returned::Nothing);
+                    .is_some_and(|statement| !matches!(statement.returned, Returned::Rows(_)));
                 let columns = is_first.then(document_column);
-                self.add(columns, as_rows(documents))
+                self.add(columns, as_rows(value))
             }
             RunEvent::Print(text) | RunEvent::Notice(text) => {
                 self.notice_count += 1;
@@ -181,11 +181,12 @@ pub fn document_column() -> Vec<Column> {
     }]
 }
 
-pub fn as_rows(documents: Vec<Value>) -> Vec<Vec<Value>> {
-    documents
-        .into_iter()
-        .map(|document| vec![document])
-        .collect()
+/// One for each item of a list, and one for anything else.
+pub fn as_rows(result: Value) -> Vec<Vec<Value>> {
+    let Value::Array(items) = result else {
+        return vec![vec![result]];
+    };
+    items.into_iter().map(|item| vec![item]).collect()
 }
 
 #[cfg(test)]
@@ -214,6 +215,14 @@ mod tests {
             index: 0,
             affected,
             took: Duration::from_millis(3),
+            returned: None,
+        }
+    }
+
+    fn result(value: Value) -> RunEvent {
+        RunEvent::Result {
+            label: String::new(),
+            value,
         }
     }
 
@@ -291,17 +300,19 @@ mod tests {
     }
 
     #[test]
-    fn documents_are_rows_with_one_cell() {
-        let mut results = after([started("find")]);
-        let first = results
-            .take(RunEvent::Documents(vec![Value::Null]))
-            .unwrap();
-        let second = results
-            .take(RunEvent::Documents(vec![Value::Null]))
-            .unwrap();
-        assert_eq!(first.columns, Some(document_column()));
-        assert_eq!(second.columns, None);
-        assert_eq!(results.statements[0].returned, Returned::Rows(2));
+    fn what_a_script_leaves_is_rows_with_one_cell() {
+        // Told after everything the script did, whether that read or wrote
+        for affected in [None, Some(1)] {
+            let mut results = after([started("db.orders"), done(affected)]);
+            let list = Value::Array(vec![Value::Int32(1), Value::Int32(2)]);
+            let first = results.take(result(list)).unwrap();
+            assert_eq!(first.columns, Some(document_column()));
+            assert_eq!(first.rows, [[Value::Int32(1)], [Value::Int32(2)]]);
+            let second = results.take(result(Value::Null)).unwrap();
+            assert_eq!(second.columns, None);
+            assert_eq!(second.rows, [[Value::Null]]);
+            assert_eq!(results.statements[0].returned, Returned::Rows(3));
+        }
     }
 
     #[test]
@@ -310,7 +321,7 @@ mod tests {
             (0..MOST_TABS + 1)
                 .flat_map(|_| [started("select"), RunEvent::Columns(columns())])
                 .chain([RunEvent::Rows(rows(2))])
-                .chain([RunEvent::Documents(vec![Value::Null])])
+                .chain([result(Value::Null)])
                 .chain((0..500).map(|_| RunEvent::Notice("é".repeat(5_000)))),
         );
         assert_eq!(results.statements.len(), MOST_TABS);

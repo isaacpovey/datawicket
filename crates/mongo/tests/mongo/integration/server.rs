@@ -40,6 +40,11 @@ exec docker-entrypoint.sh mongod --wiredTigerCacheSizeGB 0.25 \
     --tlsCAFile /tmp/ca.pem --tlsAllowConnectionsWithoutCertificates $ARGUMENTS
 "#;
 
+const START_SET: &str = r#"
+rs.initiate({ _id: "activity", members: [{ _id: 0, host: "127.0.0.1:27017" }] });
+while (!db.hello().isWritablePrimary) sleep(100);
+"#;
+
 #[derive(Clone, Copy)]
 pub enum Access {
     Open,
@@ -48,6 +53,8 @@ pub enum Access {
     LocalOnly,
     /// A script can make commands fail.
     FailPoints,
+    /// A replica set of one, which has transactions.
+    ReplicaSet,
 }
 
 pub struct Server {
@@ -82,6 +89,7 @@ impl Server {
             Access::FailPoints => {
                 image.with_env_var("ARGUMENTS", "--setParameter enableTestCommands=1")
             }
+            Access::ReplicaSet => image.with_env_var("ARGUMENTS", "--replSet activity"),
         };
         let files = TempDir::new().unwrap();
         std::fs::write(files.path().join("ca.pem"), certificates.authority).unwrap();
@@ -96,10 +104,14 @@ impl Server {
     pub async fn start(version: &str, access: Access) -> Self {
         let connection = |server: HostPort| match access {
             Access::Open | Access::LocalOnly | Access::FailPoints => direct(target(vec![server])),
+            Access::ReplicaSet => only(server),
             Access::Password => signed_in(server),
         };
         let server = Self::launch(version, access).await;
         ready(connection(server.address().await), None).await;
+        if let Access::ReplicaSet = access {
+            server.script(START_SET).await;
+        }
         server
     }
 
@@ -144,7 +156,7 @@ impl Server {
     /// Runs in mongosh, with every right, on the `activity` database.
     pub async fn script(&self, script: &str) {
         let sign_in: &[&str] = match self.access {
-            Access::Open | Access::LocalOnly | Access::FailPoints => &[],
+            Access::Open | Access::LocalOnly | Access::FailPoints | Access::ReplicaSet => &[],
             Access::Password => &[
                 "-u",
                 USER,
@@ -170,6 +182,15 @@ impl Server {
         let url = format!("mongodb://127.0.0.1:{port}/?directConnection=true");
         Client::with_options(ClientOptions::parse(url).await.unwrap()).unwrap()
     }
+}
+
+/// Does not look for other members. A replica set would name an address that only works inside
+/// the container.
+pub fn only(server: HostPort) -> Connection {
+    direct(Target {
+        options: vec![("directConnection".to_owned(), "true".to_owned())],
+        ..target(vec![server])
+    })
 }
 
 pub fn signed_in(server: HostPort) -> Connection {

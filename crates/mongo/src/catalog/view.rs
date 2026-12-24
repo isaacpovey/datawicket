@@ -1,35 +1,41 @@
 //! What the server runs when somebody reads a view.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
+use datawicket_core::catalog::ObjectRef;
 use mongodb::bson::{Bson, Document, RawDocument, RawDocumentBuf, doc};
 
 use super::{
-    browse::runs_javascript,
     error::{CatalogError, if_available},
     namespace::{CollectionKind, Namespace},
     read::{Command, Reader},
 };
-use crate::value::{to_bson, to_value};
+use crate::{
+    script::{READS_COLLECTION, only_reads},
+    value::{to_bson, to_value},
+};
 
 /// The server follows views no deeper.
 const MAX_LEVELS: usize = 20;
 /// Of all pipelines that one view leads to. Nobody writes this much by hand.
 const MAX_BYTES: usize = 1024 * 1024;
-/// These read a collection that may be a view too.
-const READS_ANOTHER: [&str; 3] = ["$graphLookup", "$lookup", "$unionWith"];
-/// How those name the collection, and the database if it is a different one.
+/// How a stage names the collection, and the database if it is a different one.
 const COLLECTION: [&str; 2] = ["from", "coll"];
 const DATABASE: &str = "db";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum JavaScript {
+pub(crate) enum JavaScript {
     Absent,
     /// It is there, or nobody can say.
     Possible,
 }
 
 type Names = BTreeSet<String>;
+
+struct Views<'a> {
+    database: &'a str,
+    names: Names,
+}
 
 /// Whether reading this makes the server run JavaScript, which it does without a time limit.
 /// Only a view takes another command to find out.
@@ -41,30 +47,78 @@ pub(super) async fn javascript(
     match kind {
         CollectionKind::Collection | CollectionKind::TimeSeries => Ok(JavaScript::Absent),
         CollectionKind::View => {
-            let found = if_available(in_view(reader, namespace).await)?;
+            let views = Views {
+                database: &namespace.database,
+                names: Names::from([namespace.collection.clone()]),
+            };
+            let found = if_available(in_views(reader, views).await)?;
             Ok(found.unwrap_or(JavaScript::Possible))
         }
     }
 }
 
-async fn in_view(reader: Reader<'_>, view: &Namespace) -> Result<JavaScript, CatalogError> {
-    let mut listed = vec![view.options(reader).await?];
-    let mut seen = Names::from([view.collection.clone()]);
+/// The same for everything that one command reads. It takes a command for each database to see
+/// whether there are views, and no more when there are none.
+pub(crate) async fn javascript_in_any(
+    reader: Reader<'_>,
+    read: &[ObjectRef],
+) -> Result<JavaScript, CatalogError> {
+    let mut databases = BTreeMap::<&str, Names>::new();
+    for object in read {
+        if let [database, name] = object.path.as_slice() {
+            databases.entry(database).or_default().insert(name.clone());
+        }
+    }
+    for (database, names) in databases {
+        let read = Views { database, names };
+        match if_available(in_views_among(reader, read).await)? {
+            Some(JavaScript::Absent) => {}
+            Some(JavaScript::Possible) | None => return Ok(JavaScript::Possible),
+        }
+    }
+    Ok(JavaScript::Absent)
+}
+
+async fn in_views_among(reader: Reader<'_>, read: Views<'_>) -> Result<JavaScript, CatalogError> {
+    let document = doc! {
+        "listCollections": 1,
+        "filter": { "name": { "$in": Vec::from_iter(read.names) } },
+        "nameOnly": true,
+        "authorizedCollections": true,
+    };
+    let database = read.database;
+    let listed = reader.all(Command { database, document }).await?;
+    let mut names = Names::new();
+    for listed in listed {
+        if CollectionKind::of(&listed)? == CollectionKind::View {
+            let name = listed.get_str("name").or(Err(CatalogError::Malformed))?;
+            names.insert(name.to_owned());
+        }
+    }
+    match names.is_empty() {
+        true => Ok(JavaScript::Absent),
+        false => in_views(reader, Views { database, names }).await,
+    }
+}
+
+async fn in_views(reader: Reader<'_>, views: Views<'_>) -> Result<JavaScript, CatalogError> {
+    let Views { database, names } = views;
+    let mut new = Vec::from_iter(names);
+    let mut seen = Names::new();
     let mut bytes = 0;
-    for _ in 0..MAX_LEVELS {
+    for _ in 0..=MAX_LEVELS {
+        seen.extend(new.iter().cloned());
+        let document = doc! { "listCollections": 1, "filter": { "name": { "$in": new } } };
+        let listed = reader.all(Command { database, document }).await?;
         bytes += listed.iter().map(|it| it.as_bytes().len()).sum::<usize>();
         let all_read = (bytes <= MAX_BYTES).then(|| all_read_by(&listed)).flatten();
         let Some(read) = all_read else {
             return Ok(JavaScript::Possible);
         };
-        let new = Vec::from_iter(&read - &seen);
+        new = Vec::from_iter(&read - &seen);
         if new.is_empty() {
             return Ok(JavaScript::Absent);
         }
-        seen.extend(read);
-        let document = doc! { "listCollections": 1, "filter": { "name": { "$in": new } } };
-        let database = &view.database;
-        listed = reader.all(Command { database, document }).await?;
     }
     Ok(JavaScript::Possible)
 }
@@ -89,7 +143,7 @@ fn read_by(listed: &RawDocument) -> Option<Names> {
     let options = listed.get_document("options").ok()?;
     let options = to_bson(&to_value(options.into()).ok()?).ok()?;
     let options = options.as_document()?;
-    if runs_javascript(options) {
+    if !only_reads(options) {
         return None;
     }
     let mut names = Names::from([options.get_str("viewOn").ok()?.to_owned()]);
@@ -100,7 +154,7 @@ fn read_by(listed: &RawDocument) -> Option<Names> {
 
 fn add_all(names: &mut Names, document: &Document) -> Option<()> {
     for (name, value) in document {
-        if READS_ANOTHER.contains(&name.as_str()) {
+        if READS_COLLECTION.contains(&name.as_str()) {
             add_source(names, value)?;
         }
         add_inside(names, value)?;

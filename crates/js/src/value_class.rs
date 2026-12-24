@@ -8,15 +8,18 @@ use rquickjs::{
     function::{Constructor, Rest, This},
     object::Property,
 };
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
     intrinsics::{Intrinsics, throw_stopped},
-    read::{Argument, value_size, with_arguments},
+    read::{Argument, with_arguments},
     session::Session,
     show::bare_text,
-    write::LARGEST_SAFE_INTEGER,
 };
+
+/// The largest a JavaScript number holds without rounding.
+const LARGEST_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 /// A value JavaScript has no type for. The value is held in Rust, so replacing methods or
 /// adding fields in the script changes neither what the host gets nor what is printed.
@@ -30,7 +33,7 @@ impl ValueObject {
     fn new(ctx: &Ctx<'_>, value: Value) -> Result<Self> {
         let session = Rc::clone(&Intrinsics::of(ctx)?.session);
         session
-            .hold(value_size(&value))
+            .hold(value.size())
             .map_err(|stopped| throw_stopped(ctx, stopped))?;
         Ok(Self { value, session })
     }
@@ -42,7 +45,7 @@ impl ValueObject {
 
 impl Drop for ValueObject {
     fn drop(&mut self) {
-        self.session.release(value_size(&self.value));
+        self.session.release(self.value.size());
     }
 }
 
@@ -74,9 +77,12 @@ impl<'js> ValuePrototypes<'js> {
     pub fn define(ctx: &Ctx<'js>) -> Result<Self> {
         let other = shared_prototype(ctx)?;
         let class = |definition| define_class(ctx, &other, definition);
+        let number_long = class(NUMBER_LONG)?;
+        let value_of = Property::from(number_of(ctx)?).writable().configurable();
+        number_long.prop("valueOf", value_of)?;
         Ok(Self {
             object_id: class(OBJECT_ID)?,
-            number_long: class(NUMBER_LONG)?,
+            number_long,
             number_decimal: class(NUMBER_DECIMAL)?,
             uuid: class(UUID)?,
             bin_data: class(BIN_DATA)?,
@@ -108,6 +114,18 @@ impl<'js> ValuePrototypes<'js> {
         let object = ValueObject::new(prototype.ctx(), value)?;
         Class::instance_proto(object, prototype.clone()).map(Class::into_value)
     }
+}
+
+/// For arithmetic and comparisons, which round an integer above 2^53. Without it, `long + 1`
+/// would be text.
+fn number_of<'js>(ctx: &Ctx<'js>) -> Result<Function<'js>> {
+    Function::new(ctx.clone(), |this: This<Class<'js, ValueObject>>| {
+        if let Value::Int64(number) = this.0.borrow().value() {
+            Some(*number)
+        } else {
+            None
+        }
+    })
 }
 
 fn shared_prototype<'js>(ctx: &Ctx<'js>) -> Result<Object<'js>> {
@@ -142,8 +160,9 @@ struct ClassDefinition {
 
 const OBJECT_ID: ClassDefinition = ClassDefinition {
     name: "ObjectId",
-    expects: "24 hexadecimal digits",
+    expects: "24 hexadecimal digits, or nothing for a new id",
     parse: |arguments| match arguments {
+        [] => new_object_id(),
         [Value::Text(text)] => parse_object_id(text),
         [id @ Value::ObjectId(_)] => Some(id.clone()),
         _ => None,
@@ -183,8 +202,9 @@ const NUMBER_DECIMAL: ClassDefinition = ClassDefinition {
 
 const UUID: ClassDefinition = ClassDefinition {
     name: "UUID",
-    expects: "32 hexadecimal digits",
+    expects: "32 hexadecimal digits, or nothing for a new id",
     parse: |arguments| match arguments {
+        [] => Some(Value::Uuid(Uuid::new_v4())),
         [Value::Text(text)] => Uuid::try_parse(text).ok().map(Value::Uuid),
         [uuid @ Value::Uuid(_)] => Some(uuid.clone()),
         _ => None,
@@ -230,11 +250,25 @@ fn define_class<'js>(
     Ok(prototype)
 }
 
+/// The time in seconds, then random bytes.
+fn new_object_id() -> Option<Value> {
+    let seconds = u32::try_from(OffsetDateTime::now_utc().unix_timestamp()).ok()?;
+    let (_, random) = Uuid::new_v4().as_u64_pair();
+    let id = (u128::from(seconds) << 64) | u128::from(random);
+    Some(object_id(id))
+}
+
+fn object_id(id: u128) -> Value {
+    let [_, _, _, _, id @ ..] = id.to_be_bytes();
+    Value::ObjectId(id)
+}
+
 fn parse_object_id(text: &str) -> Option<Value> {
     let is_hex = text.len() == 24 && text.bytes().all(|byte| byte.is_ascii_hexdigit());
-    let digits = u128::from_str_radix(text, 16).ok().filter(|_| is_hex)?;
-    let [_, _, _, _, id @ ..] = digits.to_be_bytes();
-    Some(Value::ObjectId(id))
+    u128::from_str_radix(text, 16)
+        .ok()
+        .filter(|_| is_hex)
+        .map(object_id)
 }
 
 fn is_decimal(text: &str) -> bool {

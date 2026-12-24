@@ -8,6 +8,7 @@ use std::sync::{
 use datawicket_core::{
     browse::BrowseRequest,
     catalog::{ObjectKind, ObjectRef},
+    connection::HostPort,
     engine::{Engine, EngineError, Session},
 };
 use datawicket_mongo::MongoEngine;
@@ -34,11 +35,11 @@ fn hello() -> Document {
     }
 }
 
-fn documents(documents: Vec<Document>) -> Document {
+pub fn documents(documents: Vec<Document>) -> Document {
     doc! { "ok": 1, "cursor": { "id": 0_i64, "ns": "activity.any", "firstBatch": documents } }
 }
 
-fn name_of(command: &RawDocument) -> &str {
+pub fn name_of(command: &RawDocument) -> &str {
     let first = command.iter().next().unwrap().unwrap();
     first.0.as_str()
 }
@@ -79,9 +80,9 @@ async fn serve(mut client: TcpStream, answers: Answers) -> Result<()> {
     }
 }
 
-async fn connected(
+pub async fn listening(
     answers: impl Fn(&RawDocument) -> Document + Send + Sync + 'static,
-) -> Arc<dyn Session> {
+) -> HostPort {
     let answers: Answers = Arc::new(answers);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -90,7 +91,13 @@ async fn connected(
             tokio::spawn(serve(client, Arc::clone(&answers)));
         }
     });
-    let connection = direct(target(vec![host("127.0.0.1", port)]));
+    host("127.0.0.1", port)
+}
+
+async fn connected(
+    answers: impl Fn(&RawDocument) -> Document + Send + Sync + 'static,
+) -> Arc<dyn Session> {
+    let connection = direct(target(vec![listening(answers).await]));
     let engine = MongoEngine::default();
     engine.connect(request(connection)).await.unwrap()
 }

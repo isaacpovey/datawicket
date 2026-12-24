@@ -177,7 +177,7 @@ impl Types {
 }
 
 /// The names that a filter's `$type` takes.
-fn type_name(kind: ElementType) -> &'static str {
+pub(crate) fn type_name(kind: ElementType) -> &'static str {
     match kind {
         ElementType::Double => "double",
         ElementType::String => "string",

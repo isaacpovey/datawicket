@@ -39,6 +39,17 @@ impl<'a> Scanner<'a> {
         }
     }
 
+    /// The values between the brackets that this starts with, and what comes after those.
+    pub(super) fn bracketed(mut self) -> Scanned<(Vec<Bson>, &'a str)> {
+        let (open, end) = match self.peek() {
+            Some('[') => ('[', ']'),
+            _ => ('(', ')'),
+        };
+        self.enter(open)?;
+        let values = self.values(end)?;
+        Ok((values, self.rest()))
+    }
+
     fn value(&mut self) -> Scanned<Bson> {
         self.skip_blanks()?;
         match self.peek() {
