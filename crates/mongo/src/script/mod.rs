@@ -6,6 +6,7 @@ mod bulk;
 mod collection;
 mod cursor;
 mod database;
+mod ids;
 mod kill;
 mod label;
 mod methods;

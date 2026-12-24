@@ -6,12 +6,13 @@ use mongodb::bson::{Bson, Document, RawDocumentBuf, doc};
 
 use super::{
     arguments::{Options, wrong},
+    ids::ID,
     perform::{Answer, write_error},
     run::OnError,
     target::{Call, Target, document},
     writes::{
-        ID, OF_DELETE, OF_REPLACEMENT, OF_UPDATE, Reach, Written, is_replacement, length, number,
-        operators, returned, with_id,
+        OF_DELETE, OF_REPLACEMENT, OF_UPDATE, Reach, Written, is_replacement, length, number,
+        operators, returned,
     },
 };
 
@@ -181,7 +182,7 @@ impl Totals {
 fn insert(new: Document) -> Statement {
     Statement {
         kind: Kind::Insert,
-        document: with_id(new),
+        document: new,
     }
 }
 

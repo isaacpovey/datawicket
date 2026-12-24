@@ -8,6 +8,7 @@ use mongodb::bson::{Bson, Document, RawBsonRef, RawDocument, doc};
 use super::{
     arguments::{Options, wrong},
     cursor::{Cursor, Query},
+    ids::add_ids,
     label::is_collection_name,
     methods::{method, unsupported},
     perform::{Answer, count, script_value},
@@ -135,8 +136,9 @@ impl HostObject for Collection {
         &COLLECTION
     }
 
-    async fn call(&self, call: HostCall) -> Result<Reply, HostError> {
+    async fn call(&self, mut call: HostCall) -> Result<Reply, HostError> {
         let target = &self.0;
+        add_ids(&mut call);
         let call = Call::of(call)?;
         // Each future is large, so only the one that runs is kept
         match call.method {

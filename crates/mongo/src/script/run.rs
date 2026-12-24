@@ -41,7 +41,6 @@ use crate::{
 const SERVER_GRACE: Duration = Duration::from_secs(1);
 /// Each open cursor holds up to one batch of documents, which can be 16 MB.
 const MAX_OPEN_CURSORS: usize = 20;
-const SHOWN_SOURCE_BYTES: usize = 64 * 1024;
 
 /// What every object of one script shares.
 pub(super) struct Run {
@@ -123,7 +122,7 @@ impl Run {
         let risk = label.risk;
         let operation = Operation {
             summary: request.summary,
-            source: shown(request.source),
+            source: request.source,
             risk,
             objects: label.objects,
             traits: label.traits,
@@ -256,14 +255,4 @@ fn whole_number(number: &Bson) -> Option<i64> {
 pub(crate) fn is_unanswered(concern: &Bson) -> bool {
     let servers = concern.as_document().and_then(|concern| concern.get("w"));
     servers.is_some_and(|servers| whole_number(servers) == Some(0) || servers.as_f64() == Some(0.0))
-}
-
-/// Inserting a file's worth of documents would make a source nobody can read.
-fn shown(source: String) -> String {
-    if source.len() <= SHOWN_SOURCE_BYTES {
-        return source;
-    }
-    let end = source.floor_char_boundary(SHOWN_SOURCE_BYTES);
-    let hidden = source.len() - end;
-    format!("{} … and {hidden} bytes more", &source[..end])
 }

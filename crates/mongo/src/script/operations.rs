@@ -13,6 +13,7 @@ use tokio::sync::mpsc::Sender;
 
 /// What the operations of one run may keep together of what they returned.
 const KEPT_BYTES: usize = 64 * 1024 * 1024;
+const SHOWN_SOURCE_BYTES: usize = 64 * 1024;
 
 /// The operations of one run, and what to say about each once it ends.
 pub(super) struct Operations {
@@ -46,7 +47,8 @@ impl Operations {
         }
     }
 
-    pub(super) async fn start(&self, operation: Operation) -> usize {
+    pub(super) async fn start(&self, mut operation: Operation) -> usize {
+        operation.source = shown(operation.source);
         let index = {
             let mut ledger = self.ledger();
             let index = ledger.next;
@@ -114,6 +116,16 @@ impl Operations {
     fn ledger(&self) -> MutexGuard<'_, Ledger> {
         self.ledger.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// Whoever approved the operation saw all of it. A log of it is not read to the end.
+fn shown(source: String) -> String {
+    if source.len() <= SHOWN_SOURCE_BYTES {
+        return source;
+    }
+    let end = source.floor_char_boundary(SHOWN_SOURCE_BYTES);
+    let hidden = source.len() - end;
+    format!("{} … and {hidden} bytes more", &source[..end])
 }
 
 impl OpenOperation {

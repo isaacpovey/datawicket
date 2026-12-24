@@ -2,6 +2,7 @@
 //! views.
 
 mod risk;
+mod shown;
 mod views;
 
 use std::{
@@ -28,7 +29,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     hostile_server::{documents, listening, name_of},
-    support::{direct, request as connect, target},
+    support::{direct, request as connection_request, target},
 };
 
 /// Remembers what it is asked, and refuses it.
@@ -63,16 +64,18 @@ async fn on_server(
         ..target(vec![listening(answers).await])
     };
     let engine = MongoEngine::default();
-    engine.connect(connect(direct(target))).await.unwrap()
+    engine
+        .connect(connection_request(direct(target)))
+        .await
+        .unwrap()
 }
 
 async fn attempt(source: &str) -> Attempt {
     attempt_on(&*on_server(only_plain_collections).await, source).await
 }
 
-async fn attempt_on(session: &dyn Session, source: &str) -> Attempt {
-    let gate = Arc::new(Refusing::default());
-    let request = RunRequest {
+fn request(source: &str, gate: Arc<dyn Gate>) -> RunRequest {
+    RunRequest {
         tab: TabId::generate(),
         source: source.to_owned(),
         limits: Limits {
@@ -81,10 +84,14 @@ async fn attempt_on(session: &dyn Session, source: &str) -> Attempt {
             time: Duration::from_secs(20),
         },
         read_only: false,
-        gate: gate.clone(),
+        gate,
         cancel: CancellationToken::new(),
-    };
-    let mut run = session.run(request).await.unwrap();
+    }
+}
+
+async fn attempt_on(session: &dyn Session, source: &str) -> Attempt {
+    let gate = Arc::new(Refusing::default());
+    let mut run = session.run(request(source, gate.clone())).await.unwrap();
     let mut outcome = None;
     while let Some(event) = run.events.recv().await {
         if let RunEvent::Finished(result) = event {
@@ -192,14 +199,6 @@ async fn the_source_reads_like_the_script() {
             (summary, text)
         );
     }
-}
-
-#[tokio::test]
-async fn a_long_source_is_cut() {
-    let long = "db.carts.insertOne({ text: 'é'.repeat(100_000) })";
-    let source = asked(long).await.source;
-    assert!(source.len() < 70_000);
-    assert!(source.starts_with("db.getCollection(\"carts\").insertOne({ text: \"éé"));
 }
 
 /// Mistakes that must not reach the gate, let alone the server.

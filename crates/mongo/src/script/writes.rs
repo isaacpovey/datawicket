@@ -3,17 +3,17 @@
 
 use datawicket_core::value::Value;
 use datawicket_js::{HostError, Reply};
-use mongodb::bson::{Bson, Document, RawDocument, doc, oid::ObjectId};
+use mongodb::bson::{Bson, Document, RawDocument, doc};
 
 use super::{
     arguments::{Arguments, Options},
+    ids::ID,
     perform::{Answer, count, script_value, write_error},
     run::stop,
     target::{Call, Target, document},
 };
 use crate::{error::malformed_answer, value::sent_value};
 
-pub(super) const ID: &str = "_id";
 /// Options that belong to one statement of an `update` or `delete` command.
 pub(super) const OF_UPDATE: [&str; 5] = ["arrayFilters", "collation", "hint", "sort", "upsert"];
 pub(super) const OF_REPLACEMENT: [&str; 4] = ["collation", "hint", "sort", "upsert"];
@@ -82,7 +82,7 @@ impl Written {
 
 impl Target {
     pub(super) async fn insert_one(&self, mut call: Call) -> Result<Reply, HostError> {
-        let new = with_id(call.arguments.document("a document")?);
+        let new = call.arguments.document("a document")?;
         let id = new.get(ID).map(returned).transpose()?;
         let mut options = call.arguments.options()?;
         let mut command = self.write("insert", &mut options)?;
@@ -285,16 +285,6 @@ fn replacement(arguments: &mut Arguments) -> Result<Document, HostError> {
 
 pub(super) fn is_replacement(document: &Document) -> bool {
     !document.keys().any(|name| name.starts_with('$'))
-}
-
-/// The server would make an id too, but does not say which.
-pub(super) fn with_id(document: Document) -> Document {
-    if document.contains_key(ID) {
-        return document;
-    }
-    let mut new = doc! { ID: ObjectId::new() };
-    new.extend(document);
-    new
 }
 
 /// A value on its way to the server, as the script gets it back.
