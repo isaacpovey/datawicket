@@ -26,7 +26,8 @@ While QuickJS ran inside the app, two kinds of script defeated its limits:
 |---|---|
 | Time to start and say which build it is | 10 s |
 | Time for the rest of a message that has begun | 5 s |
-| Size of a message, and what it may take once decoded | 64 MiB |
+| Size of a message | 64 MiB and 1 KiB |
+| What a message may take once decoded | 64 MiB |
 | Nesting of a value | 100 |
 | Everything a script shows | 64 MiB |
 | Host objects a script holds at a time | 100,000 |
@@ -60,6 +61,6 @@ Before it runs any of the script, the program closes every file it inherited exc
 
 - [ ] Both scripts above end that script with an error, and the app goes on. No process is left behind.
 - [ ] 100 endless scripts in a row leave no process and no busy core.
-- [ ] The tests of T07 pass unchanged, including 10,000 host calls in under 1 s.
+- [ ] The tests of T07 pass unchanged, including 10,000 host calls in under 1 s. They took 0.2 s on an idle Mac in a release build. The test allows 5 s, because it also runs in debug builds on busy machines.
 - [ ] Starting a script takes under 50 ms.
 - [ ] A child that sends broken, oversized or endless messages is killed and reported as a failed script.

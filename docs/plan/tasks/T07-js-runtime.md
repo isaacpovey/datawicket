@@ -49,4 +49,4 @@ Left as they are, because they are rare or only change what is shown:
 - [ ] The behaviour tests named in dbflux's `engine.rs` pass, except the two that reject `await` and cursor methods.
 - [ ] Tests for `undefined` at the top, nested, in an array, and from a missing property.
 - [ ] An endless loop stops within 200 ms of cancel. An allocation bomb ends the script and not the app.
-- [ ] 10,000 host calls take under 1 s with an instant host.
+- [ ] 10,000 host calls take under 1 s with an instant host, in a release build on an idle Mac.
