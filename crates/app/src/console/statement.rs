@@ -4,7 +4,7 @@ use datawicket_core::engine::Engine;
 use gpui_component::input::Rope;
 
 /// Looking for statements in more text than this takes too long to wait for.
-const SEARCHED_BYTES: usize = 4 * 1024 * 1024;
+pub const SEARCHED_BYTES: usize = 4 * 1024 * 1024;
 
 /// In characters. An underline that goes on after this says nothing more.
 const LONGEST_WORD: usize = 200;

@@ -63,7 +63,7 @@ impl Catalog {
                 fields,
             }],
             relations,
-            functions: vec![],
+            ..CompletionData::default()
         })
     }
 }

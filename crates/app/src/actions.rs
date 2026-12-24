@@ -7,7 +7,7 @@ use gpui::{
 use gpui_component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 
 use crate::{
-    connection_form, grid, search_list,
+    complete, connection_form, grid, search_list,
     sidebar::{self, Direction},
 };
 
@@ -102,22 +102,26 @@ fn shortcuts() -> Vec<KeyBinding> {
         KeyBinding::new("shift-cmd-enter", RunAll, EDITOR),
         KeyBinding::new("cmd-.", CancelRun, EDITOR),
     ];
-    let tabs = [
-        "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9",
-    ]
-    .into_iter()
-    .zip(0..)
-    .map(|(keys, position)| KeyBinding::new(keys, GoToTab(position), None));
     everywhere
         .into_iter()
         .chain(in_a_grid)
         .chain(in_an_editor)
-        .chain(tabs)
+        .chain(tab_shortcuts())
         .chain(grid::shortcuts())
+        .chain(complete::shortcuts())
         .chain(sidebar::shortcuts())
         .chain(connection_form::shortcuts())
         .chain(search_list::shortcuts())
         .collect()
+}
+
+fn tab_shortcuts() -> impl Iterator<Item = KeyBinding> {
+    [
+        "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9",
+    ]
+    .into_iter()
+    .zip(0..)
+    .map(|(keys, position)| KeyBinding::new(keys, GoToTab(position), None))
 }
 
 /// macOS greys out an item while nothing on screen handles its action.

@@ -26,6 +26,7 @@ use super::{
 };
 use crate::{
     actions::{CancelRun, RunAll, RunStatement, Save, shortcut_of},
+    complete::with_completion,
     services::KnownConnection,
     shell::{Content, View},
 };
@@ -158,18 +159,22 @@ impl Console {
             Some(at) => format!("Ran {}", time_ago(at.elapsed())),
             None => "Connected".to_owned(),
         };
-        let line = div().flex().gap(px(4.)).child(words);
-        match user {
-            Some(user) => line
-                .child("as")
-                .child(
-                    code_text(user)
-                        .text_size(px(12.))
-                        .text_color(cx.tokens().text),
-                )
-                .into_any_element(),
-            None => line.into_any_element(),
-        }
+        let user = user.into_iter().flat_map(|user| {
+            let name = code_text(user).text_size(px(12.));
+            let name = name.text_color(cx.tokens().text);
+            ["as".into_any_element(), name.into_any_element()]
+        });
+        let problem = self
+            .link
+            .as_ref()
+            .and_then(|link| Some(format!("· {}", link.names.read(cx).problem.as_ref()?)));
+        div()
+            .flex()
+            .gap(px(4.))
+            .child(words)
+            .children(user)
+            .children(problem)
+            .into_any_element()
     }
 
     fn toolbar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -310,12 +315,13 @@ impl Render for Console {
                 resizable_panel()
                     .size(px(254.))
                     .size_range(px(80.)..px(4_000.))
-                    .child(
+                    .child(with_completion(
                         div()
                             .size_full()
                             .font_features(FontFeatures::disable_ligatures())
                             .child(editor),
-                    ),
+                        (&self.completion, cx),
+                    )),
             )
             .child(
                 resizable_panel().size_range(px(120.)..px(4_000.)).child(

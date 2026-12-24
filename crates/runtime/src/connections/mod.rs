@@ -134,6 +134,21 @@ impl Connections {
         }
     }
 
+    /// For work that nobody asked for: `None` instead of connecting.
+    pub async fn already_open(
+        &self,
+        key: SessionKey,
+    ) -> Result<Option<Arc<dyn Session>>, ConnectionError> {
+        loop {
+            let connection = self.manager.saved.load(key.connection).await?;
+            match self.manager.slots.find_open(key, &connection) {
+                Some(Claim::Open(session)) => return Ok(Some(session)),
+                Some(Claim::Unchecked(session)) => session.check().await,
+                Some(Claim::Opening(_) | Claim::Closed) | None => return Ok(None),
+            }
+        }
+    }
+
     /// Cancels what runs in it. Does nothing when it is not open.
     pub fn close(&self, key: SessionKey) {
         self.manager.slots.close(key);

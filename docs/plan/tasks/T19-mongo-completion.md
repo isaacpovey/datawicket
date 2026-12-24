@@ -4,6 +4,7 @@
 
 ## Build
 
+- The popup, its keys and its cards are in `crates/app/src/complete/` since T17. This ticket adds what MongoDB suggests.
 - Tree-sitter JavaScript, and a small type tracker. It is not a full type checker.
 - `db.`: collections, then database methods. `db.carts.`: methods with their arguments. After `find()`: cursor methods.
 - Inside a filter: field paths from the sample, with type and how often they appear. `"shipping.` completes nested paths and adds the quotes.

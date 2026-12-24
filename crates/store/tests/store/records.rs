@@ -235,6 +235,26 @@ async fn a_list_has_the_start_of_a_text_and_the_run_all_of_it() {
 }
 
 #[tokio::test]
+async fn recent_sources_are_only_what_the_user_ran_on_that_connection() {
+    let test = TestStore::new().await;
+    let history = History::new(test.store.clone());
+    let by_agent = HistoryEntry {
+        agent: Some(agent_id(1)),
+        ..entry("agent")
+    };
+    let elsewhere = HistoryEntry {
+        connection: connection_id(2),
+        ..entry("elsewhere")
+    };
+    let long = entry(&"é".repeat(20_000));
+    for entry in [entry("first"), by_agent, elsewhere, long, entry("last")] {
+        history.record(entry).await.unwrap();
+    }
+    let sources = history.load_recent_sources(connection_id(1)).await.unwrap();
+    assert_eq!(sources, ["last", &"é".repeat(10_000), "first"]);
+}
+
+#[tokio::test]
 async fn every_outcome_comes_back_as_it_was_saved() {
     let test = TestStore::new().await;
     let history = History::new(test.store.clone());
