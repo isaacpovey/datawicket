@@ -72,7 +72,7 @@ impl HistoryPage {
         };
         let (outcome, color) = outcome_of(run, tokens);
         let cell = |width| div().w(width).flex_none().min_w_0().truncate();
-        list_row((position, (position == self.cursor.position).into()), cx)
+        list_row((position, (position == self.cursor.position()).into()), cx)
             .on_click(cx.listener(move |page, _, _, cx| page.open_at(position, cx)))
             .child(
                 code_text(one_line(&run.excerpt))
@@ -129,7 +129,7 @@ impl Render for HistoryPage {
             }))
             .on_action(cx.listener(|page, _: &SelectNext, _, cx| page.step(Step::Next, cx)))
             .on_action(cx.listener(|page, _: &OpenSelected, _, cx| {
-                page.open_at(page.cursor.position, cx);
+                page.open_at(page.cursor.position(), cx);
             }))
             .px(px(28.))
             .pt(px(22.))

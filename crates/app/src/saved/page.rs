@@ -35,7 +35,7 @@ pub struct SavedQueriesPage {
     search: Entity<InputState>,
     /// The ones with what was typed, sorted by name.
     listed: Vec<SavedQuery>,
-    cursor: Cursor,
+    cursor: Cursor<SavedQueryId>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -45,7 +45,10 @@ impl SavedQueriesPage {
     pub fn new(services: Services, (window, cx): (&mut Window, &mut Context<Self>)) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search saved queries"));
         let typing = cx.subscribe(&search, |page, _, event: &InputEvent, cx| match event {
-            InputEvent::Change => page.list_again(cx),
+            InputEvent::Change => {
+                page.cursor.start_over();
+                page.list_again(cx);
+            }
             InputEvent::PressEnter { .. } | InputEvent::Focus | InputEvent::Blur => {}
         });
         let changes = cx.observe(&services.queries, |page, _, cx| page.list_again(cx));
@@ -70,21 +73,22 @@ impl SavedQueriesPage {
             .filter(|query| has_words(query, &words))
             .cloned()
             .collect();
-        self.cursor.select(self.cursor.position, self.listed.len());
+        self.cursor
+            .list(self.listed.iter().map(|query| query.id).collect());
         cx.notify();
     }
 
     fn selected(&self) -> Option<&SavedQuery> {
-        self.listed.get(self.cursor.position)
+        self.listed.get(self.cursor.selected()?)
     }
 
     fn step(&mut self, step: Step, cx: &mut Context<Self>) {
-        self.cursor.step(step, self.listed.len());
+        self.cursor.step(step);
         cx.notify();
     }
 
     fn select(&mut self, position: usize, cx: &mut Context<Self>) {
-        self.cursor.select(position, self.listed.len());
+        self.cursor.select(position);
         cx.notify();
     }
 
@@ -140,7 +144,7 @@ impl SavedQueriesPage {
             None => "Any connection".into_any_element(),
         };
         let cell = |width| div().w(width).flex_none().min_w_0().truncate();
-        list_row((position, (position == self.cursor.position).into()), cx)
+        list_row((position, (position == self.cursor.position()).into()), cx)
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |page, _, _, cx| page.select(position, cx)),

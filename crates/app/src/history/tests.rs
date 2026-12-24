@@ -9,7 +9,7 @@ use time::OffsetDateTime;
 use super::*;
 use crate::{
     actions,
-    test_world::{World, press_and_release, wait_until},
+    test_world::{World, press_and_release, press_at_once, wait_until},
 };
 
 /// The latest one is last, and the only one on "activity".
@@ -146,5 +146,36 @@ fn return_opens_the_selected_run(cx: &mut TestAppContext) {
     let mut opened = cx.events(&page);
     cx.simulate_keystrokes("down down enter");
     let expected = page.read_with(cx, |page, _| Target::Run(page.listed()[2].id));
+    assert_eq!(opened.try_recv().unwrap().target, expected);
+}
+
+#[gpui::test]
+fn a_new_run_does_not_move_the_selection_to_another_one(cx: &mut TestAppContext) {
+    let world = two_connections();
+    let [first, second, third, last] = runs(&world);
+    record(&world, [first, second, third]);
+    let (page, cx) = open(&world, cx);
+    wait_for_runs(&page, "321", cx);
+    let mut opened = cx.events(&page);
+    cx.simulate_keystrokes("down");
+    let selected = page.read_with(cx, |page, _| Target::Run(page.listed()[1].id));
+    record(&world, [last]);
+    wait_for_runs(&page, "4321", cx);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(opened.try_recv().unwrap().target, selected);
+}
+
+#[gpui::test]
+fn return_never_opens_a_run_that_was_found_for_other_words(cx: &mut TestAppContext) {
+    let world = two_connections();
+    record(&world, runs(&world));
+    let (page, cx) = open(&world, cx);
+    wait_for_runs(&page, "4321", cx);
+    let mut opened = cx.events(&page);
+    press_at_once(cx, "2 enter");
+    wait_for_runs(&page, "2", cx);
+    assert!(opened.try_recv().is_err());
+    let expected = page.read_with(cx, |page, _| Target::Run(page.listed()[0].id));
+    cx.simulate_keystrokes("enter");
     assert_eq!(opened.try_recv().unwrap().target, expected);
 }

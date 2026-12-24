@@ -6,7 +6,9 @@ mod tests;
 mod view;
 
 use datawicket_core::connection::ConnectionId;
-use datawicket_store::{Area, History, HistoryFilter, ListedRun, RanByFilter, RunOutcome};
+use datawicket_store::{
+    Area, History, HistoryFilter, HistoryId, ListedRun, RanByFilter, RunOutcome,
+};
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString,
     Subscription, Task, Window,
@@ -29,7 +31,7 @@ pub struct HistoryPage {
     ran_by: RanByFilter,
     outcome: Option<RunOutcome>,
     runs: Runs,
-    cursor: Cursor,
+    cursor: Cursor<HistoryId>,
     loading: Task<()>,
     _new_runs: Task<()>,
     _typing: Subscription,
@@ -106,15 +108,13 @@ impl HistoryPage {
 
     fn show(&mut self, runs: Runs, cx: &mut Context<Self>) {
         self.runs = runs;
-        self.cursor.position = self
-            .cursor
-            .position
-            .min(self.listed().len().saturating_sub(1));
+        let rows = self.listed().iter().map(|run| run.id).collect();
+        self.cursor.list(rows);
         cx.notify();
     }
 
     fn show_from_the_top(&mut self, cx: &mut Context<Self>) {
-        self.cursor.select(0, self.listed().len());
+        self.cursor.start_over();
         self.load(cx);
         cx.notify();
     }
@@ -127,13 +127,14 @@ impl HistoryPage {
     }
 
     fn step(&mut self, step: Step, cx: &mut Context<Self>) {
-        self.cursor.step(step, self.listed().len());
+        self.cursor.step(step);
         cx.notify();
     }
 
     fn open_at(&mut self, position: usize, cx: &mut Context<Self>) {
-        self.cursor.select(position, self.listed().len());
-        if let Some(run) = self.listed().get(self.cursor.position) {
+        self.cursor.select(position);
+        let selected = self.cursor.selected();
+        if let Some(run) = selected.and_then(|position| self.listed().get(position)) {
             cx.emit(OpenFound {
                 target: Target::Run(run.id),
                 open_as: OpenAs::Usual,

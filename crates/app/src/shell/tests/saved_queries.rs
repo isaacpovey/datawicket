@@ -160,3 +160,18 @@ fn return_opens_the_query_that_was_found_on_the_page(cx: &mut TestAppContext) {
     assert_eq!(it.consoles(), [(query.source, Some(activity))]);
     assert_eq!(it.database.sources(), [""; 0]);
 }
+
+#[gpui::test]
+fn another_query_does_not_move_the_selection_on_the_page(cx: &mut TestAppContext) {
+    let mut it = open("activity", cx);
+    let query = query_on(None);
+    it.save_query(query.clone());
+    it.open_page();
+    it.save_query(SavedQuery {
+        name: "Carts".to_owned(),
+        source: "select 1".to_owned(),
+        ..query_on(None)
+    });
+    it.cx.simulate_keystrokes("enter");
+    assert_eq!(it.consoles()[0].0, query.source);
+}

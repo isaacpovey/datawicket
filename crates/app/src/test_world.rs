@@ -241,6 +241,14 @@ pub fn wait_until(
     panic!("it never happened");
 }
 
+/// Before anything that one key starts in the background can finish.
+pub fn press_at_once(cx: &mut VisualTestContext, keys: &'static str) {
+    for key in keys.split(' ') {
+        let keystroke = Keystroke::parse(key).unwrap();
+        cx.update(|window, cx| window.dispatch_keystroke(keystroke, cx));
+    }
+}
+
 /// Buttons act when the key goes up.
 pub fn press_and_release(cx: &mut VisualTestContext, key: &'static str) {
     cx.simulate_keystrokes(key);

@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
     sidebar::tests::Status,
-    test_world::{FakeDatabase, with_postgres::Server},
+    test_world::{FakeDatabase, press_at_once, with_postgres::Server},
 };
 
 impl Opened<'_> {
@@ -236,6 +236,32 @@ fn the_other_tabs_are_listed_first(cx: &mut TestAppContext) {
     it.cx.simulate_keystrokes("down enter");
     assert_eq!(it.layout.borrow().active_tab, 2);
     assert_eq!(it.consoles().len(), 3);
+}
+
+#[gpui::test]
+fn return_never_opens_what_was_found_for_other_words(cx: &mut TestAppContext) {
+    let mut it = open("activity\nshop", cx);
+    it.search("> new query");
+    it.wait_for_found(&["New Query*"]);
+    press_at_once(it.cx, "cmd-a s h o p enter");
+    it.wait_for_found(&["shop*"]);
+    assert_eq!(it.consoles(), []);
+    press_at_once(it.cx, "cmd-a a c t cmd-enter");
+    it.wait_for_found(&["activity*"]);
+    assert_eq!(it.consoles(), []);
+}
+
+#[gpui::test]
+fn the_selection_stays_on_its_result_when_the_list_changes(cx: &mut TestAppContext) {
+    let mut it = open("activity\norders\nshop", cx);
+    let activity = it.connection("activity");
+    it.cx.simulate_keystrokes("cmd-k");
+    it.wait_for_found(&["activity*", "orders", "shop"]);
+    it.cx.simulate_keystrokes("down");
+    it.runtime
+        .block_on(it.saved.clone().delete(activity))
+        .unwrap();
+    it.wait_for_found(&["orders*", "shop"]);
 }
 
 #[gpui::test]

@@ -10,7 +10,7 @@ impl Palette {
             Shown::Found(found) => found.iter().map(|it| it.label.name.as_ref()).collect(),
             Shown::Commands(found) => found.iter().map(|it| it.command.name.as_ref()).collect(),
         };
-        let selected = self.cursor.position;
+        let selected = self.cursor.position();
         names
             .into_iter()
             .enumerate()

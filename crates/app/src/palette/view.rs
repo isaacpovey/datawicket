@@ -32,7 +32,7 @@ struct Face {
 
 impl Palette {
     fn face(&self, position: usize) -> Option<Face> {
-        let is_selected = position == self.cursor.position;
+        let is_selected = position == self.cursor.position();
         match &self.shown {
             Shown::Nothing => None,
             Shown::Found(found) => {
@@ -61,7 +61,7 @@ impl Palette {
 
     fn row(&self, position: usize, cx: &Context<Self>) -> Option<Stateful<Div>> {
         let tokens = cx.tokens();
-        let is_selected = position == self.cursor.position;
+        let is_selected = position == self.cursor.position();
         let Face {
             icon,
             name,
@@ -150,7 +150,7 @@ impl Palette {
             Shown::Commands(commands) if commands.is_empty() => Vec::new(),
             Shown::Commands(_) => vec!["↵ run".to_owned()],
             Shown::Found(found) => {
-                let selected = found.get(self.cursor.position);
+                let selected = found.get(self.cursor.position());
                 let ways = selected.map(|found| self.ways(&found.target, cx));
                 let hint = |way: Way| match way.open_as {
                     OpenAs::Usual => format!("↵ {}", way.label),

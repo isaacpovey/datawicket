@@ -16,8 +16,8 @@ use std::sync::Arc;
 use datawicket_core::connection::ConnectionId;
 use datawicket_store::{History, HistoryFilter, RanByFilter, SavedQueryId};
 use gpui::{
-    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Task,
-    Window,
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString,
+    Subscription, Task, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
 
@@ -49,11 +49,14 @@ pub struct Palette {
     sources: Arc<search::Sources>,
     input: Entity<InputState>,
     shown: Shown,
-    cursor: Cursor,
+    cursor: Cursor<RowId>,
     searching: Task<()>,
     _loading_runs: Task<()>,
     _subscriptions: [Subscription; 4],
 }
+
+/// What a row opens, and its name, because a column opens its table. A command has only a name.
+type RowId = (Option<Target>, SharedString);
 
 pub enum LookFor {
     Everything {
@@ -70,6 +73,18 @@ enum Shown {
     Nothing,
     Found(Vec<Found>),
     Commands(Vec<FoundCommand>),
+}
+
+impl Found {
+    fn id(&self) -> RowId {
+        (Some(self.target.clone()), self.label.name.clone())
+    }
+}
+
+impl FoundCommand {
+    fn id(&self) -> RowId {
+        (None, self.command.name.clone())
+    }
 }
 
 pub enum PaletteEvent {
@@ -138,11 +153,12 @@ impl Palette {
     }
 
     fn typed(&mut self, cx: &mut Context<Self>) {
-        self.cursor.select(0, self.rows());
+        self.cursor.start_over();
         self.search(cx);
     }
 
-    /// The results before stay until the new ones are there, which is sooner than the next frame.
+    /// The results before stay on screen until the new ones are there, which is sooner than the
+    /// next frame.
     fn search(&mut self, cx: &mut Context<Self>) {
         let typed = self.input.read(cx).value();
         if let (LookFor::Everything { .. }, Some(words)) =
@@ -162,8 +178,12 @@ impl Palette {
     }
 
     fn show(&mut self, shown: Shown, cx: &mut Context<Self>) {
+        self.cursor.list(match &shown {
+            Shown::Nothing => Vec::new(),
+            Shown::Found(found) => found.iter().map(Found::id).collect(),
+            Shown::Commands(commands) => commands.iter().map(FoundCommand::id).collect(),
+        });
         self.shown = shown;
-        self.cursor.select(self.cursor.position, self.rows());
         cx.notify();
     }
 
@@ -176,17 +196,19 @@ impl Palette {
     }
 
     fn step(&mut self, step: Step, cx: &mut Context<Self>) {
-        self.cursor.step(step, self.rows());
+        self.cursor.step(step);
         cx.notify();
     }
 
     fn choose(&mut self, position: usize, cx: &mut Context<Self>) {
-        self.cursor.select(position, self.rows());
+        self.cursor.select(position);
         self.open_selected(OpenAs::Usual, cx);
     }
 
     fn open_selected(&self, open_as: OpenAs, cx: &mut Context<Self>) {
-        let position = self.cursor.position;
+        let Some(position) = self.cursor.selected() else {
+            return;
+        };
         match (&self.shown, open_as) {
             (Shown::Nothing, _) | (Shown::Commands(_), OpenAs::Console) => {}
             (Shown::Commands(commands), OpenAs::Usual) => {

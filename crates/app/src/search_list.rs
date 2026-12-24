@@ -47,10 +47,12 @@ pub fn shortcuts() -> Vec<KeyBinding> {
     ]
 }
 
-/// The selected row. There is one whenever the list has rows.
-#[derive(Default)]
-pub struct Cursor {
-    pub position: usize,
+/// Where the keyboard is in a list. It stays on its item when the list changes.
+pub struct Cursor<Id> {
+    /// What each row is. Empty while the list is for other words than the ones in the box, so that
+    /// nothing in it can be opened.
+    rows: Vec<Id>,
+    position: usize,
     pub scroll: UniformListScrollHandle,
 }
 
@@ -60,20 +62,54 @@ pub enum Step {
     Next,
 }
 
-impl Cursor {
-    pub fn step(&mut self, step: Step, rows: usize) {
-        let to = match step {
+impl<Id> Default for Cursor<Id> {
+    fn default() -> Self {
+        Self {
+            rows: Vec::new(),
+            position: 0,
+            scroll: UniformListScrollHandle::default(),
+        }
+    }
+}
+
+impl<Id: PartialEq> Cursor<Id> {
+    /// For when other words are typed.
+    pub fn start_over(&mut self) {
+        self.rows.clear();
+        self.select(0);
+    }
+
+    /// When the selected item is gone, the one that took its place is selected.
+    pub fn list(&mut self, rows: Vec<Id>) {
+        let selected = self.rows.get(self.position);
+        self.position = selected
+            .and_then(|selected| rows.iter().position(|row| row == selected))
+            .unwrap_or_else(|| self.position.min(rows.len().saturating_sub(1)));
+        self.rows = rows;
+    }
+
+    pub fn step(&mut self, step: Step) {
+        self.select(match step {
             Step::Previous => self.position.saturating_sub(1),
             Step::Next => self.position + 1,
-        };
-        self.select(to, rows);
+        });
     }
 
     /// The last row when there are fewer.
-    pub fn select(&mut self, position: usize, rows: usize) {
-        self.position = position.min(rows.saturating_sub(1));
+    pub fn select(&mut self, position: usize) {
+        self.position = position.min(self.rows.len().saturating_sub(1));
         self.scroll
             .scroll_to_item(self.position, ScrollStrategy::Nearest);
+    }
+
+    /// The row to point out.
+    pub fn position(&self) -> usize {
+        self.position
+    }
+
+    /// The row to open.
+    pub fn selected(&self) -> Option<usize> {
+        (!self.rows.is_empty()).then_some(self.position)
     }
 }
 
