@@ -1,0 +1,207 @@
+use std::collections::BTreeMap;
+
+use datawicket_core::{
+    catalog::{Field, TypeShare},
+    value::Value,
+};
+use mongodb::bson::{RawBsonRef, RawDocument, raw::RawElement, spec::ElementType};
+
+use super::{
+    example::{bytes, is_same, shortened},
+    range::Range,
+    tally::{Documents, Place, Space},
+};
+use crate::value::to_value;
+
+const EXAMPLES: usize = 5;
+/// More than are shown, to look for the documents they may point to.
+const KEPT_EXAMPLES: usize = 10;
+const ID: &str = "_id";
+const NULL: &str = "null";
+const ARRAY: &str = "array";
+
+/// What one field holds.
+#[derive(Default)]
+pub(super) struct Values {
+    types: Types,
+    in_arrays: Types,
+    examples: Vec<Value>,
+    range: Range,
+    /// The ones it holds itself and the ones in its arrays.
+    documents: Option<Box<Documents>>,
+}
+
+#[derive(Default)]
+struct Types(BTreeMap<&'static str, u32>);
+
+/// A field, with more of its values than are shown.
+pub(in crate::catalog) struct Sampled {
+    pub field: Field,
+    pub values: Vec<Value>,
+}
+
+impl Values {
+    pub(super) fn count(&self) -> u32 {
+        self.types.count()
+    }
+
+    pub(super) fn add(&mut self, element: &RawElement<'_>, mut place: Place<'_>) {
+        self.types.add(element.element_type());
+        // Text that is not valid UTF-8 has a type but no value
+        let Ok(value) = element.value() else { return };
+        let Some(items) = value.as_array() else {
+            return self.add_value(value, place);
+        };
+        for item in items.iter_elements().map_while(Result::ok) {
+            self.in_arrays.add(item.element_type());
+            if let Ok(value) = item.value() {
+                self.add_value(value, place.again());
+            }
+        }
+    }
+
+    fn add_value(&mut self, value: RawBsonRef<'_>, place: Place<'_>) {
+        if let Some(document) = value.as_document() {
+            return self.add_document(document, place);
+        }
+        self.range.add(value);
+        // The server looks for a path in arrays, but not in arrays inside those
+        let is_example = !matches!(
+            value,
+            RawBsonRef::Array(_) | RawBsonRef::Null | RawBsonRef::Undefined
+        );
+        if is_example
+            && self.examples.len() < KEPT_EXAMPLES
+            && let Ok(value) = to_value(value)
+        {
+            self.keep(shortened(value), place.space);
+        }
+    }
+
+    fn add_document(&mut self, document: &RawDocument, place: Place<'_>) {
+        if !place.is_deepest() {
+            let inside = Place {
+                depth: place.depth + 1,
+                ..place
+            };
+            let documents = self.documents.get_or_insert_default();
+            documents.add(document, inside);
+        }
+    }
+
+    fn keep(&mut self, example: Value, space: &mut Space) {
+        let is_new = !self.examples.iter().any(|known| is_same(known, &example));
+        if is_new && space.take(bytes(&example)) {
+            self.examples.push(example);
+        }
+    }
+
+    pub(super) fn merge(&mut self, other: Self) {
+        self.types.merge(other.types);
+        self.in_arrays.merge(other.in_arrays);
+        self.range.merge(&other.range);
+        for example in other.examples {
+            let is_new = !self.examples.iter().any(|known| is_same(known, &example));
+            if is_new && self.examples.len() < KEPT_EXAMPLES {
+                self.examples.push(example);
+            }
+        }
+        if let Some(documents) = other.documents {
+            self.documents.get_or_insert_default().merge(*documents);
+        }
+    }
+
+    pub(super) fn into_fields(self, path: Vec<String>, presence: f64) -> Vec<Sampled> {
+        let inside = self
+            .documents
+            .map(|documents| documents.into_fields(&path))
+            .unwrap_or_default();
+        let shown = self.examples.iter().take(EXAMPLES).cloned().collect();
+        let field = Field {
+            in_primary_key: path == [ID],
+            nullable: self.types.0.contains_key(NULL),
+            types: self.types.shares(&self.in_arrays),
+            path,
+            default: None,
+            presence,
+            examples: shown,
+            range: self.range.into_values(),
+            allowed_values: vec![],
+        };
+        let sampled = Sampled {
+            field,
+            values: self.examples,
+        };
+        [sampled].into_iter().chain(inside).collect()
+    }
+}
+
+impl Types {
+    fn add(&mut self, kind: ElementType) {
+        *self.0.entry(type_name(kind)).or_default() += 1;
+    }
+
+    fn merge(&mut self, other: Self) {
+        for (name, count) in other.0 {
+            *self.0.entry(name).or_default() += count;
+        }
+    }
+
+    fn count(&self) -> u32 {
+        self.0.values().sum()
+    }
+
+    fn most_common_first(&self) -> Vec<(&'static str, u32)> {
+        let mut types: Vec<_> = self.0.iter().map(|(name, count)| (*name, *count)).collect();
+        types.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+        types
+    }
+
+    fn shares(&self, in_arrays: &Self) -> Vec<TypeShare> {
+        let all = self.count();
+        let items: Vec<_> = in_arrays.most_common_first();
+        let items: Vec<_> = items.iter().map(|(name, _)| *name).collect();
+        let shares = self.most_common_first().into_iter().map(|(name, count)| {
+            let name = match (name, items.as_slice()) {
+                (ARRAY, [_, ..]) => format!("{ARRAY} of {}", items.join(" or ")),
+                _ => name.to_owned(),
+            };
+            TypeShare {
+                name,
+                share: share(count, all),
+            }
+        });
+        shares.collect()
+    }
+}
+
+/// The names that a filter's `$type` takes.
+fn type_name(kind: ElementType) -> &'static str {
+    match kind {
+        ElementType::Double => "double",
+        ElementType::String => "string",
+        ElementType::EmbeddedDocument => "object",
+        ElementType::Array => ARRAY,
+        ElementType::Binary => "binData",
+        ElementType::Undefined => "undefined",
+        ElementType::ObjectId => "objectId",
+        ElementType::Boolean => "bool",
+        ElementType::DateTime => "date",
+        ElementType::Null => NULL,
+        ElementType::RegularExpression => "regex",
+        ElementType::DbPointer => "dbPointer",
+        ElementType::JavaScriptCode => "javascript",
+        ElementType::Symbol => "symbol",
+        ElementType::JavaScriptCodeWithScope => "javascriptWithScope",
+        ElementType::Int32 => "int",
+        ElementType::Timestamp => "timestamp",
+        ElementType::Int64 => "long",
+        ElementType::Decimal128 => "decimal",
+        ElementType::MaxKey => "maxKey",
+        ElementType::MinKey => "minKey",
+    }
+}
+
+pub(super) fn share(part: u32, of: u32) -> f64 {
+    f64::from(part) / f64::from(of)
+}

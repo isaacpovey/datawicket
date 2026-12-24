@@ -96,6 +96,12 @@ People and agents take the same path with different gates:
 - Previews and edits borrow a spare connection, because everyone's queries mix on the shared one. It is dropped after a failure.
 - SQL that we write is built as a tree, turned into text by `pg_query`, and must parse back to the same tree.
 
+### MongoDB
+
+- Each catalog call has 30 seconds, with the time it waits for others, and keeps at most 64 MiB of answers, a page 16 MiB. The server gets the time left as `maxTimeMS`, and stops by itself when a call is dropped. Pages take turns, so slow ones cannot use up the driver's connections.
+- `Session::browse` is given no gate, and a filter can hold JavaScript in `$where`, `$function` or `$accumulator`. So each page is labelled, and only a `Read` is sent. The pipeline of a view can hold it too, and the server then ignores `maxTimeMS`. So the pipelines behind a view are read first, and a view with JavaScript is neither browsed nor sampled.
+- A page sorted by a field other than `_id` is sorted by a key that the server works out for each document. A filter's `$gt` only finds values of one type, so paging with it would skip every other type. The price is that no index helps: a page of a million documents takes about a second.
+
 ## Adding a database type
 
 1. New crate that implements `Engine` and `Session`.

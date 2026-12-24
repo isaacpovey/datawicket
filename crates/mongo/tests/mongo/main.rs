@@ -9,6 +9,8 @@ mod certificates;
 #[cfg(test)]
 mod connect;
 #[cfg(test)]
+mod hostile_server;
+#[cfg(test)]
 #[cfg(feature = "integration")]
 mod integration;
 #[cfg(test)]
