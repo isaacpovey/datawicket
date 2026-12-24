@@ -1,0 +1,274 @@
+use std::sync::Arc;
+
+use datawicket_access::{Access, Decision, Effect, Levels, Reason, Request, TemporaryGrant};
+use datawicket_core::{
+    agent::AgentIdentity,
+    connection::{AgentId, ConnectionId},
+    operation::Operation,
+};
+use datawicket_store::{Agent, AgentUse, Area, Checked, Setting, SettingKey, StoreError};
+use serde::{Deserialize, Serialize};
+use time::{Duration, OffsetDateTime};
+use tokio::sync::broadcast::{
+    Receiver,
+    error::{RecvError, TryRecvError},
+};
+
+use super::{Desk, error::Failure, outcome::DenyReason, question::StoredRequest};
+
+const AGENT_ACCESS: SettingKey = SettingKey("agent_access");
+const VERIFIED_LASTS: Duration = Duration::days(90);
+const UNVERIFIED_LASTS: Duration = Duration::days(30);
+
+/// For a connection whose levels are missing or were changed outside the app.
+const UNTRUSTED_LEVELS: Levels = Levels {
+    read: Effect::Ask,
+    change: Effect::Ask,
+    high: Effect::Deny,
+};
+
+/// The switch for all agents together. It outlives a restart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentAccess {
+    On,
+    Paused,
+}
+
+/// Everything saved that decides about one agent on one connection.
+pub(super) struct Standing {
+    pub access: AgentAccess,
+    pub agent: Option<Agent>,
+    pub connection: ConnectionId,
+    pub levels: Levels,
+    pub grants: Vec<TemporaryGrant>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Judgement {
+    Allow,
+    Ask(Reason),
+    Deny(DenyReason),
+}
+
+impl Desk {
+    pub(super) async fn agent_access(&self) -> Result<AgentAccess, StoreError> {
+        let saved = self.settings.load(AGENT_ACCESS).await?;
+        Ok(saved.unwrap_or(AgentAccess::On))
+    }
+
+    pub(super) async fn set_agent_access(
+        self: Arc<Self>,
+        access: AgentAccess,
+    ) -> Result<(), StoreError> {
+        let setting = Setting {
+            key: AGENT_ACCESS,
+            value: access,
+        };
+        match access {
+            AgentAccess::On => {
+                // An answer that was being saved can have left one after the pause.
+                self.agents.delete_temporary_grants().await?;
+                self.settings.save(setting).await
+            }
+            AgentAccess::Paused => {
+                self.settings.save(setting).await?;
+                self.consents.pause(self.clock.now());
+                self.agents.delete_temporary_grants().await
+            }
+        }
+    }
+
+    pub(super) async fn trusted_agents(&self) -> Result<Vec<Agent>, StoreError> {
+        Ok(self
+            .agents
+            .load_agents()
+            .await?
+            .into_iter()
+            .filter_map(trusted)
+            .collect())
+    }
+
+    pub(super) async fn note_use(&self, agent: &Agent) -> Result<(), StoreError> {
+        let at = self.clock.now();
+        if !agent.was_used_long_before(at) {
+            return Ok(());
+        }
+        let agent_use = AgentUse {
+            agent: agent.id,
+            at,
+        };
+        self.agents.mark_used(agent_use).await
+    }
+
+    /// What decides about a request at this moment. Every look at one goes through here, because
+    /// it holds only for the connection as it was when the agent asked.
+    pub(super) async fn current(&self, request: &StoredRequest) -> Result<Standing, Failure> {
+        let standing = self.standing(request.agent, request.connection.id).await?;
+        if standing.agent().is_ok() {
+            self.still_same(request).await?;
+        }
+        Ok(standing)
+    }
+
+    pub(super) async fn still_same(&self, request: &StoredRequest) -> Result<(), Failure> {
+        match self.saved.load(request.connection.id).await {
+            Ok(saved) if saved.is_same_apart_from_its_place(&request.connection) => Ok(()),
+            Ok(_) | Err(StoreError::NotFound | StoreError::Tampered) => {
+                Err(Failure::ConnectionChanged)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub(super) async fn standing(
+        &self,
+        agent: AgentId,
+        connection: ConnectionId,
+    ) -> Result<Standing, StoreError> {
+        let agents = self.trusted_agents().await?;
+        let levels = self.saved.load_levels().await?.into_iter();
+        let levels = levels
+            .filter_map(trusted)
+            .find(|levels| levels.connection == connection);
+        let grants = self.agents.load_temporary_grants().await?;
+        Ok(Standing {
+            access: self.agent_access().await?,
+            agent: agents.into_iter().find(|saved| saved.id == agent),
+            connection,
+            levels: levels.map_or(UNTRUSTED_LEVELS, |saved| saved.levels),
+            grants: grants.into_iter().filter_map(trusted).collect(),
+        })
+    }
+}
+
+pub(super) fn trusted<T, Id>(checked: Checked<T, Id>) -> Option<T> {
+    match checked {
+        Checked::Trusted(row) => Some(row),
+        Checked::Tampered(_) => None,
+    }
+}
+
+impl Standing {
+    /// The agent, if it may see the connection at all.
+    pub(super) fn agent(&self) -> Result<&Agent, DenyReason> {
+        let agent = match (self.access, &self.agent) {
+            (AgentAccess::Paused, _) => return Err(DenyReason::Paused),
+            (AgentAccess::On, None) => return Err(DenyReason::AgentRemoved),
+            (AgentAccess::On, Some(agent)) => agent,
+        };
+        if agent.blocked {
+            return Err(DenyReason::AgentBlocked);
+        }
+        if !agent.connections.contains(&self.connection) {
+            return Err(DenyReason::Rule(Reason::ConnectionHidden));
+        }
+        Ok(agent)
+    }
+
+    pub(super) fn judge(
+        &self,
+        rules: &Access,
+        (operation, now): (&Operation, OffsetDateTime),
+    ) -> Judgement {
+        let agent = match self.agent() {
+            Ok(agent) => agent,
+            Err(reason) => return Judgement::Deny(reason),
+        };
+        let Decision { effect, reason } = rules.decide(&Request {
+            agent: agent.id,
+            visible: &agent.connections,
+            connection: self.connection,
+            levels: self.levels,
+            grants: &self.grants,
+            operation,
+            now,
+        });
+        match effect {
+            Effect::Allow => Judgement::Allow,
+            Effect::Ask => Judgement::Ask(reason),
+            Effect::Deny => Judgement::Deny(DenyReason::Rule(reason)),
+        }
+    }
+
+    /// The strictest answer applies to all of them. Among equals, the riskiest operation says why.
+    pub(super) fn judge_all<'a>(
+        &self,
+        rules: &Access,
+        (operations, now): (impl IntoIterator<Item = &'a Operation>, OffsetDateTime),
+    ) -> Judgement {
+        if let Err(reason) = self.agent() {
+            return Judgement::Deny(reason);
+        }
+        let judged = operations
+            .into_iter()
+            .map(|operation| (self.judge(rules, (operation, now)), operation.risk));
+        judged
+            .max_by_key(|(judgement, risk)| (judgement.strictness(), *risk))
+            .map_or(Judgement::Allow, |(judgement, _)| judgement)
+    }
+}
+
+impl Judgement {
+    fn strictness(self) -> Effect {
+        match self {
+            Self::Allow => Effect::Allow,
+            Self::Ask(_) => Effect::Ask,
+            Self::Deny(_) => Effect::Deny,
+        }
+    }
+}
+
+/// The saved agent that a caller is, unless it was away for too long.
+pub(super) fn find_agent<'a>(
+    agents: &'a [Agent],
+    (identity, now): (&AgentIdentity, OffsetDateTime),
+) -> Option<&'a Agent> {
+    let same = agents.iter().filter(|agent| agent.identity == *identity);
+    // A block counts even if the same agent was also saved another time.
+    same.max_by_key(|agent| (agent.blocked, agent.last_used_at))
+        .filter(|agent| agent.blocked || now - agent.last_used_at < lasts(identity))
+}
+
+fn lasts(identity: &AgentIdentity) -> Duration {
+    match identity {
+        AgentIdentity::Verified { .. } => VERIFIED_LASTS,
+        AgentIdentity::Unverified { .. } => UNVERIFIED_LASTS,
+    }
+}
+
+fn decides_access(area: Area) -> bool {
+    match area {
+        Area::Agents | Area::Connections | Area::Settings => true,
+        Area::AgentUse | Area::History | Area::SavedQueries | Area::Tabs | Area::Catalogs => false,
+    }
+}
+
+/// Resolves when something was saved that a [`Standing`] or a connection is read from.
+pub(super) async fn access_changed(changes: &mut Receiver<Area>) {
+    announced((changes, decides_access)).await;
+}
+
+pub(super) async fn announced<T: Clone>(
+    (changes, is_meant): (&mut Receiver<T>, impl Fn(T) -> bool),
+) {
+    loop {
+        match changes.recv().await {
+            Ok(change) if !is_meant(change.clone()) => {}
+            // Having missed some changes means this one may be among them.
+            Ok(_) | Err(RecvError::Lagged(_)) => return,
+            Err(RecvError::Closed) => std::future::pending().await,
+        }
+    }
+}
+
+/// The same for what was announced already.
+pub(super) fn has_changed(changes: &mut Receiver<Area>) -> bool {
+    loop {
+        match changes.try_recv() {
+            Ok(area) if !decides_access(area) => {}
+            Ok(_) | Err(TryRecvError::Lagged(_)) => return true,
+            Err(TryRecvError::Empty | TryRecvError::Closed) => return false,
+        }
+    }
+}

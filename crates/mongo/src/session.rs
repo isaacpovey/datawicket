@@ -11,8 +11,8 @@ use datawicket_core::{
     connection::{Route, SignIn, TabId, Target},
     edit::{PlannedEdit, RowEdit},
     engine::{
-        ConnectRequest, EditRequest, EngineError, Prepared, Preview, PreviewRequest, RunHandle,
-        RunRequest, ServerInfo, Session, SpecError,
+        Before, ConnectRequest, EditRequest, EngineError, Matched, Prepared, Preview,
+        PreviewRequest, RunHandle, RunRequest, ServerInfo, Session, SpecError,
     },
 };
 use mongodb::{
@@ -291,6 +291,9 @@ impl Session for MongoSession {
     }
 
     async fn preview(&self, request: PreviewRequest) -> Result<Preview, EngineError> {
+        if request.before == Before::MayChange {
+            return Ok(Preview::without_rows(Matched::DependsOnEarlier));
+        }
         self.scripts.preview(self.connected()?, request).await
     }
 

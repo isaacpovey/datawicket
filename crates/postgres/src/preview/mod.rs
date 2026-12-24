@@ -63,15 +63,7 @@ async fn read_only(
 }
 
 pub(crate) fn unknown() -> Preview {
-    matched(Matched::Unknown)
-}
-
-fn matched(matched: Matched) -> Preview {
-    Preview {
-        matched,
-        columns: vec![],
-        sample: vec![],
-    }
+    Preview::without_rows(Matched::Unknown)
 }
 
 impl RowSecurity {
@@ -111,7 +103,7 @@ impl Previewer<'_> {
         };
         match shown {
             Some(preview) => Ok(preview),
-            None => Ok(matched(self.estimate(statement).await?)),
+            None => Ok(Preview::without_rows(self.estimate(statement).await?)),
         }
     }
 

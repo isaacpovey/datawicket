@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use datawicket_core::{
-    engine::{EngineError, Matched, PreviewRequest, RunRequest},
+    engine::{Before, EngineError, Matched, PreviewRequest, RunRequest},
     operation::Operation,
 };
 use mongodb::bson::doc;
@@ -81,6 +81,7 @@ async fn a_preview_reads_where_the_change_would_run() {
     let request = PreviewRequest {
         operation: operation_on(Some("activity"), "db.carts.deleteMany({})").await,
         database: Some("activity".to_owned()),
+        before: Before::OnlyReads,
         gate: Arc::new(Allowing::default()),
     };
     let preview = session.preview(request).await.unwrap();

@@ -1,0 +1,93 @@
+use std::sync::Arc;
+
+use datawicket_core::operation::Risk;
+use datawicket_store::{ApprovalDecision, NewGrant, StoreError};
+use time::Duration;
+use tokio_util::sync::CancellationToken;
+
+use super::{
+    Desk,
+    covers::Covers,
+    ending::Subject,
+    error::{DecideError, Failure},
+    outcome::Outcome,
+    question::{Answer, PendingApproval, Ruling, Verdict},
+    run::Job,
+    standing::AgentAccess,
+};
+
+const GRANT_LASTS: Duration = Duration::hours(1);
+
+impl Desk {
+    pub(super) async fn decide(self: Arc<Self>, answer: Answer) -> Result<(), DecideError> {
+        match (&answer.verdict, self.agent_access().await?) {
+            (Verdict::RunOnce | Verdict::AllowChangesForAnHour, AgentAccess::Paused) => {
+                return Err(DecideError::Paused);
+            }
+            (Verdict::Reject { .. }, AgentAccess::Paused | AgentAccess::On)
+            | (Verdict::RunOnce | Verdict::AllowChangesForAnHour, AgentAccess::On) => {}
+        }
+        let ruled = self.requests.answer((answer, self.clock.now()))?;
+        // A task of its own, because the question is gone even if the caller leaves.
+        let carried_out = tokio::spawn(self.carry_out(ruled)).await;
+        carried_out.map_err(StoreError::from)?
+    }
+
+    async fn carry_out(
+        self: Arc<Self>,
+        (question, ruling): (Arc<PendingApproval>, Ruling),
+    ) -> Result<(), DecideError> {
+        let subject = Subject::question(&question);
+        let allowed = match ruling {
+            Ruling::Run => {
+                let approved = ApprovalDecision::Approved;
+                self.write_down((&subject, approved)).await
+            }
+            Ruling::RunAndGrant => self.approve_for_an_hour(&subject).await,
+            Ruling::Reject { note } => {
+                let written = self.conclude((subject, Outcome::Rejected { note })).await;
+                return written.map_err(DecideError::Store);
+            }
+            Ruling::Expire => {
+                let written = self.conclude((subject, Outcome::Expired)).await;
+                return written
+                    .map_err(DecideError::Store)
+                    .and(Err(DecideError::NotWaiting));
+            }
+        };
+        // Nothing runs that is not written down first.
+        if let Err(error) = allowed {
+            let error = Arc::new(error);
+            let failure = Failure::Store(Arc::clone(&error));
+            self.finish((question.request.id, Outcome::failed(failure)));
+            return Err(DecideError::Store(error));
+        }
+        tokio::spawn(self.run(Job {
+            request: Arc::clone(&question.request),
+            operations: question.operations.clone(),
+            complete: question.complete,
+            covers: Covers::Approval {
+                up_to: question.risk,
+            },
+            // The person wants it to run, whether or not the agent still waits.
+            gone: CancellationToken::new(),
+        }));
+        Ok(())
+    }
+
+    async fn approve_for_an_hour(&self, subject: &Subject) -> Result<(), StoreError> {
+        let approved = ApprovalDecision::ApprovedForAnHour;
+        self.write_down((subject, approved)).await?;
+        let grant = NewGrant {
+            agent: subject.request.agent,
+            connection: subject.request.connection.clone(),
+            up_to: Risk::Change,
+            until: self.clock.now() + GRANT_LASTS,
+        };
+        match self.agents.save_temporary_grant(grant).await {
+            // The agent or the connection is not what it was, which the run finds out and tells.
+            Err(StoreError::NotFound | StoreError::Tampered) => Ok(()),
+            saved => saved,
+        }
+    }
+}

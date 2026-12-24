@@ -80,7 +80,7 @@ People and agents take the same path with different gates:
 | Gate | Behaviour |
 |---|---|
 | `ConsoleGate` | Read-only tab: refuses anything above `Risk::Read`. Otherwise allows |
-| `AgentGate` | Asks `Access`. For an approved request, allows up to the approved risk |
+| `AgentGate` | Asks `Access` with what is saved at that moment. For an approved request, allows up to the approved risk. Never waits for a person: it refuses, and the broker asks and starts the run again |
 
 ### Sessions
 
@@ -88,6 +88,7 @@ People and agents take the same path with different gates:
 
 - Call `Connections::open(key)` before every use and do not keep the result. It is the only place that reconnects. A session that ended answers `Lost` for good.
 - `open` reads the saved connection each time. Changing its target, sign-in, route or TLS, or deleting it, ends its sessions and cancels what runs in them. They are compared once more after connecting, and a change after that ends the session like any other.
+- A run or an edit that may change data is announced for its connection when it starts to, after each operation and when it ends, whoever started it. The broker marks counts as out of date with that.
 - Every run gets its history entry before `Finished` is sent. A run cut off by a lost connection or by quitting is saved as `Lost`, because the server may have run it. One that the engine never accepted is `Cancelled`. Quitting does not wait for the server, or for a caller whose run is not accepted yet.
 - An engine cannot say whether a transaction is open. A tab where a `Risk::High` operation ran outside read-only mode counts as having one until the tab closes.
 - `Instant` stands still while the Mac sleeps. The idle limit adds the time slept, and a session that slept for more than ten seconds is checked with `server()` before its next use. Connections survive shorter sleeps, and a dead one gives `Lost` and one reconnect.
@@ -154,7 +155,7 @@ The UI holds entities that receive runtime events through a channel and a `cx.sp
 | `agents` | id, name, identity (JSON), created_at, last_used_at, blocked, seal |
 | `agent_connections` | agent_id, connection_id |
 | `temporary_grants` | agent_id, connection_id, up_to, until, seal |
-| `history` | id, connection_id, agent_id (null for you), source, started_at, took_ms, rows, outcome |
+| `history` | id, connection_id, agent_id (null for you), source, started_at, took_ms, rows, outcome, may_have_changed |
 | `approvals` | id, agent_id, connection_id, source, reason, risk, asked_at, decided_at, decision |
 | `saved_queries` | id, connection_id (nullable), name, source, updated_at |
 | `tabs` | id, position, connection_id (nullable), kind, text, state (JSON: the saved query it belongs to, and the database that was picked) |
@@ -166,6 +167,8 @@ The UI holds entities that receive runtime events through a channel and a `cx.sp
 - `position` is shared by the folders and connections inside the same folder.
 - Deleting a connection deletes its levels, grants and catalog, and takes it from every agent. Its tabs and saved queries stay, with no connection.
 - `history` and `approvals` keep the ids of deleted connections and agents, so a query an agent ran never looks like one of yours.
+- `history` and `approvals` each keep the newest 10,000 entries of every owner, at most 32 MB of source and reason. Both limits count twice: in `history` for runs that may have changed data and for the rest, in `approvals` for answers of the person and for denials and expiries. Of a source that was denied by rule, only the first 4 KiB are saved.
+- Changing anything about a connection but its place deletes its temporary grants. Changing its levels does too. Blocking an agent, or taking a connection away from it, deletes those that it had. Pausing all agents deletes all.
 - Opening the store deletes all `temporary_grants`, so none survives a crash.
 - `approvals` is a record of finished decisions. Pending requests live only in memory, so nothing on disk can approve one.
 - Query results are never written to disk.

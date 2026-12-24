@@ -12,8 +12,8 @@ use datawicket_core::{
     connection::TabId,
     edit::{PlannedEdit, RowEdit},
     engine::{
-        EditRequest, EngineError, Prepared, Preview, PreviewRequest, RunHandle, RunRequest,
-        ServerInfo, Session,
+        Before, EditRequest, EngineError, Matched, Prepared, Preview, PreviewRequest, RunHandle,
+        RunRequest, ServerInfo, Session,
     },
 };
 use tokio::{
@@ -214,6 +214,9 @@ impl Session for PostgresSession {
 
     async fn preview(&self, request: PreviewRequest) -> Result<Preview, EngineError> {
         stay_in_database(request.database.as_deref())?;
+        if request.before == Before::MayChange {
+            return Ok(Preview::without_rows(Matched::DependsOnEarlier));
+        }
         let deadline = Instant::now() + preview::TIME_LIMIT;
         let preview =
             async |client: &mut Client| preview::preview(client, (&request, deadline)).await;

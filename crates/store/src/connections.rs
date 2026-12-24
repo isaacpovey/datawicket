@@ -90,10 +90,11 @@ impl Connections {
     }
 
     /// Goes to the end of its folder when that is another one, and keeps its place otherwise.
-    /// Leaves its access levels alone. Replaces the rest whether or not its seal was good.
+    /// Leaves its access levels alone. Replaces the rest whether or not its seal was good. Ends the
+    /// temporary grants on it, unless only its place changes.
     pub async fn update(&self, connection: Connection) -> Result<(), StoreError> {
         self.store
-            .write(&[Area::Connections], move |scope| {
+            .write(&[Area::Connections, Area::Agents], move |scope| {
                 if folder_of(scope, connection.id)? != connection.folder {
                     let to = MoveItem {
                         item: Item::Connection(connection.id),
@@ -102,6 +103,7 @@ impl Connections {
                     };
                     place(scope, to)?;
                 }
+                end_grants_unless_same(scope, &connection)?;
                 update_connection(scope, &connection)
             })
             .await
@@ -131,7 +133,10 @@ fn load_connections(
     connections.collect()
 }
 
-fn load_connection(scope: &Scope<'_>, id: ConnectionId) -> Result<Connection, StoreError> {
+pub(crate) fn load_connection(
+    scope: &Scope<'_>,
+    id: ConnectionId,
+) -> Result<Connection, StoreError> {
     let mut statement = scope
         .sql
         .prepare("select * from connections where id = ?1")?;
@@ -219,6 +224,21 @@ fn folder_of(scope: &Scope<'_>, id: ConnectionId) -> Result<Option<FolderId>, St
         .optional()?
         .ok_or(StoreError::NotFound)?;
     Ok(folder.map(|Text(id)| id))
+}
+
+/// A person who allowed changes for an hour did so for what the connection was then.
+fn end_grants_unless_same(scope: &Scope<'_>, connection: &Connection) -> Result<(), StoreError> {
+    match load_connection(scope, connection.id) {
+        Ok(saved) if saved.is_same_apart_from_its_place(connection) => return Ok(()),
+        // Nobody can tell what it was.
+        Ok(_) | Err(StoreError::Tampered) => {}
+        Err(error) => return Err(error),
+    }
+    scope.sql.execute(
+        "delete from temporary_grants where connection_id = ?1",
+        [Text(connection.id)],
+    )?;
+    Ok(())
 }
 
 fn update_connection(scope: &Scope<'_>, connection: &Connection) -> Result<(), StoreError> {

@@ -38,3 +38,10 @@ pub struct Operation {
     pub objects: Vec<ObjectRef>,
     pub traits: BTreeSet<Trait>,
 }
+
+impl Operation {
+    /// Whether nothing says that it could change anything.
+    pub fn is_plain_read(&self) -> bool {
+        self.risk == Risk::Read && self.traits.is_empty()
+    }
+}

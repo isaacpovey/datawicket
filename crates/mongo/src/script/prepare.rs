@@ -43,6 +43,10 @@ const CHANGE: [&str; 15] = [
     "updateOne",
 ];
 
+/// Of the text of each change that a script names. Calls inside each other hold the same text again,
+/// so whole ones could take far more memory than the script.
+const NAMED_BYTES: usize = 1024;
+
 /// A guess from the words in the script, to show before it runs. The gate sees what the script
 /// really does.
 pub(crate) fn prepare(source: &str) -> Prepared {
@@ -67,17 +71,22 @@ pub(crate) fn prepare(source: &str) -> Prepared {
     }
 }
 
+/// Reads nothing longer, because in a chain of calls each one holds all before it.
+fn collection_of(object: &str) -> Option<String> {
+    (object.len() <= NAMED_BYTES).then(|| written_collection(object))?
+}
+
 /// Each once, however often the script names it.
 fn named_changes(source: &str) -> Vec<Operation> {
     let mut seen = HashSet::new();
     let methods = [HIGH.as_slice(), &CHANGE].concat();
     let calls = find_calls(source, &methods).into_iter();
     let operations = calls.map(|call| Operation {
-        summary: match written_collection(call.object) {
+        summary: match collection_of(call.object) {
             Some(collection) => format!("{} {collection}", call.method),
             None => call.method.to_owned(),
         },
-        source: call.text.to_owned(),
+        source: call.text[..call.text.floor_char_boundary(NAMED_BYTES)].to_owned(),
         risk: match HIGH.contains(&call.method) {
             true => Risk::High,
             false => Risk::Change,

@@ -23,6 +23,7 @@ pub fn entry(source: &str) -> HistoryEntry {
         took: std::time::Duration::from_millis(42),
         rows: 10,
         outcome: RunOutcome::Succeeded,
+        may_have_changed: false,
     }
 }
 
@@ -78,25 +79,151 @@ pub fn catalog(number: u128, table: &str) -> Catalog {
     }
 }
 
+/// Repeats the only entry of an owner until there are this many.
+fn fill(test: &TestStore, (table, owner, count): (&str, &str, u32)) {
+    let own = format!("(select * from {table} where agent_id is {owner} limit 1)");
+    let columns = match table {
+        "history" => {
+            "null, connection_id, agent_id, source, started_at, took_ms, rows, outcome,
+             may_have_changed"
+        }
+        _ => {
+            "printf('00000000-0000-0000-0001-%012d', n), agent_id, connection_id, source, reason,
+             risk, asked_at, decided_at, decision"
+        }
+    };
+    test.execute(&format!(
+        "with recursive filler (n) as
+             (select 1 union all select n + 1 from filler where n < {})
+         insert into {table} select {columns} from filler, {own}",
+        count - 1
+    ));
+}
+
+fn by_agent(source: &str) -> HistoryEntry {
+    HistoryEntry {
+        agent: Some(agent_id(1)),
+        ..entry(source)
+    }
+}
+
 #[tokio::test]
-async fn history_keeps_the_last_ten_thousand_entries() {
+async fn each_owner_keeps_ten_thousand_entries() {
     let test = TestStore::new().await;
     let history = History::new(test.store.clone());
-    history.record(entry("first")).await.unwrap();
-    history.record(entry("second")).await.unwrap();
-    test.execute(
-        "with recursive filler (n) as (select 1 union all select n + 1 from filler where n < 9998)
-         insert into history (connection_id, source, started_at, took_ms, rows, outcome)
-         select connection_id, 'filler', started_at, took_ms, rows, outcome
-         from filler join history on id = 1",
-    );
-    assert_eq!(history.load().await.unwrap().len(), 10_000);
+    history.record(by_agent("agent")).await.unwrap();
+    history.record(entry("person")).await.unwrap();
+    history.record(by_agent("agent")).await.unwrap();
+    fill(&test, ("history", "not null", 9_999));
+    assert_eq!(history.load().await.unwrap().len(), 10_001);
 
-    history.record(entry("newest")).await.unwrap();
+    history.record(by_agent("newest")).await.unwrap();
     let entries = history.load().await.unwrap();
-    assert_eq!(entries.len(), 10_000);
-    assert!(entries.first() == Some(&entry("newest")));
-    assert!(entries.last() == Some(&entry("second")));
+    assert_eq!(entries.len(), 10_001);
+    assert!(entries.first() == Some(&by_agent("newest")));
+    // The first of the agent's went, and not the older one of the person.
+    assert!(entries.last() == Some(&entry("person")));
+
+    history.record(entry("person")).await.unwrap();
+    assert_eq!(history.load().await.unwrap().len(), 10_002);
+}
+
+#[tokio::test]
+async fn long_entries_leave_sooner_but_the_newest_stays() {
+    let test = TestStore::new().await;
+    let history = History::new(test.store.clone());
+    let megabytes = |count: usize| "é".repeat(count * 512 * 1024);
+    history.record(entry("person")).await.unwrap();
+    for _ in 0..4 {
+        history.record(by_agent(&megabytes(10))).await.unwrap();
+    }
+    assert_eq!(history.load().await.unwrap().len(), 4);
+    history.record(by_agent(&megabytes(40))).await.unwrap();
+    let entries = history.load().await.unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(entries[0].source.len() == 40 * 1024 * 1024);
+}
+
+#[tokio::test]
+async fn each_agent_keeps_its_newest_approvals() {
+    let test = TestStore::new().await;
+    let history = History::new(test.store.clone());
+    let later = |seconds| NOW + Duration::seconds(seconds);
+    let other = Approval {
+        agent: agent_id(2),
+        ..approval(1, NOW)
+    };
+    history.record_approval(other.clone()).await.unwrap();
+    history.record_approval(approval(2, NOW)).await.unwrap();
+    history
+        .record_approval(approval(3, later(1)))
+        .await
+        .unwrap();
+    fill(&test, ("approvals", &format!("'{}'", agent_id(1).0), 9_999));
+    assert_eq!(history.load_approvals(NOW).await.unwrap().len(), 10_001);
+
+    let newest = approval(4, later(2));
+    history.record_approval(newest.clone()).await.unwrap();
+    let approvals = history.load_approvals(NOW).await.unwrap();
+    assert_eq!(approvals.len(), 10_001);
+    assert!(approvals.first() == Some(&newest));
+    assert!(approvals.contains(&other));
+
+    let long = |number| Approval {
+        source: "x".repeat(12 * 1024 * 1024),
+        reason: "x".repeat(8 * 1024 * 1024),
+        ..approval(number, later(3))
+    };
+    history.record_approval(long(5)).await.unwrap();
+    history.record_approval(long(6)).await.unwrap();
+    let approvals = history.load_approvals(NOW).await.unwrap();
+    let ids: Vec<_> = approvals.iter().map(|approval| approval.id).collect();
+    assert_eq!(ids, [long(6).id, other.id]);
+}
+
+const MEGABYTE: usize = 1024 * 1024;
+
+#[tokio::test]
+async fn reads_do_not_push_out_a_change() {
+    let test = TestStore::new().await;
+    let history = History::new(test.store.clone());
+    let change = HistoryEntry {
+        may_have_changed: true,
+        ..by_agent("delete from orders")
+    };
+    history.record(change.clone()).await.unwrap();
+    for _ in 0..33 {
+        let read = by_agent(&"x".repeat(MEGABYTE));
+        history.record(read).await.unwrap();
+    }
+    let entries = history.load().await.unwrap();
+    assert_eq!(entries.len(), 33);
+    assert!(entries.last() == Some(&change));
+}
+
+#[tokio::test]
+async fn denials_and_expiries_do_not_push_out_an_answer() {
+    use ApprovalDecision::{Approved, ApprovedForAnHour, Denied, Expired, Rejected};
+    let test = TestStore::new().await;
+    let history = History::new(test.store.clone());
+    let answers = [Approved, ApprovedForAnHour, Rejected];
+    for (number, decision) in (1..).zip(answers) {
+        let answer = approval(number, NOW);
+        let answer = Approval { decision, ..answer };
+        history.record_approval(answer).await.unwrap();
+    }
+    for number in 10..50 {
+        let flood = Approval {
+            source: "x".repeat(MEGABYTE),
+            decision: [Denied, Expired][usize::from(number % 2 == 0)],
+            ..approval(number, NOW + Duration::HOUR)
+        };
+        history.record_approval(flood).await.unwrap();
+    }
+    let approvals = history.load_approvals(NOW).await.unwrap();
+    assert_eq!(approvals.len(), 31 + answers.len());
+    let kept = approvals.iter().rev().map(|approval| approval.decision);
+    assert_eq!(kept.take(answers.len()).collect::<Vec<_>>(), answers);
 }
 
 const EVERY_RUN: HistoryFilter = HistoryFilter {
@@ -314,6 +441,26 @@ async fn approvals_load_from_an_exact_time_in_any_offset() {
     }
     assert!(history.load_approvals(NOW).await.unwrap() == [after.clone(), before]);
     assert!(history.load_approvals(cutoff).await.unwrap() == [after]);
+}
+
+#[tokio::test]
+async fn every_decision_comes_back_as_it_was_saved() {
+    let test = TestStore::new().await;
+    let history = History::new(test.store.clone());
+    for (number, decision) in (1..).zip([
+        ApprovalDecision::Approved,
+        ApprovalDecision::ApprovedForAnHour,
+        ApprovalDecision::Rejected,
+        ApprovalDecision::Expired,
+        ApprovalDecision::Denied,
+    ]) {
+        let saved = Approval {
+            decision,
+            ..approval(number, NOW)
+        };
+        history.record_approval(saved.clone()).await.unwrap();
+        assert!(history.load_approvals(NOW).await.unwrap().first() == Some(&saved));
+    }
 }
 
 #[tokio::test]

@@ -1,5 +1,8 @@
 use tree_sitter::{Node, Parser, Query, QueryCursor, StreamingIterator};
 
+/// How many levels of the parsed script are searched. An ordinary one has a few dozen, and beyond
+/// 32,767 the search takes minutes.
+const DEEPEST: u32 = 1000;
 const CALLS: &str = "(call_expression function: (member_expression) @method) @call";
 
 /// `carts.drop()`, as it stands in a script.
@@ -24,6 +27,7 @@ pub fn find_calls<'a>(source: &'a str, method_names: &[&str]) -> Vec<FoundCall<'
         return vec![];
     };
     let mut cursor = QueryCursor::new();
+    cursor.set_max_start_depth(Some(DEEPEST));
     let mut matches = cursor.matches(&query, tree.root_node(), source.as_bytes());
     let mut calls = vec![];
     while let Some(found) = matches.next() {
@@ -68,5 +72,13 @@ mod tests {
             ]
         );
         assert_eq!(find_calls("shop.carts.drop(", &["save"]), []);
+    }
+
+    #[test]
+    fn calls_that_are_nested_too_deep_are_left_out() {
+        let nested = |levels| "db.x.save(".repeat(levels) + &")".repeat(levels);
+        let found = |levels| find_calls(&nested(levels), &["save"]).len();
+        assert_eq!(found(100), 100);
+        assert!(found(5000) < 1000);
     }
 }

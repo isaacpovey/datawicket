@@ -1,8 +1,8 @@
-use datawicket_access::{Levels, TemporaryGrant};
+use datawicket_access::Levels;
 use datawicket_core::{connection::Environment, operation::Risk};
 use datawicket_store::{
     AccessLevels, AgentUse, Agents, Area, Catalogs, Connections, GrantId, History, Item, MoveItem,
-    RenameFolder, SavedQueries, Setting, SettingKey, Settings, TabChange, Tabs,
+    NewGrant, RenameFolder, SavedQueries, Setting, SettingKey, Settings, TabChange, Tabs,
 };
 use tokio::sync::broadcast::Receiver;
 
@@ -37,15 +37,20 @@ async fn every_change_to_the_tree_announces_connections() {
         connections.create_folder(folder(1)).await,
         connections.rename_folder(rename).await,
         connections.create(connection(1)).await,
-        connections.update(connection(1)).await,
         connections.move_to(to).await,
-        connections.set_levels(levels).await,
         connections.delete_folder(folder_id(1)).await,
     ] {
         written.unwrap();
         assert_eq!(changes.try_recv(), Ok(Area::Connections));
     }
     assert!(changes.is_empty());
+
+    // These can end temporary grants.
+    let both = [Area::Connections, Area::Agents];
+    connections.set_levels(levels).await.unwrap();
+    assert_eq!(announced(&mut changes), both);
+    connections.update(connection(1)).await.unwrap();
+    assert_eq!(announced(&mut changes), both);
 
     connections.delete(connection_id(1)).await.unwrap();
     assert_eq!(
@@ -71,9 +76,9 @@ async fn every_change_to_an_agent_announces_agents() {
         agent: agent_id(1),
         connection: connection_id(1),
     };
-    let grant = TemporaryGrant {
+    let grant = NewGrant {
         agent: id.agent,
-        connection: id.connection,
+        connection: connection(1),
         up_to: Risk::Change,
         until: NOW,
     };
@@ -81,11 +86,16 @@ async fn every_change_to_an_agent_announces_agents() {
         agent: agent_id(1),
         at: NOW,
     };
+    agents.save(agent(1, &[])).await.unwrap();
+    assert_eq!(announced(&mut changes), [Area::Agents]);
+    // This happens all the time and changes nothing about what an agent may do.
+    agents.mark_used(used).await.unwrap();
+    assert_eq!(announced(&mut changes), [Area::AgentUse]);
     for written in [
-        agents.save(agent(1, &[])).await,
-        agents.mark_used(used).await,
+        agents.save(agent(1, &[connection_id(1)])).await,
         agents.save_temporary_grant(grant).await,
         agents.delete_temporary_grant(id).await,
+        agents.delete_temporary_grants().await,
         agents.delete(agent_id(1)).await,
     ] {
         written.unwrap();

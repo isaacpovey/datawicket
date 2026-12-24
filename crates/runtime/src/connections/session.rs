@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use super::{
     SessionKey,
+    data_change::DataChange,
     run::{Run, RunLog},
     state::Ending,
     usage::Usage,
@@ -102,6 +103,7 @@ impl Session for OwnedSession {
     }
 
     async fn apply_edits(&self, request: EditRequest) -> Result<(), EngineError> {
+        let _change = DataChange::begin((self.key.connection, self.log.data_changes.clone()));
         self.using(self.session.apply_edits(request)).await
     }
 

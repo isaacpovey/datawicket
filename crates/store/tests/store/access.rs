@@ -4,12 +4,14 @@ use datawicket_core::{
     operation::Risk,
 };
 use datawicket_store::{
-    AccessLevels, Agent, AgentUse, Agents, Checked, Connections, GrantId, Item, MoveItem,
+    AccessLevels, Agent, AgentUse, Agents, Checked, Connections, GrantId, Item, MoveItem, NewGrant,
     StoreError,
 };
 use time::Duration;
 
-use crate::support::{NOW, TestStore, agent, agent_id, connection, connection_id};
+use crate::support::{
+    NOW, TestStore, agent, agent_id, connection, connection_id, folder, folder_id,
+};
 
 /// Agent 1 may see connection 1 but not connection 2, and has a grant on connection 1.
 async fn sample() -> (TestStore, Connections, Agents) {
@@ -19,7 +21,7 @@ async fn sample() -> (TestStore, Connections, Agents) {
     connections.create(connection(1)).await.unwrap();
     connections.create(connection(2)).await.unwrap();
     agents.save(agent(1, &[connection_id(1)])).await.unwrap();
-    agents.save_temporary_grant(grant()).await.unwrap();
+    agents.save_temporary_grant(new_grant()).await.unwrap();
     (test, connections, agents)
 }
 
@@ -27,6 +29,15 @@ fn grant() -> TemporaryGrant {
     TemporaryGrant {
         agent: agent_id(1),
         connection: connection_id(1),
+        up_to: Risk::Change,
+        until: NOW + Duration::HOUR,
+    }
+}
+
+fn new_grant() -> NewGrant {
+    NewGrant {
+        agent: agent_id(1),
+        connection: connection(1),
         up_to: Risk::Change,
         until: NOW + Duration::HOUR,
     }
@@ -305,6 +316,130 @@ async fn marking_an_agent_used_changes_only_that() {
 }
 
 #[tokio::test]
+async fn a_grant_ends_when_its_connection_changes() {
+    let same = connection(1);
+    for (changed, stays) in [
+        (same.clone(), true),
+        (
+            Connection {
+                position: 7,
+                ..same.clone()
+            },
+            true,
+        ),
+        (
+            Connection {
+                name: "other".into(),
+                ..same.clone()
+            },
+            false,
+        ),
+        (
+            Connection {
+                environment: Environment::Production,
+                ..same.clone()
+            },
+            false,
+        ),
+        (
+            Connection {
+                tls: Tls::Off,
+                ..same
+            },
+            false,
+        ),
+    ] {
+        let (_test, connections, agents) = sample().await;
+        connections.update(connection(2)).await.unwrap();
+        connections.update(changed).await.unwrap();
+        let left = agents.load_temporary_grants().await.unwrap();
+        assert_eq!(left.len(), usize::from(stays));
+    }
+}
+
+#[tokio::test]
+async fn a_grant_does_not_survive_a_connection_changed_with_plain_sql() {
+    let (test, connections, agents) = sample().await;
+    test.execute("update connections set name = 'other'");
+    connections.update(connection(1)).await.unwrap();
+    assert_eq!(agents.load_temporary_grants().await.unwrap(), []);
+}
+
+#[tokio::test]
+async fn moving_a_connection_keeps_its_grants() {
+    let (_test, connections, agents) = sample().await;
+    connections.create_folder(folder(1)).await.unwrap();
+    let to = MoveItem {
+        item: Item::Connection(connection_id(1)),
+        folder: Some(folder_id(1)),
+        position: 0,
+    };
+    connections.move_to(to).await.unwrap();
+    assert_eq!(agents.load_temporary_grants().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_grant_does_not_come_back_with_the_access() {
+    let allowed = agent(1, &[connection_id(1)]);
+    let blocked = Agent {
+        blocked: true,
+        ..allowed.clone()
+    };
+    for (between, stays) in [
+        (allowed.clone(), true),
+        (blocked, false),
+        (agent(1, &[connection_id(2)]), false),
+    ] {
+        let (_test, _connections, agents) = sample().await;
+        agents.save(between).await.unwrap();
+        agents.save(allowed.clone()).await.unwrap();
+        let left = agents.load_temporary_grants().await.unwrap();
+        assert_eq!(left.len(), usize::from(stays));
+    }
+}
+
+#[tokio::test]
+async fn a_grant_is_for_the_connection_and_agent_that_were_allowed() {
+    let (_test, connections, agents) = sample().await;
+    let id = GrantId {
+        agent: agent_id(1),
+        connection: connection_id(1),
+    };
+    agents.delete_temporary_grant(id).await.unwrap();
+    let blocked = Agent {
+        blocked: true,
+        ..agent(1, &[connection_id(1)])
+    };
+    let renamed = Connection {
+        name: "other".into(),
+        ..connection(1)
+    };
+    let moved = Connection {
+        position: 7,
+        ..connection(1)
+    };
+    for (saved, seen, is_fine) in [
+        (agent(1, &[]), connection(1), false),
+        (blocked, connection(1), false),
+        (agent(1, &[connection_id(1)]), renamed.clone(), false),
+        (agent(1, &[connection_id(1)]), moved, true),
+    ] {
+        agents.save(saved).await.unwrap();
+        let grant = NewGrant {
+            connection: seen,
+            ..new_grant()
+        };
+        let granted = agents.save_temporary_grant(grant).await;
+        assert_eq!(granted.is_ok(), is_fine);
+        let kept = agents.load_temporary_grants().await.unwrap();
+        assert_eq!(kept.len(), usize::from(is_fine));
+    }
+    connections.update(renamed).await.unwrap();
+    let late = agents.save_temporary_grant(new_grant()).await;
+    assert!(matches!(late, Err(StoreError::NotFound)));
+}
+
+#[tokio::test]
 async fn deleting_an_agent_ends_its_grants() {
     let (_test, _connections, agents) = sample().await;
     agents.delete(agent_id(1)).await.unwrap();
@@ -319,7 +454,11 @@ async fn a_temporary_grant_can_be_replaced_and_stopped() {
         until: NOW + Duration::DAY,
         ..grant()
     };
-    agents.save_temporary_grant(longer.clone()).await.unwrap();
+    let new = NewGrant {
+        until: longer.until,
+        ..new_grant()
+    };
+    agents.save_temporary_grant(new).await.unwrap();
     assert_eq!(
         agents.load_temporary_grants().await.unwrap(),
         [Checked::Trusted(longer)]
@@ -374,6 +513,53 @@ async fn levels_start_from_the_environment_and_then_stay() {
     );
 }
 
+#[tokio::test]
+async fn an_agent_used_a_moment_ago_is_not_marked_again() {
+    let (_test, _connections, agents) = sample().await;
+    let used = |at| AgentUse {
+        agent: agent_id(1),
+        at,
+    };
+    let later = NOW + Duration::DAY;
+    // The last two are of callers that read the agent before the first one was written.
+    for at in [later, later + Duration::MINUTE, NOW + Duration::HOUR] {
+        agents.mark_used(used(at)).await.unwrap();
+    }
+    assert_eq!(
+        agents.load_agents().await.unwrap(),
+        [Checked::Trusted(Agent {
+            last_used_at: later,
+            ..agent(1, &[connection_id(1)])
+        })]
+    );
+}
+
+#[tokio::test]
+async fn changing_the_access_of_a_connection_ends_its_grants() {
+    let (_test, connections, agents) = sample().await;
+    connections.set_levels(staging(2)).await.unwrap();
+    let grants = agents.load_temporary_grants().await.unwrap();
+    assert_eq!(grants, [Checked::Trusted(grant())]);
+    connections.set_levels(staging(1)).await.unwrap();
+    assert_eq!(agents.load_temporary_grants().await.unwrap(), []);
+}
+
+#[tokio::test]
+async fn all_grants_can_be_ended_at_once() {
+    let (_test, connections, agents) = sample().await;
+    connections.create(connection(3)).await.unwrap();
+    agents.save(agent(2, &[connection_id(3)])).await.unwrap();
+    let other = NewGrant {
+        agent: agent_id(2),
+        connection: connection(3),
+        ..new_grant()
+    };
+    agents.save_temporary_grant(other).await.unwrap();
+    assert_eq!(agents.load_temporary_grants().await.unwrap().len(), 2);
+    agents.delete_temporary_grants().await.unwrap();
+    assert_eq!(agents.load_temporary_grants().await.unwrap(), []);
+}
+
 /// As after an update of the app that writes the same identity in another way.
 #[tokio::test]
 async fn marking_an_agent_used_keeps_its_identity_as_saved() {
@@ -407,14 +593,14 @@ async fn marking_an_agent_used_ignores_other_agents() {
     ));
     let used = AgentUse {
         agent: agent_id(1),
-        at: NOW,
+        at: NOW + Duration::DAY,
     };
     agents.mark_used(used).await.unwrap();
     test.execute("delete from agents where id = 'unreadable'");
     assert_eq!(
         agents.load_agents().await.unwrap(),
         [Checked::Trusted(Agent {
-            last_used_at: NOW,
+            last_used_at: used.at,
             ..agent(1, &[connection_id(1)])
         })]
     );

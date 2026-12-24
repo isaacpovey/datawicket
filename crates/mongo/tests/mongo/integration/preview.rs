@@ -2,7 +2,7 @@ use std::{sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use datawicket_core::{
-    engine::{EngineError, Gate, Matched, Preview, PreviewRequest, Refusal, RunRequest},
+    engine::{Before, EngineError, Gate, Matched, Preview, PreviewRequest, Refusal, RunRequest},
     operation::{Operation, Risk},
     value::Value,
 };
@@ -28,6 +28,7 @@ impl Playground {
         let request = PreviewRequest {
             operation: self.operation(source).await,
             database: None,
+            before: Before::OnlyReads,
             gate,
         };
         self.session.preview(request).await

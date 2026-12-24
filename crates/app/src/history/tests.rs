@@ -22,6 +22,7 @@ fn runs(world: &World) -> [HistoryEntry; 4] {
         took: Duration::from_millis(42),
         rows: 3,
         outcome: RunOutcome::Succeeded,
+        may_have_changed: false,
     };
     [
         run((1, "select 1 from orders")),

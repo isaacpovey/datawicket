@@ -144,11 +144,14 @@ pub trait Session: Send + Sync {
     /// What this source will do, as far as can be known without running it.
     async fn prepare(&self, source: &str) -> Result<Prepared, EngineError>;
 
-    /// Calls `gate.admit` before every operation it sends to the server.
+    /// Calls `gate.admit` before every operation it sends to the server, for one at a time. Once
+    /// it is admitted, [`RunEvent::Started`] tells about it before the gate is asked about the
+    /// next one, or the run ends.
     async fn run(&self, request: RunRequest) -> Result<RunHandle, EngineError>;
 
     /// Counts and samples what a change would touch. Never changes data.
-    /// Calls `gate.admit` before every query it builds.
+    /// Calls `gate.admit` before every query it builds. Counts nothing for an operation whose
+    /// rows depend on what comes before it.
     async fn preview(&self, request: PreviewRequest) -> Result<Preview, EngineError>;
 
     fn plan_edits(&self, edits: &[RowEdit]) -> Result<Vec<PlannedEdit>, EngineError>;
@@ -182,7 +185,32 @@ pub struct PreviewRequest {
     pub operation: Operation,
     /// As in the [`RunRequest`] it came from.
     pub database: Option<String>,
+    pub before: Before,
     pub gate: Arc<dyn Gate>,
+}
+
+/// What runs before the operation, in the same source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Before {
+    OnlyReads,
+    /// Its rows may be others by then, and a name in it may mean another table.
+    MayChange,
+}
+
+impl Before {
+    pub fn of(earlier: &[Operation]) -> Self {
+        let start = Self::OnlyReads;
+        earlier.iter().fold(start, Self::and_then)
+    }
+
+    /// What comes before the operation after this one.
+    #[must_use]
+    pub fn and_then(self, operation: &Operation) -> Self {
+        match self {
+            Self::OnlyReads if operation.is_plain_read() => Self::OnlyReads,
+            Self::OnlyReads | Self::MayChange => Self::MayChange,
+        }
+    }
 }
 
 pub struct EditRequest {
@@ -320,6 +348,19 @@ pub enum Matched {
     Exact(u64),
     Estimate(u64),
     Unknown,
+    /// Unknown, because of [`Before::MayChange`].
+    DependsOnEarlier,
+}
+
+impl Preview {
+    /// Without any rows to show.
+    pub fn without_rows(matched: Matched) -> Self {
+        Self {
+            matched,
+            columns: vec![],
+            sample: vec![],
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

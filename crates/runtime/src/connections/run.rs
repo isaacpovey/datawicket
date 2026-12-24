@@ -1,11 +1,15 @@
 use std::{future::poll_fn, pin::pin, sync::Arc, time::Duration};
 
 use datawicket_core::{
+    connection::ConnectionId,
     engine::{EngineError, RunEvent, RunHandle, RunRequest, RunSummary, Session},
     operation::Risk,
 };
 use datawicket_store::{History, HistoryEntry, RunOutcome};
-use tokio::{sync::mpsc, time::Instant};
+use tokio::{
+    sync::{broadcast, mpsc},
+    time::Instant,
+};
 use tokio_util::{
     sync::CancellationToken,
     task::{TaskTracker, task_tracker::TaskTrackerToken},
@@ -13,6 +17,7 @@ use tokio_util::{
 
 use super::{
     Clock, Owner, SessionKey,
+    data_change::DataChange,
     usage::{InUse, TabMark, Usage},
 };
 
@@ -26,6 +31,7 @@ pub(super) struct RunLog {
     /// Quitting waits for this, so a run is only in here until it is written down.
     pub work: TaskTracker,
     pub quit: CancellationToken,
+    pub data_changes: broadcast::Sender<ConnectionId>,
 }
 
 /// Sends one source to the engine, passes its events on, and writes down how it went.
@@ -52,6 +58,9 @@ impl Run {
             cancel: request.cancel.clone(),
             tab: self.usage.tab(request.tab),
             read_only: request.read_only,
+            connection: self.key.connection,
+            data_changes: self.log.data_changes.clone(),
+            change: None,
             rows: 0,
             is_cut_off: false,
         };
@@ -67,6 +76,8 @@ impl Run {
                 took: started.elapsed(),
                 rows: relay.rows,
                 outcome: outcome_to_save(&outcome),
+                // It is over before anybody hears how it ended.
+                may_have_changed: relay.change.take().is_some(),
                 ..entry
             };
             let saved = self.log.history.record(entry).await;
@@ -93,6 +104,7 @@ impl Run {
             took: Duration::ZERO,
             rows: 0,
             outcome: RunOutcome::Lost,
+            may_have_changed: false,
         }
     }
 
@@ -171,6 +183,10 @@ struct Relay {
     stop: CancellationToken,
     tab: Arc<TabMark>,
     read_only: bool,
+    connection: ConnectionId,
+    data_changes: broadcast::Sender<ConnectionId>,
+    /// From the first operation on that may change data.
+    change: Option<DataChange>,
     rows: u64,
     /// Whether the reader missed events.
     is_cut_off: bool,
@@ -213,6 +229,16 @@ impl Relay {
             && !self.read_only
         {
             self.tab.set();
+        }
+        if let RunEvent::Started { operation, .. } = event
+            && !operation.is_plain_read()
+            && !self.read_only
+        {
+            let changes = self.data_changes.clone();
+            self.change = Some(DataChange::begin((self.connection, changes)));
+        }
+        if let (RunEvent::OperationDone { .. }, Some(change)) = (event, &self.change) {
+            change.announce();
         }
     }
 }

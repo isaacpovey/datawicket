@@ -1,5 +1,5 @@
 mod endings;
-mod fake_engine;
+pub(crate) mod fake_engine;
 mod history;
 mod idle;
 mod owners;
@@ -8,4 +8,4 @@ mod settings;
 mod sharing;
 mod steps;
 mod storm;
-mod world;
+pub(crate) mod world;

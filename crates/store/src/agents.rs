@@ -7,13 +7,16 @@ use datawicket_core::{
 };
 use rusqlite::{Row, params};
 use serde::Serialize;
-use time::OffsetDateTime;
+use time::{Duration, OffsetDateTime};
 
 use crate::{
     Area, Checked, Store, StoreError,
     column::{Json, Text, Timestamp},
     store::{Scope, require_row_changed},
 };
+
+/// Each write goes to the disk, and an agent can call many times a second.
+const USE_NOTED_AFTER: Duration = Duration::hours(1);
 
 #[derive(Clone)]
 pub struct Agents {
@@ -37,6 +40,12 @@ pub struct AgentUse {
     pub at: OffsetDateTime,
 }
 
+impl Agent {
+    pub fn was_used_long_before(&self, at: OffsetDateTime) -> bool {
+        at - self.last_used_at >= USE_NOTED_AFTER
+    }
+}
+
 struct StoredAgent {
     agent: Agent,
     /// Sealed as the saved text, so a new field in `AgentIdentity` does not break old seals.
@@ -53,16 +62,18 @@ impl Agents {
         self.store.read(load_agents).await
     }
 
-    /// Adds the agent or replaces everything about it, whether or not its seal was good.
+    /// Adds the agent or replaces everything about it, whether or not its seal was good. Ends the
+    /// temporary grants of a blocked agent, and those on connections it no longer sees.
     pub async fn save(&self, agent: Agent) -> Result<(), StoreError> {
         self.store
             .write(&[Area::Agents], move |scope| write_agent(scope, &agent))
             .await
     }
 
+    /// Does nothing when it was marked less than an hour before.
     pub async fn mark_used(&self, used: AgentUse) -> Result<(), StoreError> {
         self.store
-            .write(&[Area::Agents], move |scope| mark_used(scope, used))
+            .write(&[Area::AgentUse], move |scope| mark_used(scope, used))
             .await
     }
 
@@ -177,6 +188,12 @@ pub(crate) fn write_agent(scope: &Scope<'_>, agent: &Agent) -> Result<(), StoreE
     for connection in &agent.connections {
         statement.execute(params![Text(agent.id), Text(connection)])?;
     }
+    // Otherwise they would count again as soon as the access is given back.
+    scope.sql.execute(
+        "delete from temporary_grants where agent_id = ?1 and (?2 or connection_id not in
+             (select connection_id from agent_connections where agent_id = ?1))",
+        params![Text(agent.id), agent.blocked],
+    )?;
     Ok(())
 }
 
@@ -192,6 +209,10 @@ fn mark_used(scope: &Scope<'_>, AgentUse { agent: id, at }: AgentUse) -> Result<
     else {
         return Err(StoreError::Tampered);
     };
+    // Again, because others may have marked it since the caller looked.
+    if !agent.was_used_long_before(at) {
+        return Ok(());
+    }
     let used = Agent {
         last_used_at: at,
         ..agent

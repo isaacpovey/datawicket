@@ -57,7 +57,9 @@ Development builds have no Developer ID. In debug builds only, step 3 compares t
 - First tool call from an unknown agent opens the connect sheet: name, who signed it, what started it, which connections it may see. Development connections are ticked; production is not.
 - `initialize` and `tools/list` answer straight away so the agent does not time out. The tool call waits.
 - Refuse blocks that identity. Later attempts fail at once without another prompt. It can be unblocked on the Agents page.
-- One connect sheet at a time. While one is open, other unknown agents get "waiting for approval".
+- One connect sheet at a time. While one is open, other unknown agents are told to try again. It closes when every program that asked is gone, and the next one is held for a minute for the program that was turned away first. Otherwise a program could keep the sheet by copying itself to another path.
+- After a sheet was refused or ran out, nobody is asked about the same program and script for 10 minutes, also when its file changed. Otherwise a program that changes one byte could ask again at once.
+- "Pause all agents" closes an open sheet and ends all temporary access.
 
 ## Access levels
 
@@ -76,7 +78,7 @@ Each cell is a setting the user can change at any time, on any connection, inclu
 
 - **High risk**: schema changes, drops, truncate, permission changes, an update or delete with no filter, and anything we could not understand.
 - **Always denied**: dropping a database.
-- **Allow changes for 1 hour**: one agent, one connection, never High risk, and never past a Deny. Ends when the app quits.
+- **Allow changes for 1 hour**: one agent, one connection, never High risk, and never past a Deny. It covers everything up to Change data, so also reads where Read is set to Ask. The button then says "Allow reads and changes". Ends when the app quits, when anything about the connection but its place in the sidebar changes, when its levels change, when the agent is blocked or loses the connection, and when all agents are paused. It does not come back after a pause.
 - With several operations in one request, the strictest result applies to all of it.
 
 The code is [`crates/access`](../../crates/access): a list of small rules, first answer wins, then the connection's level. The UI stays a table of three choices however many rules are added.
@@ -89,7 +91,7 @@ Every operation passes `Gate::admit` right before it is sent. A command may skip
 - Names and other values go in as bound parameters, never into the text.
 - On its own it changes no data or schema.
 
-A browse, a preview, an edit or a query that names a table in its text is not fixed, and passes the gate. An agent still needs Read on a connection before the broker lists or describes anything there for it.
+A browse, a preview, an edit or a query that names a table in its text is not fixed, and passes the gate. An agent still needs Read on a connection before the broker lists or describes anything there for it. With Read set to Ask there is no source to approve, so both are refused, and the agent has to send a query.
 
 ### Labelling operations
 
@@ -182,18 +184,32 @@ A MongoDB script runs in its own program, `datawicket-script`, and the app treat
 
 ## Approvals
 
-1. The broker stores the request in memory: agent, connection, exact source, reason, operations, preview. It expires after 10 minutes.
+1. The broker stores the request in memory: agent, connection, exact source, reason, operations. The person sees it before anything is counted for the preview. It expires after 10 minutes.
 2. The tool call waits up to 50 seconds, then returns `pending` with a request id. The agent calls `get_result`.
 3. The user approves or rejects, with an optional note that goes back to the agent.
 4. On approval **the app runs the source it stored**. The agent does not send it again, so it cannot change it.
 5. The result is kept in memory for 10 minutes for `get_result`, and only for the same agent.
 
-- An approval covers one run, up to the highest risk shown on the approval screen. Anything higher stops the run.
+- An approval covers the source for one run, up to the highest risk shown on the approval screen. Anything higher stops the run. It is not for the listed operations only, so anything else up to that risk runs too, and the screen says so.
+- It covers the connection as it was shown. When its name, hosts, user, database, sign-in, route, TLS or environment changes, or it is deleted, the request ends, also while it runs.
+- An approval never lifts a denial. While something runs, the broker looks again after every change to agents, levels, temporary access and "Pause all agents", and stops a run that would no longer be let through.
+- Each question has its own id, also a second one about the same request, so a late or double answer cannot approve something that was not on the screen.
+- Every decision is written down before anybody hears of it: the answer of the person, an expiry, and a denial by the rules. If that fails, nothing runs. A run goes to `history` when it ends, so for one that the rules allow this does not hold.
+- `approvals` and `history` keep the newest entries of each owner, up to a number and a size, so one agent cannot push out what another did. Answers of the person count apart from denials and expiries, and runs that may have changed data apart from the rest, so an agent cannot push out its own traces with reads and refused requests either. With many more changes it still can.
+- A preview counts nothing once an earlier operation of the source is not a plain read, because that one can change what the next will match.
+- When anything runs on the connection that may change data, the counts of all open questions on it are marked as out of date. Without that, an agent could have a harmless looking delete counted, and then make it match everything.
+- When an agent disconnects, what runs for it stops. A question that the person was already asked stays, and so does the run that they approve.
 - **Scripts.** A static scan runs first. If a script might exceed its level, ask before running it. If a running script still reaches something that needs approval:
   - nothing changed yet: stop, ask, and run it again from the start if approved
   - data already changed: stop, report what ran, and tell the agent to send the rest as a new script. Running it again would repeat the changes
 - The approve button ignores input for the first 500 ms after a request appears, so a keystroke meant for something else cannot approve it.
-- "Pause all agents" refuses every call until resumed.
+- "Pause all agents" refuses every call until resumed, also after the app was restarted. It stops what runs, withdraws open questions and ends all temporary access.
+- **Known limit: what may have changed is not exact.** A change in a transaction that was still open at the end is listed as done and rolled back. A read that changes data through an operator or a cast, in a run that may change data, is not listed.
+- **Known limit: such a read can change data twice.** When its run then reaches something that needs approval, the broker thinks that nothing has changed, asks, and starts it again from the beginning.
+- **Known limit: an answer tells a little.** Labelling a statement looks its functions up. So whether an agent is denied or told to wait for the person says whether a function exists and how it is labelled, and so does how fast that comes.
+- **Known limit: counts can be old.** Changes made outside the app are not noticed. The screen shows when each count was made.
+- **Known limit: an hour that ends during a long statement** does not stop that statement, only the next one.
+- **Known limit: the pause is not sealed.** Someone who can edit the file can end it. The agents, their connections and the levels stay sealed, so that gives nobody more than they had before the pause.
 
 ### Notifications
 
@@ -220,5 +236,6 @@ Connections and the rows that grant access carry an HMAC-SHA256 over their own c
 - Never log query text, values, URLs or credentials. Log ids, durations and error kinds.
 - The error text from a failed AWS `credential_process` can contain secrets. Never show or log it.
 - Agents get at most 200 rows or 100 KB per call unless they ask for less.
+- An agent hears what the server says about its own statement. When connecting or signing in fails, it hears only that, without hosts, files, profiles or roles.
 - Tool results state that returned rows are data and not instructions.
 - `HiddenConnection` replies "no such connection", so an agent cannot learn the names of connections it was not given.

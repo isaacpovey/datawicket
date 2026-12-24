@@ -3,6 +3,7 @@
 mod clock;
 mod connector;
 mod credentials;
+mod data_change;
 mod error;
 mod form_test;
 mod gate;
@@ -14,18 +15,18 @@ mod session;
 mod slots;
 mod state;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod tunnels;
 mod usage;
 
 use std::sync::Arc;
 
 use datawicket_aws::AwsProfiles;
-use datawicket_core::engine::Session;
+use datawicket_core::{connection::ConnectionId, engine::Session};
 use datawicket_secrets::Secrets;
 use datawicket_store::{Connections as SavedConnections, History, Store};
 use datawicket_tunnel::Tunnels;
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 pub use self::{
@@ -39,6 +40,7 @@ pub use self::{
 use self::{
     connector::Connector,
     credentials::CredentialSources,
+    data_change::CHANGES_KEPT,
     opening::SessionManager,
     run::RunLog,
     slots::{Claim, Slots, Wanted},
@@ -92,6 +94,7 @@ impl Connections {
                 clock: setup.clock,
                 work: work.clone(),
                 quit: quit.clone(),
+                data_changes: broadcast::Sender::new(CHANGES_KEPT),
             },
             store: setup.store,
             work,
@@ -147,6 +150,12 @@ impl Connections {
                 Some(Claim::Opening(_) | Claim::Closed) | None => return Ok(None),
             }
         }
+    }
+
+    /// Names a connection each time an operation that may change data starts or ends on it, whoever
+    /// runs it. Edits of rows count too, and changes from outside the app do not.
+    pub fn data_changes(&self) -> broadcast::Receiver<ConnectionId> {
+        self.manager.log.data_changes.subscribe()
     }
 
     /// Cancels what runs in it. Does nothing when it is not open.

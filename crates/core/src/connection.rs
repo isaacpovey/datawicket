@@ -60,6 +60,18 @@ pub struct Connection {
     pub tls: Tls,
 }
 
+impl Connection {
+    /// Where it is in the sidebar says nothing about where it leads.
+    pub fn is_same_apart_from_its_place(&self, other: &Self) -> bool {
+        let moved = Self {
+            folder: other.folder,
+            position: other.position,
+            ..self.clone()
+        };
+        moved == *other
+    }
+}
+
 /// What the user typed. `options` keeps engine-specific URL parameters
 /// (`replicaSet`, `readPreference`, `search_path`) without teaching core about them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -81,11 +81,7 @@ impl Scripts {
 }
 
 fn unknown() -> Preview {
-    Preview {
-        matched: Matched::Unknown,
-        columns: vec![],
-        sample: vec![],
-    }
+    Preview::without_rows(Matched::Unknown)
 }
 
 /// Reads some of the documents and counts them all. `None` when a script cannot say it.

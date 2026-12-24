@@ -16,7 +16,7 @@ use datawicket_core::{
         AgentId, Connection, ConnectionId, EngineId, Environment, HostPort, Route, SignIn, TabId,
         Target, Tls,
     },
-    engine::{EngineError, Limits, RunEvent, RunRequest, RunSummary, Session},
+    engine::{Engine, EngineError, Limits, RunEvent, RunRequest, RunSummary, Session},
 };
 use datawicket_secrets::{KeychainSealer, MemorySecrets};
 use datawicket_store::{Connections as SavedConnections, OpenStore, Store};
@@ -147,6 +147,12 @@ impl Drop for FakeTunnel {
 
 impl World {
     pub async fn new() -> Self {
+        let server = Arc::new(FakeServer::new());
+        let engine = Arc::new(FakeEngine::new(Arc::clone(&server)));
+        Self::with((server, engine)).await
+    }
+
+    pub async fn with((server, engine): (Arc<FakeServer>, Arc<dyn Engine>)) -> Self {
         let folder = TempDir::new().unwrap();
         let path = folder.path().join("datawicket.db");
         let secrets = Arc::new(MemorySecrets::default());
@@ -162,14 +168,13 @@ impl World {
         };
         fs::write(&files.config, AWS_CONFIG).unwrap();
         fs::write(&files.credentials, "").unwrap();
-        let server = Arc::new(FakeServer::new());
         let tunnels = Arc::new(FakeTunnels::default());
         let clock = Arc::new(TestClock {
             start: Instant::now(),
             slept: Mutex::default(),
         });
         let setup = ConnectionSetup {
-            engines: EngineRegistry::new(vec![Arc::new(FakeEngine::new(Arc::clone(&server)))]),
+            engines: EngineRegistry::new(vec![engine]),
             store: store.clone(),
             secrets: secrets.clone(),
             aws: AwsProfiles::in_files(files),

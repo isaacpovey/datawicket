@@ -9,6 +9,7 @@ integration = []
 
 [dependencies]
 async-trait.workspace = true
+datawicket-access.workspace = true
 datawicket-aws.workspace = true
 datawicket-core.workspace = true
 datawicket-secrets.workspace = true
@@ -16,12 +17,15 @@ datawicket-store.workspace = true
 datawicket-tunnel.workspace = true
 futures-util = { workspace = true, features = ["std"] }
 secrecy.workspace = true
+serde.workspace = true
 thiserror.workspace = true
 time.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "time"] }
 tokio-util = { workspace = true, features = ["rt"] }
+uuid.workspace = true
 
 [dev-dependencies]
+datawicket-mongo.workspace = true
 datawicket-postgres.workspace = true
 rusqlite.workspace = true
 tempfile.workspace = true
