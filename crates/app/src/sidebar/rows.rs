@@ -2,6 +2,7 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use datawicket_core::connection::{ConnectionId, FolderId};
 use datawicket_store::Item;
+use datawicket_ui::EnvironmentTag;
 use gpui::SharedString;
 
 use super::objects::{Contents, Object};
@@ -62,6 +63,19 @@ pub enum Note {
     Failed(SharedString),
 }
 
+impl Note {
+    pub fn text(&self) -> &'static str {
+        match self {
+            Self::Loading => "Loading…",
+            Self::Empty => "Nothing in it yet",
+            Self::NeedsAwsSignIn => "Sign in to AWS",
+            Self::Failed(_) => "Not listed. Try again",
+        }
+    }
+}
+
+pub const CHANGED_OUTSIDE: &str = "Changed outside DataWicket";
+
 /// Stays the same when the rows around it change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RowKey {
@@ -83,6 +97,26 @@ impl Row {
             Self::Note { connection, .. } => RowKey::Note(*connection),
             Self::ChangedOutside(id) => RowKey::ChangedOutside(*id),
         }
+    }
+
+    /// For a screen reader, which text that is only drawn does not reach.
+    pub fn name(&self, saved: &SavedTree) -> Option<SharedString> {
+        Some(match self {
+            Self::Folder(FolderRow { name, fold, .. }) => match fold {
+                Fold::Open => format!("{name}, open folder").into(),
+                Fold::Collapsed => format!("{name}, closed folder").into(),
+            },
+            Self::Connection { id, .. } => {
+                let face = &saved.connection(*id)?.face;
+                format!("{}, {}", face.name, EnvironmentTag(face.environment).word()).into()
+            }
+            Self::Object { object, .. } => match &object.estimated_rows {
+                Some(rows) => format!("{}, about {rows} rows", object.name).into(),
+                None => object.name.clone(),
+            },
+            Self::Note { note, .. } => note.text().into(),
+            Self::ChangedOutside(_) => CHANGED_OUTSIDE.into(),
+        })
     }
 }
 
@@ -305,6 +339,52 @@ activity
             estimated_rows: None,
         };
         Contents::Listed(names.iter().map(object).collect())
+    }
+
+    #[test]
+    fn every_row_has_a_name_for_a_screen_reader() {
+        let saved = tree(SAVED);
+        let Item::Connection(connection) = named(&saved, "activity") else {
+            panic!("activity is a connection");
+        };
+        let folder = |fold| {
+            Row::Folder(FolderRow {
+                id: FolderId::generate(),
+                depth: 0,
+                name: "shop".into(),
+                connections: 2,
+                fold,
+            })
+        };
+        let object = |estimated_rows| Row::Object {
+            connection,
+            depth: 1,
+            object: Object {
+                path: ["orders".to_owned()].into(),
+                kind: ObjectKind::Table,
+                name: "orders".into(),
+                full_name: "public.orders".into(),
+                estimated_rows,
+            },
+        };
+        let note = |note| Row::Note {
+            connection,
+            depth: 1,
+            note,
+        };
+        let id = connection;
+        let cases = [
+            (folder(Fold::Open), "shop, open folder"),
+            (folder(Fold::Collapsed), "shop, closed folder"),
+            (Row::Connection { id, depth: 0 }, "activity, dev"),
+            (object(Some("90k".into())), "orders, about 90k rows"),
+            (object(None), "orders"),
+            (note(Note::Empty), "Nothing in it yet"),
+            (Row::ChangedOutside(id), "Changed outside DataWicket"),
+        ];
+        for (row, name) in cases {
+            assert_eq!(row.name(&saved).as_deref(), Some(name));
+        }
     }
 
     #[test]

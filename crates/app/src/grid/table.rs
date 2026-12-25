@@ -5,7 +5,8 @@ use datawicket_ui::{ActiveTokens, Tokens, code_text};
 use gpui::{
     AnyElement, AnyView, App, BackgroundExecutor, Context, Div, EventEmitter, FontWeight,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement,
-    Pixels, Stateful, Styled, Window, div, prelude::FluentBuilder, px, transparent_black,
+    Pixels, SharedString, Stateful, Styled, Window, div, prelude::FluentBuilder, px,
+    transparent_black,
 };
 use gpui_component::table::{Column as TableColumn, TableDelegate, TableState};
 
@@ -418,6 +419,14 @@ impl TableDelegate for Rows {
             )
             .map(|place| self.painted(cell, (place, cx.tokens())))
             .into_any_element()
+    }
+
+    fn cell_label(&self, row: usize, position: usize, _: &App) -> Option<SharedString> {
+        let Some(column) = position.checked_sub(ROW_NUMBERS) else {
+            return Some(self.marks.row_number(row).into());
+        };
+        let value = self.rows.get(row)?.get(column).unwrap_or(&Value::Null);
+        Some(nested_text(value, self.nested))
     }
 }
 
