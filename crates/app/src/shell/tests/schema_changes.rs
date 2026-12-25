@@ -1,5 +1,7 @@
 //! What the sidebar lists after a script changed the tables.
 
+use std::{cell::RefCell, rc::Rc};
+
 use datawicket_core::{connection::ConnectionId, engine::EngineError};
 
 use super::{
@@ -7,7 +9,10 @@ use super::{
     search::names_of,
     *,
 };
-use crate::sidebar::{person, tests::Status};
+use crate::{
+    palette::{KnownNames, SchemaChanged},
+    sidebar::{person, tests::Status},
+};
 
 const SAVED: &str = "
 shop/
@@ -28,6 +33,22 @@ impl Opened<'_> {
         let ran = self.database.sources().len();
         self.cx.simulate_keystrokes("cmd-enter");
         self.wait_for(|it| it.database.sources().len(), &(ran + 1));
+    }
+
+    /// Which connections may have other tables now, from here on.
+    fn follow_changes(&mut self) -> Rc<RefCell<Vec<ConnectionId>>> {
+        let changes = Rc::<RefCell<Vec<_>>>::default();
+        let seen = Rc::clone(&changes);
+        let names = self
+            .shell
+            .read_with(self.cx, |shell, _| shell.services.names.clone());
+        self.cx.update(|_, cx| {
+            let follow = move |_: Entity<KnownNames>, SchemaChanged(id): &_, _: &mut App| {
+                seen.borrow_mut().push(*id)
+            };
+            cx.subscribe(&names, follow).detach();
+        });
+        changes
     }
 
     fn catalogs_on_their_way(&mut self) -> usize {
@@ -87,6 +108,24 @@ fn a_list_on_its_way_from_before_the_change_is_asked_for_again(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn changes_while_it_is_listing_make_it_list_once_more(cx: &mut TestAppContext) {
+    let (mut it, orders) = open_with(&["carts", "customers"], cx);
+    let changes = it.follow_changes();
+    it.database.holds_catalog.send_replace(true);
+    for (ran, tables) in [["baskets"], ["orders"], ["returns"]].iter().enumerate() {
+        it.has_tables(tables);
+        it.run_on(orders, "call rename_a_table");
+        it.wait_for(|_| changes.borrow().len(), &(ran + 1));
+        it.wait_for(Opened::catalogs_on_their_way, &1);
+    }
+    assert_eq!(*it.database.catalogs_asked.lock().unwrap(), 2);
+    it.database.holds_catalog.send_replace(false);
+    it.wait_for(|it| it.rows()[2].clone(), &"  - returns".to_owned());
+    it.cx.run_until_parked();
+    assert_eq!(*it.database.catalogs_asked.lock().unwrap(), 3);
+}
+
+#[gpui::test]
 fn a_connection_that_closes_meanwhile_is_not_opened_again(cx: &mut TestAppContext) {
     let (mut it, orders) = open_with(&["carts", "customers"], cx);
     it.has_tables(&["baskets"]);
@@ -113,12 +152,36 @@ fn a_connection_that_is_lost_meanwhile_keeps_its_list(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_server_that_does_not_list_its_tables_again_says_why(cx: &mut TestAppContext) {
+fn a_list_that_cannot_be_refreshed_stays_and_its_connection_says_why(cx: &mut TestAppContext) {
     let (mut it, orders) = open_with(&["carts", "customers"], cx);
+    let before = it.rows();
     let refused = EngineError::Unsupported("tables".to_owned());
     *it.database.catalog_fails.lock().unwrap() = Some(refused);
     it.run_on(orders, "call rename_carts");
-    it.wait_for(|it| it.rows()[2].starts_with("  (Failed"), &true);
+    it.wait_for(|it| matches!(it.statuses()[0], Status::Failed(_)), &true);
+    assert_eq!(it.rows(), before);
+
+    // Return on the connection tries again.
+    it.cx.simulate_keystrokes("cmd-0 up up enter");
+    it.wait_for(|it| *it.database.catalogs_asked.lock().unwrap(), &3);
+    it.cx.run_until_parked();
+    assert!(matches!(it.statuses()[0], Status::Failed(_)));
+    assert_eq!(it.rows().len(), before.len());
+
+    *it.database.catalog_fails.lock().unwrap() = None;
+    it.cx.simulate_keystrokes("enter");
+    it.wait_for(|it| it.statuses()[0].clone(), &Status::Open);
+    assert_eq!(it.rows().len(), before.len());
+}
+
+#[gpui::test]
+fn a_first_list_that_fails_says_why_in_its_place(cx: &mut TestAppContext) {
+    let mut it = open("activity", cx);
+    let refused = EngineError::Unsupported("tables".to_owned());
+    *it.database.catalog_fails.lock().unwrap() = Some(refused);
+    it.cx.simulate_keystrokes("down enter");
+    it.wait_for(|it| it.rows().last().unwrap().starts_with("(Failed"), &true);
+    assert_eq!(it.statuses(), [Status::Open]);
 }
 
 #[gpui::test]

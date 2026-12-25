@@ -2,7 +2,10 @@ use datawicket_core::connection::ConnectionId;
 use datawicket_store::Item;
 use gpui::Context;
 
-use super::{Sidebar, link::SignIn};
+use super::{
+    Sidebar,
+    link::{SignIn, Work},
+};
 use crate::console::sentence;
 
 impl Sidebar {
@@ -20,7 +23,7 @@ impl Sidebar {
             .services
             .bridge
             .run((self.services.sign_in_to_aws)(profile));
-        link.work = Some(cx.spawn(async move |sidebar, cx| {
+        link.work = Some(Work::new(cx.spawn(async move |sidebar, cx| {
             let reason = match signing_in.await {
                 Ok(Ok(())) => {
                     return sidebar
@@ -33,13 +36,14 @@ impl Sidebar {
             sidebar
                 .update(cx, |sidebar, cx| sidebar.sign_in_failed((id, &reason), cx))
                 .unwrap_or(());
-        }));
+        })));
         self.state_changed(cx);
     }
 
     fn sign_in_failed(&mut self, (id, reason): (ConnectionId, &str), cx: &mut Context<Self>) {
         if let Some(link) = self.links.get_mut(&id) {
             link.sign_in = SignIn::Failed(sentence(reason).into());
+            link.work = None;
         }
         self.state_changed(cx);
     }

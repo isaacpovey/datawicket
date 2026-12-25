@@ -36,6 +36,8 @@ pub struct FakeDatabase {
     /// it was cancelled.
     pub is_slow: watch::Sender<bool>,
     pub catalog: Mutex<Vec<CatalogObject>>,
+    /// How often it was asked for the catalog.
+    pub catalogs_asked: Mutex<usize>,
     /// Why it does not answer about the catalog.
     pub catalog_fails: Mutex<Option<EngineError>>,
     /// While it is set, answers about the catalog stay on their way.
@@ -376,6 +378,7 @@ impl Session for FakeSession {
     }
 
     async fn catalog(&self) -> Result<Vec<CatalogObject>, EngineError> {
+        *self.database.catalogs_asked.lock().unwrap() += 1;
         let catalog = self.database.catalog.lock().unwrap().clone();
         released(&self.database.holds_catalog).await;
         match self.database.catalog_fails.lock().unwrap().clone() {

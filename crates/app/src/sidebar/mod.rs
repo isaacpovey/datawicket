@@ -46,7 +46,7 @@ pub use self::{
 };
 use self::{
     landing::Zone,
-    link::{Link, SignIn, Status},
+    link::{Link, SignIn, Status, Work},
     listing::{follow_listing, list},
     objects::Contents,
     rename::Renaming,
@@ -54,7 +54,7 @@ use self::{
 };
 use crate::{
     connection_form::Subject,
-    console::{SHOWN_AFTER, sentence},
+    console::SHOWN_AFTER,
     palette::{OpenAs, SchemaChanged},
     saved_tree::SavedTree,
     services::Services,
@@ -165,13 +165,16 @@ impl Sidebar {
         let Some(link) = self.links.get_mut(&id) else {
             return;
         };
-        if !matches!(link.contents, Some(Contents::Listed(_))) {
+        if !matches!(
+            link.contents,
+            Some(Contents::Listed(_) | Contents::Outdated(..))
+        ) {
             link.contents = Some(Contents::Loading);
         }
         link.sign_in = SignIn::NotAsked;
         link.asked = Some(Instant::now());
         let listing = self.services.bridge.run(list(connections, id));
-        link.work = Some(follow_listing((id, listing), cx));
+        link.work = Some(Work::new(follow_listing((id, listing), cx)));
         cx.spawn(async move |sidebar, cx| {
             cx.background_executor().timer(SHOWN_AFTER).await;
             sidebar.update(cx, Self::state_changed).unwrap_or(());

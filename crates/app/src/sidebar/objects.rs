@@ -12,7 +12,21 @@ pub enum Contents {
     NeedsAwsSignIn,
     WaitingForBrowser,
     Listed(Vec<Object>),
+    /// From before a change, because listing it again failed.
+    Outdated(Vec<Object>, SharedString),
     Failed(SharedString),
+}
+
+impl Contents {
+    /// A failure never takes a list away.
+    pub fn instead_of(self, before: Option<Self>) -> Self {
+        match (before, self) {
+            (Some(Self::Listed(objects) | Self::Outdated(objects, _)), Self::Failed(reason)) => {
+                Self::Outdated(objects, reason)
+            }
+            (_, now) => now,
+        }
+    }
 }
 
 /// A table, view or collection.

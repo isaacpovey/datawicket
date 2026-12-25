@@ -1,11 +1,12 @@
-use std::{ops::Range, sync::Arc};
+use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc};
 
 use datawicket_core::catalog::{CatalogObject, ObjectKind, ObjectRef};
-use gpui::{Modifiers, point, px};
+use gpui::{App, Entity, Modifiers, point, px};
 
 use super::*;
 use crate::{
-    complete::sql::tests::shop,
+    complete::{Stale, sql::tests::shop},
+    palette::{KnownNames, SchemaChanged},
     playground::Layout,
     test_world::{connection, script_connection},
     tree::Tree,
@@ -249,6 +250,45 @@ fn names_are_fetched_again_when_a_script_is_left_for_another_database(cx: &mut T
     let before = known(open.cx).unwrap();
     open.choose_database("activity");
     wait_until(open.cx, |cx| !Arc::ptr_eq(&known(cx).unwrap(), &before));
+}
+
+/// What it changed by then is there, and nobody hears how it ends.
+#[gpui::test]
+fn a_change_is_announced_when_its_script_is_left_behind(cx: &mut TestAppContext) {
+    fn change_environment(open: &mut Open<'_>) {
+        open.change_environment(Environment::Staging);
+    }
+    fn switch(open: &mut Open<'_>) {
+        open.switch_to(open.world.connections[1].id);
+    }
+    fn close(open: &mut Open<'_>) {
+        open.cx.update(|window, _| window.remove_window());
+    }
+    for leave in [change_environment, switch, close] {
+        let world = world();
+        let mut open = open(&world, "update orders; wait", cx);
+        let console = open.console.clone();
+        open.run_all();
+        wait_until(open.cx, |cx| {
+            console.read_with(cx, |console, _| console.stale == Stale::Everything)
+        });
+        let names = console.read_with(open.cx, |console, _| console.services.names.clone());
+        let changed = Rc::<RefCell<Vec<_>>>::default();
+        let seen = Rc::clone(&changed);
+        open.cx.update(|_, cx| {
+            let follow = move |_: Entity<KnownNames>, SchemaChanged(id): &_, _: &mut App| {
+                seen.borrow_mut().push(*id)
+            };
+            cx.subscribe(&names, follow).detach();
+        });
+        leave(&mut open);
+        let Open {
+            console: last, cx, ..
+        } = open;
+        TestAppContext::update(cx, |_| drop((console, last)));
+        TestAppContext::run_until_parked(cx);
+        assert_eq!(*changed.borrow(), [world.connections[0].id]);
+    }
 }
 
 #[gpui::test]

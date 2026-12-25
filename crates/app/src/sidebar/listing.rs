@@ -5,7 +5,7 @@ use tokio_util::task::AbortOnDropHandle;
 
 use super::{
     Sidebar,
-    link::person,
+    link::{Work, person},
     objects::{Contents, objects},
 };
 use crate::console::sentence;
@@ -20,27 +20,37 @@ pub enum Listing {
 
 impl Sidebar {
     /// After a change to what is in a connection. The rows stay until the answer is here. An answer
-    /// that is on its way already can be from before the change, so nobody waits for it any more.
+    /// that is on its way already can be from before the change, so it is asked for once more after
+    /// that one. Asking anew for each change would show nothing while they keep coming.
     pub fn list_again(&mut self, id: ConnectionId, cx: &Context<Self>) {
-        let connections = self.services.connections.clone();
         let link = self.links.get_mut(&id);
-        if let Some(link) = link.filter(|link| link.shows_what_is_there()) {
-            let listing = self.services.bridge.run(list_again(connections, id));
-            link.work = Some(follow_listing((id, listing), cx));
+        let Some(link) = link.filter(|link| link.shows_what_is_there()) else {
+            return;
+        };
+        if let Some(work) = &mut link.work {
+            work.is_outdated = true;
+            return;
         }
+        let connections = self.services.connections.clone();
+        let listing = self.services.bridge.run(list_again(connections, id));
+        link.work = Some(Work::new(follow_listing((id, listing), cx)));
     }
 
     fn finish_listing(&mut self, (id, listing): (ConnectionId, Listing), cx: &mut Context<Self>) {
-        if let Some(link) = self.links.get_mut(&id) {
-            let before = link.contents.take();
-            link.contents = match listing {
-                Listing::Finished(contents) => Some(contents),
-                Listing::NotOpened => None,
-                Listing::ClosedMeanwhile => before.filter(|it| *it != Contents::Loading),
-            };
-            link.work = None;
-        }
+        let Some(link) = self.links.get_mut(&id) else {
+            return;
+        };
+        let before = link.contents.take();
+        link.contents = match listing {
+            Listing::Finished(contents) => Some(contents.instead_of(before)),
+            Listing::NotOpened => None,
+            Listing::ClosedMeanwhile => before.filter(|it| *it != Contents::Loading),
+        };
+        let work = link.work.take();
         self.state_changed(cx);
+        if work.is_some_and(|work| work.is_outdated) {
+            self.list_again(id, cx);
+        }
     }
 }
 

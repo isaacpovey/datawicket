@@ -16,9 +16,24 @@ pub struct Link {
     /// When it last started to open.
     pub asked: Option<Instant>,
     pub sign_in: SignIn,
-    /// Opening, or signing in to AWS. Dropping it gives up.
-    pub work: Option<Task<()>>,
+    pub work: Option<Work>,
     _changes: Task<()>,
+}
+
+/// Opening, listing, or signing in to AWS. Dropping it gives up.
+pub struct Work {
+    /// What is in the connection changed after this began to list it.
+    pub is_outdated: bool,
+    _steps: Task<()>,
+}
+
+impl Work {
+    pub fn new(steps: Task<()>) -> Self {
+        Self {
+            is_outdated: false,
+            _steps: steps,
+        }
+    }
 }
 
 /// Signing in to AWS, which happens in the browser.
@@ -61,7 +76,15 @@ impl Link {
         match &self.sign_in {
             SignIn::Waiting => Status::WaitingForBrowser,
             SignIn::Failed(reason) => Status::Failed(reason.clone()),
-            SignIn::NotAsked => status(&self.state.borrow(), self.progress()),
+            SignIn::NotAsked => match (
+                status(&self.state.borrow(), self.progress()),
+                &self.contents,
+            ) {
+                (Status::Open, Some(Contents::Outdated(_, reason))) => {
+                    Status::Failed(format!("This list may be out of date. {reason}").into())
+                }
+                (status, _) => status,
+            },
         }
     }
 
