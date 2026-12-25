@@ -13,6 +13,7 @@ use gpui::{
     App, AppContext, AsyncWindowContext, Context, ListAlignment, ListState, SharedString,
     WeakEntity, Window, px,
 };
+use gpui_component::input::Rope;
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -57,6 +58,12 @@ pub enum Scope {
     /// What is selected, or else the statement under the cursor.
     Statement,
     Everything,
+}
+
+#[derive(Debug, Clone)]
+pub struct Asked {
+    wanted: Wanted,
+    revision: u64,
 }
 
 /// Everything that was decided when somebody pressed Run.
@@ -106,10 +113,19 @@ impl Console {
         if self.work.as_ref().is_some_and(Work::is_export) {
             return;
         }
-        let Some(plan) = self.plan(scope, cx) else {
+        self.run_asked(self.asked(scope, cx), (window, cx));
+    }
+
+    pub(super) fn run_asked(
+        &mut self,
+        asked: Asked,
+        (window, cx): (&mut Window, &mut Context<Self>),
+    ) {
+        let Some(plan) = self.plan(asked.clone(), cx) else {
             return;
         };
         self.end_work(cx);
+        self.unstarted = Some(asked);
         let (access, cancel) = (plan.access, plan.cancel.clone());
         let steps = cx.spawn_in(window, async move |console, cx| {
             let ended = follow(&console, plan, cx).await;
@@ -127,8 +143,7 @@ impl Console {
         cx.notify();
     }
 
-    fn plan(&self, scope: Scope, cx: &Context<Self>) -> Option<Plan> {
-        let link = self.link.as_ref()?;
+    fn asked(&self, scope: Scope, cx: &App) -> Asked {
         let editor = self.editor.read(cx);
         let wanted = match (scope, editor.selected_range()) {
             (Scope::Everything, _) => Wanted::Exactly(0..editor.text().len()),
@@ -137,13 +152,27 @@ impl Console {
             }
             (Scope::Statement, selected) => Wanted::Exactly(selected),
         };
+        Asked {
+            wanted,
+            revision: self.revision,
+        }
+    }
+
+    /// What was asked for and has not started, unless the text is another one by now.
+    pub(super) fn still_wanted(&self) -> Option<Asked> {
+        let asked = self.unstarted.clone()?;
+        (asked.revision == self.revision).then_some(asked)
+    }
+
+    fn plan(&self, asked: Asked, cx: &App) -> Option<Plan> {
+        let link = self.link.as_ref()?;
         Some(Plan {
             engine: Arc::clone(&self.connection(cx)?.engine),
             database: link.database.clone(),
-            wanted,
+            wanted: asked.wanted,
             access: link.access,
             question: Question::about((link.access, link.connection.environment)),
-            revision: self.revision,
+            revision: asked.revision,
             cancel: link.runner.cancellation(),
         })
     }
@@ -159,6 +188,7 @@ impl Console {
     pub(super) fn end_work(&mut self, cx: &mut App) {
         self.work = None;
         self.problem = None;
+        self.unstarted = None;
         self.exported = None;
         if let Some(shown) = &mut self.shown
             && shown.finished.is_none()
@@ -189,6 +219,7 @@ impl Console {
         (event, ran): (RunEvent, &Ran),
         (window, cx): (&mut Window, &mut Context<Self>),
     ) {
+        self.unstarted = None;
         if let RunEvent::Started { operation, .. } = &event
             && may_change_names((operation, ran.returns))
         {
@@ -414,23 +445,29 @@ async fn find(
     (console, plan): (&WeakEntity<Console>, &Plan),
     cx: &mut AsyncWindowContext,
 ) -> Result<Source, NotRun> {
-    let text = console
-        .read_with(cx, |console, cx| console.text(cx).clone())
-        .or(Err(NotRun::Declined))?;
+    let text = unchanged_text((console, plan), cx)?;
     let (engine, wanted) = (Arc::clone(&plan.engine), plan.wanted.clone());
     let found = cx
         .background_spawn(async move { find_source(engine.as_ref(), &text, wanted) })
         .await;
-    let revision = console
-        .read_with(cx, |console, _| console.revision)
-        .or(Err(NotRun::Declined))?;
-    if revision != plan.revision {
-        return Err(Problem::text_changed().into());
-    }
+    unchanged_text((console, plan), cx)?;
     found.map_err(|nothing| match nothing {
         NoSource::Blank => NotRun::Declined,
         NoSource::TooLong => Problem::too_long().into(),
     })
+}
+
+/// What is wanted is a range, which may not exist in any other text.
+fn unchanged_text(
+    (console, plan): (&WeakEntity<Console>, &Plan),
+    cx: &AsyncWindowContext,
+) -> Result<Rope, NotRun> {
+    console
+        .read_with(cx, |console, cx| {
+            (console.revision == plan.revision).then(|| console.text(cx).clone())
+        })
+        .or(Err(NotRun::Declined))?
+        .ok_or_else(|| Problem::text_changed().into())
 }
 
 fn with_runner<T>(

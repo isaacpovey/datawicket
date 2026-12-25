@@ -1,10 +1,5 @@
-use datawicket_ui::{
-    ActiveTokens, Button, ButtonKind, EmptyState, ErrorState, IconName, SegmentedControl,
-};
-use gpui::{
-    AnyElement, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, div, px,
-};
+use datawicket_ui::{ActiveTokens, Button, ButtonKind, EmptyState, IconName, SegmentedControl};
+use gpui::{AnyElement, Context, Div, Entity, IntoElement, ParentElement, Styled, div, px};
 use gpui_component::menu::DropdownMenu;
 
 use super::{Console, Page, Shown, export::Subject, result_view::export_item, words::grouped};
@@ -112,16 +107,7 @@ impl Shown {
         has_tabs.then_some(tabs)
     }
 
-    pub(super) fn script_page(&self) -> Option<AnyElement> {
-        if self.page == Page::Errors {
-            let failure = self.failure.clone()?;
-            let error = ErrorState::new(failure.title, failure.message).severity(failure.severity);
-            let page = div().id("errors").size_full().overflow_y_scroll();
-            return Some(page.p(px(12.)).child(error).into_any_element());
-        }
-        let Page::Value(position) = self.page else {
-            return None;
-        };
+    pub(super) fn value_page(&self, position: usize) -> Option<AnyElement> {
         match self.script.as_ref()?.named.get(position) {
             Some(named) => Some(named.documents.clone().into_any_element()),
             None => self

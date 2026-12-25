@@ -14,6 +14,8 @@ pub struct Problem {
     pub title: SharedString,
     pub message: SharedString,
     pub severity: Severity,
+    /// The AWS profile that has to be signed in to first.
+    pub expired_profile: Option<String>,
 }
 
 impl Problem {
@@ -60,12 +62,39 @@ impl Problem {
         )
     }
 
+    pub fn not_signed_in((profile, reason): (&str, &str)) -> Self {
+        Self {
+            expired_profile: Some(profile.to_owned()),
+            ..Self::failed("Could not sign in to AWS", sentence(reason))
+        }
+    }
+
+    pub fn nothing_ran_again() -> Self {
+        Self::needs_attention(
+            "Nothing ran again",
+            "You are signed in to AWS. Press Run when you are ready.",
+        )
+    }
+
+    fn session_expired(profile: &str) -> Self {
+        Self {
+            expired_profile: Some(profile.to_owned()),
+            ..Self::needs_attention(
+                "Your AWS session has expired",
+                format!("Sign in to the profile {profile} to go on."),
+            )
+        }
+    }
+
     pub fn of_run(error: &RunError) -> Self {
         let error = match error {
             RunError::Connection(error) => error,
             RunError::ConnectionChanged => return Self::connection_changed(),
             RunError::NoAnswer => return Self::no_answer(),
         };
+        if let Some(profile) = error.expired_profile() {
+            return Self::session_expired(profile);
+        }
         match error {
             ConnectionError::Engine(error) => of_engine(error),
             ConnectionError::Store(_)
@@ -108,6 +137,7 @@ impl Problem {
             title: title.into(),
             message: message.into(),
             severity: Severity::Failed,
+            expired_profile: None,
         }
     }
 
@@ -134,10 +164,7 @@ fn of_engine(error: &EngineError) -> Problem {
                 .unwrap_or_default();
             Problem::failed("The run failed", cut(message) + &code)
         }
-        EngineError::AwsSessionExpired { profile } => Problem::needs_attention(
-            "Your AWS session has expired",
-            format!("Run “aws sso login --profile {profile}”, then run this again."),
-        ),
+        EngineError::AwsSessionExpired { profile } => Problem::session_expired(profile),
         EngineError::Lost => Problem::failed(
             "The connection was lost",
             "It is not known whether the database finished this. The next run connects again.",
