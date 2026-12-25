@@ -363,12 +363,18 @@ impl DataView {
         cx.notify();
     }
 
-    fn finish_signing_in(&mut self, signed_in: Result<(), String>, (window, cx): InWindow<'_, '_>) {
+    pub(super) fn finish_signing_in(
+        &mut self,
+        signed_in: Result<(), String>,
+        (window, cx): InWindow<'_, '_>,
+    ) {
         self.signing_in = None;
         cx.notify();
         match signed_in {
             Ok(()) => self.try_again((window, cx)),
             Err(reason) => {
+                // Its answer would only say again that the session has expired.
+                self.reading = None;
                 self.trouble = Some(Trouble::failed("Could not sign in to AWS", &reason));
             }
         }

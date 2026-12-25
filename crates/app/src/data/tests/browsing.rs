@@ -126,6 +126,26 @@ fn a_sign_in_to_aws_can_be_cancelled_and_started_again(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn a_failed_sign_in_to_aws_is_not_hidden_by_an_earlier_question(cx: &mut TestAppContext) {
+    let world = world(Environment::Development, 30);
+    *world.database.refuses.lock().unwrap() = Some(EngineError::AwsSessionExpired {
+        profile: "reader".to_owned(),
+    });
+    let mut it = open(world, table("orders"), cx);
+    it.wait_for(|view| view.trouble.is_some());
+    let failed = Err("nobody signed in".to_owned());
+    it.act(|view, (window, cx)| {
+        view.refresh((window, cx));
+        view.finish_signing_in(failed, (window, cx));
+    });
+    // Time for the answer to come.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    it.cx.run_until_parked();
+    let remedy = it.read(|view, _| view.trouble.clone().unwrap().remedy);
+    assert_eq!(remedy, Some(Remedy::LoadAgain));
+}
+
+#[gpui::test]
 fn a_filter_that_fails_can_be_changed(cx: &mut TestAppContext) {
     let mut it = open_orders(30, cx);
     *it.world.database.rows.refuses.lock().unwrap() = Some(EngineError::Driver("no".to_owned()));

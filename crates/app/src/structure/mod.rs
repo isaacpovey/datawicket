@@ -197,7 +197,6 @@ impl Structure {
             })
             .unwrap_or(());
         });
-        self.signing_in = None;
         self.loading = Some(Loading {
             started: Instant::now(),
             _work: work,
@@ -288,18 +287,13 @@ impl Structure {
         let signing_in = (self.services.sign_in_to_aws)(profile.to_owned());
         let signing_in = self.services.bridge.run(signing_in);
         let work = cx.spawn_in(window, async move |view, cx| {
-            let reason = match signing_in.await {
-                Ok(Ok(())) => None,
-                Ok(Err(error)) => Some(error.to_string()),
-                Err(panic) => Some(panic.to_string()),
+            let signed_in = match signing_in.await {
+                Ok(result) => result.map_err(|error| error.to_string()),
+                Err(panic) => Err(panic.to_string()),
             };
-            view.update_in(cx, |view, window, cx| match reason {
-                None => view.load((window, cx)),
-                Some(reason) => {
-                    view.signing_in = None;
-                    view.trouble = Some(Trouble::failed("Could not sign in to AWS", &reason));
-                    cx.notify();
-                }
+            // The tab may be closed by now.
+            view.update_in(cx, |view, window, cx| {
+                view.finish_signing_in(signed_in, (window, cx));
             })
             .unwrap_or(());
         });
@@ -310,6 +304,23 @@ impl Structure {
     fn cancel_sign_in(&mut self, cx: &mut Context<Self>) {
         self.signing_in = None;
         cx.notify();
+    }
+
+    fn finish_signing_in(
+        &mut self,
+        signed_in: Result<(), String>,
+        (window, cx): (&mut Window, &mut Context<Self>),
+    ) {
+        self.signing_in = None;
+        cx.notify();
+        match signed_in {
+            Ok(()) => self.load((window, cx)),
+            Err(reason) => {
+                // Its answer would only say again that the session has expired.
+                self.loading = None;
+                self.trouble = Some(Trouble::failed("Could not sign in to AWS", &reason));
+            }
+        }
     }
 
     /// What is on the page when it has the source, or else what the server makes of the table.

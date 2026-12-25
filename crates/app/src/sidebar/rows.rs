@@ -219,7 +219,7 @@ impl<'a, F: Fn(ConnectionId) -> Option<&'a Contents>> Listing<'a, F> {
 
     fn connection_rows(&self, id: ConnectionId, at: Place) -> Vec<Row> {
         let below = (self.contents)(id)
-            .map(|contents| self.object_rows((id, at.depth), contents))
+            .map(|contents| self.object_rows((id, at), contents))
             .unwrap_or_default();
         if !at.is_in_a_match && below.is_empty() {
             return vec![];
@@ -233,9 +233,10 @@ impl<'a, F: Fn(ConnectionId) -> Option<&'a Contents>> Listing<'a, F> {
 
     fn object_rows(
         &self,
-        (connection, depth): (ConnectionId, usize),
+        (connection, at): (ConnectionId, Place),
         contents: &Contents,
     ) -> Vec<Row> {
+        let depth = at.depth;
         let note = match contents {
             Contents::Listed(objects) if !objects.is_empty() => {
                 return objects
@@ -254,8 +255,8 @@ impl<'a, F: Fn(ConnectionId) -> Option<&'a Contents>> Listing<'a, F> {
             Contents::WaitingForBrowser => Note::WaitingForBrowser,
             Contents::Failed(reason) => Note::Failed(reason.clone()),
         };
-        // It would match every filter, and so keep its connection on screen.
-        match self.filter.is_empty() {
+        // It says nothing that a filter could match, so it must not keep its connection on screen.
+        match at.is_in_a_match {
             true => vec![Row::Note {
                 connection,
                 depth,
@@ -450,12 +451,18 @@ activity
     }
 
     #[test]
-    fn a_filter_hides_what_has_no_name() {
-        let rows = listed(&Case {
-            filter: "activity",
-            open: Some(("activity", Contents::Loading)),
-            ..Case::default()
-        });
-        assert_eq!(rows, ["activity"]);
+    fn a_note_stays_with_a_connection_that_matches_and_does_not_keep_another() {
+        let filtered = |filter| {
+            listed(&Case {
+                filter,
+                open: Some(("activity", Contents::WaitingForBrowser)),
+                ..Case::default()
+            })
+        };
+        assert_eq!(filtered("activity"), ["activity", "(WaitingForBrowser)"]);
+        assert_eq!(
+            filtered("archive"),
+            ["v shop 2", "  v old 1", "    archive"]
+        );
     }
 }
