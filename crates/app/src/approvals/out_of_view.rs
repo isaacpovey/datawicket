@@ -3,11 +3,16 @@
 
 use std::ops::Range;
 
+use datawicket_ui::ActiveTokens;
 use gpui::{
-    Context, Div, InteractiveElement, ParentElement, Stateful, Styled, Window, div, px, text,
+    AnyElement, Context, Div, InteractiveElement, IntoElement, ListState, ParentElement, Stateful,
+    Styled, Window, canvas, div, px, text,
 };
 
-use super::{parts::Part, request::Request};
+use super::{
+    parts::Part,
+    request::{Request, Stage},
+};
 use crate::console::count;
 
 /// On either side of the view. Each is laid out again for every frame.
@@ -42,20 +47,33 @@ impl Side {
     }
 }
 
+/// The parts that the list draws. One that was never measured is not among them.
+fn in_view((list, parts): (&ListState, usize)) -> Range<usize> {
+    let first = list.logical_scroll_top().item_ix.min(parts);
+    let is_in_view = |index: &usize| list.item_is_below_viewport(*index) == Some(false);
+    let drawn = (first..parts).take_while(is_in_view).count();
+    first..first + drawn
+}
+
 impl Request {
+    pub(super) fn parts_in_view(&self) -> Range<usize> {
+        in_view((&self.list, self.parts.len()))
+    }
+
     /// Has no height, so nothing of it is seen or clicked.
     pub(super) fn out_of_view(
         &self,
-        side: Side,
+        (side, in_view): (Side, &Range<usize>),
         (window, cx): (&Window, &Context<Self>),
     ) -> Option<Stateful<Div>> {
         if !window.is_a11y_active() {
             return None;
         }
-        let (parts, beyond) = side.nearest(self.parts_out_of_view(side));
-        // The rows of a result have the keyboard, which can only be in one place.
-        let parts = parts.filter(|index| self.parts.get(*index) != Some(&Part::Ending));
-        let parts = parts.map(|index| self.part(index, cx));
+        let (parts, beyond) = side.nearest(match side {
+            Side::Above => 0..in_view.start,
+            Side::Below => in_view.end..self.parts.len(),
+        });
+        let parts = parts.map(|index| self.unseen_part(index, cx));
         let left_out = side.left_out(beyond).map(|words| text!(words));
         let (id, first, last) = match side {
             Side::Above => ("above the view", left_out, None),
@@ -71,25 +89,37 @@ impl Request {
         Some(content.children(first).children(parts).children(last))
     }
 
-    fn parts_out_of_view(&self, side: Side) -> Range<usize> {
-        let all = 0..self.parts.len();
-        if self.list.viewport_bounds().size.height == px(0.) {
-            return 0..0;
-        }
-        match side {
-            Side::Above => {
-                let is_above = |index: &usize| self.list.item_is_above_viewport(*index);
-                0..all
-                    .take_while(|index| is_above(index) == Some(true))
-                    .count()
+    fn unseen_part(&self, index: usize, cx: &Context<Self>) -> AnyElement {
+        match (self.parts.get(index), &self.stage) {
+            // The rows of a result have the keyboard, which can only be in one place.
+            (Some(Part::Ending), Stage::Ended(ending)) => {
+                ending.headline(cx.tokens()).into_any_element()
             }
-            Side::Below => {
-                // It does not know yet where those are that are far below.
-                let is_below = |index: &usize| self.list.item_is_below_viewport(*index);
-                let below = all.rev().take_while(|index| is_below(index) != Some(false));
-                self.parts.len() - below.count()..self.parts.len()
-            }
+            _ => self.part(index, cx),
         }
+    }
+
+    /// Comes after the list. What is in view is only known once the list is laid out, and until
+    /// then it counts as it was before.
+    pub(super) fn look_at_view(
+        &self,
+        assumed: Range<usize>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let (list, parts, request) = (self.list.clone(), self.parts.len(), cx.weak_entity());
+        canvas(
+            move |_, window, cx| {
+                if !window.is_a11y_active() || in_view((&list, parts)) == assumed {
+                    return;
+                }
+                // What changes while a window is drawn would not be drawn again. An error means
+                // that the request is gone.
+                cx.defer(move |cx| request.update(cx, |_, cx| cx.notify()).unwrap_or(()));
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .size_0()
     }
 }
 

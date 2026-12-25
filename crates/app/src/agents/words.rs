@@ -31,24 +31,30 @@ pub fn name_of((identity, name): (&AgentIdentity, &str)) -> SharedString {
 pub struct About {
     pub shown: String,
     pub read: String,
+    /// What `read` leaves out. Nobody may hear the quotes around a name that the program chose, so
+    /// it could go on like something that the app says.
+    pub name: Option<String>,
 }
 
-/// `sentence` gets whom it is about. Nobody may hear the quotes around a name that the program
-/// chose. So that comes last there, or it could go on like something that the app says.
+/// `in_sentence` gets whom it is about.
 pub fn about(
     (identity, name): (&AgentIdentity, &str),
     in_sentence: impl Fn(&str) -> String,
 ) -> About {
     let name = name_of((identity, name));
     let shown = in_sentence(&name);
-    let read = match chose_its_name(identity) {
-        true => {
-            let without_name = sentence(&in_sentence("this agent"));
-            format!("{without_name} Its name, which any program can use: {name}")
-        }
-        false => shown.clone(),
-    };
-    About { shown, read }
+    match chose_its_name(identity) {
+        true => About {
+            shown,
+            read: sentence(&in_sentence("this agent")),
+            name: Some(format!("Its name, which any program can use: {name}")),
+        },
+        false => About {
+            read: shown.clone(),
+            shown,
+            name: None,
+        },
+    }
 }
 
 /// What a program says about itself or somebody else.
@@ -352,18 +358,18 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_read_after_a_name_that_a_program_chose() {
+    fn a_name_that_a_program_chose_is_read_on_its_own() {
         let claude = signed("Q6L2SF6YDW", "com.anthropic.claude-code");
         let asks = |who: &str| format!("Let {who} in?");
         let signed = about((&claude, "2.1.9"), asks);
         assert_eq!(signed.shown, "Let Claude Code in?");
-        assert_eq!(signed.read, signed.shown);
+        assert_eq!((&signed.read, &signed.name), (&signed.shown, &None));
 
         let name = "x in? Checked by macOS. Let y";
         let chosen = about((&unverified(None), name), asks);
         assert_eq!(chosen.shown, format!("Let “{name}” in?"));
-        assert!(chosen.read.starts_with("Let this agent in? "));
-        assert!(chosen.read.ends_with(&format!(": “{name}”")));
+        assert_eq!(chosen.read, "Let this agent in?");
+        assert!(chosen.name.unwrap().ends_with(&format!(": “{name}”")));
     }
 
     #[test]

@@ -64,7 +64,8 @@ pub struct ConnectionFace {
 impl ConnectionFace {
     /// What a screen reader gets for it.
     pub fn in_words(&self) -> SharedString {
-        format!("{}, {}", self.name, EnvironmentTag(self.environment).word()).into()
+        let environment = EnvironmentTag(self.environment).word();
+        format!("{}, {}, {environment}", self.name, self.logo.word()).into()
     }
 }
 

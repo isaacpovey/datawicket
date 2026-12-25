@@ -13,8 +13,9 @@ use datawicket_ui::{
 };
 use gpui::{
     AnyElement, App, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, Stateful, StatefulInteractiveElement, Styled, Text, Window,
-    accesskit::Role, div, list, px, text,
+    ParentElement, Pixels, Render, Stateful, StatefulInteractiveElement, Styled, Text, Window,
+    accesskit::{Action, Role},
+    div, list, px, text,
 };
 use time::OffsetDateTime;
 
@@ -36,6 +37,8 @@ use crate::{
     console::danger_of,
     search_list::Step,
 };
+
+const MARGIN: Pixels = px(20.);
 
 impl Request {
     fn returns(&self) -> Returns {
@@ -97,7 +100,12 @@ impl Request {
                     .child(div().flex_1())
                     .children(left),
             )
-            .child(read_as(("who asks", asks.read), title(asks.shown)))
+            .child(
+                // The task holds names from the statement, which could pass for the agent's.
+                div()
+                    .children(asks.name.map(|name| read_as(("agent", name), div())))
+                    .child(read_as(("who asks", asks.read), title(asks.shown))),
+            )
             .child(self.reason(tokens))
     }
 
@@ -314,7 +322,18 @@ impl Request {
 
     pub(super) fn part(&self, index: usize, cx: &Context<Self>) -> AnyElement {
         let tokens = cx.tokens();
-        let row = |above: f32| div().id(("part", index)).pt(px(above));
+        // The list does not count margins of its own when it tells where a part is.
+        let row = |above: f32| {
+            let row = div().id(("part", index));
+            let row = match index {
+                0 => row.pt(px(above) + MARGIN),
+                _ => row.pt(px(above)),
+            };
+            match index + 1 == self.parts.len() {
+                true => row.pb(MARGIN),
+                false => row,
+            }
+        };
         let part = self.parts.get(index);
         let row = match part {
             None => row(0.),
@@ -342,6 +361,11 @@ impl Request {
         row.into_any_element()
     }
 
+    fn open(&self, (window, cx): (&mut Window, &mut Context<Self>)) {
+        super::show_in_main_window(self.id(), cx);
+        window.remove_window();
+    }
+
     fn open_in_main_window(&self, cx: &Context<Self>) -> Stateful<Div> {
         let words = format!("Open in {APP_NAME}");
         div()
@@ -352,10 +376,17 @@ impl Request {
             .cursor_pointer()
             .text_color(cx.tokens().accent)
             .child(words)
-            .on_click(cx.listener(|request, _, window, cx| {
-                super::show_in_main_window(request.id(), cx);
-                window.remove_window();
-            }))
+            .on_click(cx.listener(|request, _, window, cx| request.open((window, cx))))
+            // Otherwise GPUI clicks where the link would be, and out of view that is a button.
+            .on_a11y_action(Action::Click, {
+                let request = cx.weak_entity();
+                move |_, window, cx| {
+                    // An error means that the request is gone.
+                    request
+                        .update(cx, |request, cx| request.open((window, cx)))
+                        .unwrap_or(());
+                }
+            })
     }
 }
 
@@ -411,8 +442,9 @@ impl Render for Request {
         self.look_above((window, cx));
         let room = self.list.viewport_bounds().size.height;
         self.source.update(cx, |source, _| source.fit(room));
-        let above = self.out_of_view(Side::Above, (window, cx));
-        let below = self.out_of_view(Side::Below, (window, cx));
+        let in_view = self.parts_in_view();
+        let above = self.out_of_view((Side::Above, &in_view), (window, cx));
+        let below = self.out_of_view((Side::Below, &in_view), (window, cx));
         let part = cx.processor(|request: &mut Self, index, _, cx| request.part(index, cx));
         let line = cx.tokens().line;
         let footer = self.footer((window, cx)).map(|footer| {
@@ -436,13 +468,12 @@ impl Render for Request {
             .line_height(px(20.))
             .children(above)
             .child(
-                div().flex_1().min_h_0().child(
-                    list(self.list.clone(), part)
-                        .size_full()
-                        .px(px(24.))
-                        .py(px(20.)),
-                ),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(list(self.list.clone(), part).size_full().px(px(24.))),
             )
+            .child(self.look_at_view(in_view, cx))
             .children(below)
             .children(footer)
     }

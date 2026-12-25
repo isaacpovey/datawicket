@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     approvals::{ending::Words, request::Place},
-    test_world::{connection, press_at_once, programs::signed},
+    test_world::{connection, press_at_once, programs::signed, screen_reader::said},
 };
 
 /// The same request on the page and in the small window, at once.
@@ -194,4 +194,32 @@ fn the_keys_reach_everything_in_a_low_window(cx: &mut TestAppContext) {
         cx.simulate_keystrokes("pageup");
         cx.debug_bounds("heading").is_some()
     });
+}
+
+/// What a screen reader gets, from top to bottom, but for the time.
+fn read_out((height, cx): (f32, &mut VisualTestContext)) -> Vec<String> {
+    cx.simulate_resize(size(px(460.), px(height)));
+    cx.run_until_parked();
+    let read = said(cx).into_iter();
+    read.filter(|words| !words.starts_with("Expires")).collect()
+}
+
+/// A part can start between where the list ends and where it says that it ends.
+#[gpui::test]
+fn a_low_window_reads_the_same_as_a_high_one(cx: &mut TestAppContext) {
+    let world = staging();
+    prepare(cx);
+    let services = world.services(cx);
+    let _run = world.helper_runs("call clear_orders");
+    let [_, (_, mut window)] = in_both_windows(&services, cx);
+    window.simulate_accessibility_activation();
+    look_at_it(&mut window);
+    let all = read_out((900., &mut window));
+    let place = |words: &str| all.iter().position(|it| it.starts_with(words)).unwrap();
+    assert!(place("Line 1") < place("Take care"));
+    assert!(place("Take care") < place("Open in"));
+    assert!(place("Open in") < place("Reject"));
+    for height in (200_u16..520).step_by(4) {
+        assert_eq!(read_out((height.into(), &mut window)), all, "{height}");
+    }
 }

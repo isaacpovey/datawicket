@@ -6,7 +6,7 @@ use datawicket_runtime::{AgentResult, Change, ChangeEnding, Changes, DenyReason,
 use datawicket_ui::{ActiveTokens, Tokens, Tone, code_text};
 use gpui::{
     AnyElement, App, AppContext, Div, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Pixels, StatefulInteractiveElement, Styled, Window, div, px, text,
+    ParentElement, Pixels, StatefulInteractiveElement, Styled, Text, Window, div, px, text,
 };
 
 use super::words::plain;
@@ -238,20 +238,30 @@ impl Ending {
 
     pub fn view(&self, cx: &App) -> AnyElement {
         let tokens = cx.tokens();
-        let sets = self
-            .sets
-            .iter()
-            .map(|(label, grid)| boxed((label, grid.clone().into_any_element()), tokens));
+        let sets = self.sets.iter().enumerate().map(|(index, (label, grid))| {
+            let label = text!(id = ("set", index), label.clone());
+            boxed((label, grid.clone().into_any_element()), tokens)
+        });
         let values = self
             .values
             .iter()
-            .map(|(label, value)| boxed((label, value.clone().into_any_element()), tokens));
+            .enumerate()
+            .map(|(index, (label, value))| {
+                let label = text!(id = ("value", index), label.clone());
+                boxed((label, value.clone().into_any_element()), tokens)
+            });
         let printed = (!self.lines.is_empty()).then(|| {
             code_text(div())
                 .id("printed")
                 .max_h(SET_HEIGHT)
                 .overflow_y_scroll()
-                .children(self.lines.iter().cloned().map(|line| div().child(line)))
+                .children(
+                    self.lines
+                        .iter()
+                        .cloned()
+                        .enumerate()
+                        .map(|(index, line)| div().child(text!(id = ("line", index), line))),
+                )
         });
         div()
             .flex()
@@ -262,7 +272,11 @@ impl Ending {
                 self.changes
                     .iter()
                     .cloned()
-                    .map(|change| div().text_color(tokens.muted).child(change)),
+                    .enumerate()
+                    .map(|(index, change)| {
+                        let change = text!(id = ("change", index), change);
+                        div().text_color(tokens.muted).child(change)
+                    }),
             )
             .children(sets)
             .children(values)
@@ -270,7 +284,7 @@ impl Ending {
             .into_any_element()
     }
 
-    fn headline(&self, tokens: &Tokens) -> Div {
+    pub(super) fn headline(&self, tokens: &Tokens) -> Div {
         let (color, background) = self.words.tone.colors(tokens);
         div()
             .p(px(14.))
@@ -286,12 +300,12 @@ impl Ending {
     }
 }
 
-fn boxed((label, content): (&str, AnyElement), tokens: &Tokens) -> Div {
+fn boxed((label, content): (Text, AnyElement), tokens: &Tokens) -> Div {
     div()
         .flex()
         .flex_col()
         .gap(px(6.))
-        .child(div().text_color(tokens.muted).child(label.to_owned()))
+        .child(div().text_color(tokens.muted).child(label))
         .child(
             div()
                 .h(SET_HEIGHT)

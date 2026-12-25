@@ -12,7 +12,7 @@ use gpui::{
 
 use super::titles::several_changes;
 use crate::{
-    agents::{in_order, visible},
+    agents::{in_order, quoted_in_full, visible},
     console::grouped,
     grid::{Alignment, alignment, cell_text, is_no_value},
 };
@@ -113,24 +113,45 @@ fn note((shown, left_out): (usize, usize)) -> String {
 #[derive(Clone, Copy)]
 struct Place<'a> {
     row: usize,
+    /// As it is named to a screen reader, which is not told what somebody else called it before
+    /// what the app says.
     column: &'a str,
     /// When a column has two values.
-    time: Option<&'static str>,
+    time: Option<Time>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Time {
+    Now,
+    After(Turn),
+}
+
+/// What becomes of one value in a column that changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    Same,
+    Changed,
+}
+
+impl Time {
+    fn in_words(self) -> &'static str {
+        match self {
+            Self::Now => "now",
+            Self::After(Turn::Same) => "after, the same",
+            Self::After(Turn::Changed) => "after, changed",
+        }
+    }
 }
 
 impl Place<'_> {
     fn in_words(self, value: Option<&Value>) -> String {
-        let time = self.time.map(|time| format!(", {time}"));
-        let place = format!(
-            "Row {}, {}{}",
-            self.row,
-            self.column,
-            time.unwrap_or_default()
-        );
+        let time = self.time.map(|time| format!(", {}", time.in_words()));
+        let place = format!("Row {}{}", self.row, time.unwrap_or_default());
+        let column = self.column;
         match value {
-            None => format!("{place}, nothing there"),
-            Some(Value::Null) => format!("{place}, no value: {}", shown_value(&Value::Null)),
-            Some(value) => format!("{place}: {}", shown_value(value)),
+            None => format!("{place}, nothing in {column}"),
+            Some(Value::Null) => format!("{place}, no value in {column}"),
+            Some(value) => format!("{place}, {column}: {}", shown_value(value)),
         }
     }
 }
@@ -197,7 +218,7 @@ fn table((chosen, preview): (&Chosen, &Preview), tokens: &Tokens) -> Stateful<Di
             .border_t_1()
             .child(number(Some(index + 1), tokens))
             .children(widths.iter().flat_map(|(column, width)| {
-                let name = visible(&preview.columns[column.0].name);
+                let name = column_in_words(&preview.columns[column.0], column.1);
                 cells((*column, (index + 1, &name), row), tokens)
                     .into_iter()
                     .map(|cell| cell.min_w(*width))
@@ -241,6 +262,14 @@ fn beside_name((column, fate): (&PreviewColumn, Fate)) -> String {
             let type_name = column.types.first().map(|it| visible(&it.name));
             type_name.unwrap_or_default()
         }
+    }
+}
+
+fn column_in_words(column: &PreviewColumn, fate: Fate) -> String {
+    let name = quoted_in_full(&column.name);
+    match (fate, beside_name((column, fate))) {
+        (Fate::Stays, type_name) if !type_name.is_empty() => format!("{name}, {type_name}"),
+        (Fate::Stays | Fate::Changes, _) => name,
     }
 }
 
@@ -299,14 +328,15 @@ fn cells(
 ) -> Vec<Stateful<Div>> {
     let before = row.before.get(column);
     let after = row.after.as_ref().and_then(|after| after.get(column));
-    let value = |time: Option<&'static str>, it: Option<&Value>| {
+    let value = |time: Option<Time>, it: Option<&Value>| {
         let place = Place {
             row: number,
             column: name,
             time,
         };
         let it = it.filter(|value| !is_no_value(value));
-        let id = format!("{number} {column} {}", time.unwrap_or_default());
+        let time = time.map(Time::in_words).unwrap_or_default();
+        let id = format!("{number} {column} {time}");
         read_as(
             (SharedString::from(id), place.in_words(it)),
             value(it, tokens),
@@ -315,12 +345,16 @@ fn cells(
     match fate {
         Fate::Stays => vec![value(None, before.or(after))],
         Fate::Changes => {
-            let after_that = value(Some(AFTER), after);
-            let after_that = match before == after {
-                true => after_that,
-                false => after_that.bg(tokens.green_background),
+            let turn = match before == after {
+                true => Turn::Same,
+                false => Turn::Changed,
             };
-            vec![value(Some(NOW), before), after_that]
+            let after_that = value(Some(Time::After(turn)), after);
+            let after_that = match turn {
+                Turn::Same => after_that,
+                Turn::Changed => after_that.bg(tokens.green_background),
+            };
+            vec![value(Some(Time::Now), before), after_that]
         }
     }
 }
@@ -409,21 +443,26 @@ mod tests {
     fn a_value_is_read_after_where_it_is() {
         let place = |time| Place {
             row: 2,
-            column: "status",
+            column: "“status”",
             time,
         };
         let text = |text: &str| Some(Value::Text(text.into()));
         for (time, value, expected) in [
-            (None, text("open"), "Row 2, status: open"),
-            (Some(NOW), text("open"), "Row 2, status, now: open"),
+            (None, text("open"), "Row 2, “status”: open"),
+            (Some(Time::Now), text("open"), "Row 2, now, “status”: open"),
             (
-                Some(AFTER),
+                Some(Time::After(Turn::Changed)),
                 text("a\u{200b}b"),
-                "Row 2, status, after: a<U+200B>b",
+                "Row 2, after, changed, “status”: a<U+200B>b",
             ),
-            (None, text("null"), "Row 2, status: null"),
-            (None, Some(Value::Null), "Row 2, status, no value: null"),
-            (None, None, "Row 2, status, nothing there"),
+            (
+                Some(Time::After(Turn::Same)),
+                text("open"),
+                "Row 2, after, the same, “status”: open",
+            ),
+            (None, text("null"), "Row 2, “status”: null"),
+            (None, Some(Value::Null), "Row 2, no value in “status”"),
+            (None, None, "Row 2, nothing in “status”"),
         ] {
             assert_eq!(place(time).in_words(value.as_ref()), expected);
         }

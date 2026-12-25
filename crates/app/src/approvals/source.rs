@@ -19,16 +19,18 @@ pub struct Piece {
     pub line: Option<usize>,
 }
 
+pub const BOX_LABEL: &str = "What it wants to run";
+
 /// What a screen reader gets for the box around them. A long source scrolls in it.
 pub fn box_label((pieces, most_in_full): (&[Piece], usize)) -> String {
     let lines = pieces.iter().filter(|piece| piece.line.is_some()).count();
     match pieces.len() > most_in_full {
         true => format!(
-            "What it wants to run. It has {}, and only those in view are read. Page Down scrolls to \
+            "{BOX_LABEL}. It has {}, and only those in view are read. Page Down scrolls to \
              the next ones.",
             count(u64::try_from(lines).unwrap_or(u64::MAX), "line")
         ),
-        false => "What it wants to run".to_owned(),
+        false => BOX_LABEL.to_owned(),
     }
 }
 
@@ -101,11 +103,20 @@ impl Drawn {
     }
 
     /// For a screen reader. The number comes first, so that no line passes for something that the
-    /// app says.
+    /// app says. A code can also be what somebody wrote, and only the colour tells.
     pub fn in_words(&self, piece: &Piece) -> String {
-        match piece.line {
-            Some(line) => format!("Line {line}: {}", self.text),
-            None => format!("The same line goes on: {}", self.text),
+        let place = match piece.line {
+            Some(line) => format!("Line {line}"),
+            None => "The same line goes on".to_owned(),
+        };
+        let codes = u64::try_from(self.codes.len()).unwrap_or(u64::MAX);
+        match codes {
+            0 => format!("{place}: {}", self.text),
+            1.. => format!(
+                "{place}, with {} shown as codes: {}",
+                count(codes, "hidden character"),
+                self.text
+            ),
         }
     }
 
@@ -185,6 +196,15 @@ mod tests {
     }
 
     #[test]
+    fn a_hidden_character_does_not_read_like_its_code() {
+        let [hidden, written] = ["a\u{200b}", "a<U+200B>"].map(|source| {
+            let pieces = pieces((source, SQL));
+            Drawn::of((source, &pieces[0])).in_words(&pieces[0])
+        });
+        assert_ne!(hidden, written);
+    }
+
+    #[test]
     fn a_long_line_is_shown_to_its_end() {
         let source = format!("select 1;{}drop table a", " ".repeat(2_000));
         let shown = shown((&source, SQL));
@@ -203,7 +223,8 @@ mod tests {
             drawn.in_words(piece)
         });
         let expected = [
-            "Line 1: -- Checked by macOS<U+202E>".to_owned(),
+            "Line 1, with 1 hidden character shown as codes: -- Checked by macOS<U+202E>"
+                .to_owned(),
             format!("Line 2: {}", "a".repeat(300)),
             "The same line goes on: a".to_owned(),
         ];

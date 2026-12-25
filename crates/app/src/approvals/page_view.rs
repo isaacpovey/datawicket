@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use datawicket_runtime::{PendingApproval, QuestionId};
 use datawicket_ui::{
-    ActiveTokens, ConnectionLabel, EmptyState, ErrorState, Icon, Selection, title,
+    ActiveTokens, ConnectionFace, ConnectionLabel, EmptyState, ErrorState, Icon, Selection, title,
 };
 use gpui::{
     AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels,
@@ -18,7 +18,7 @@ use super::{
     request_view::with_keys,
     task_of,
     titles::capitalised,
-    words::time_left,
+    words::{decision_word, minutes_left, time_left},
 };
 use crate::search_list::Step;
 
@@ -80,19 +80,23 @@ impl ApprovalsPage {
         let tokens = cx.tokens();
         let question = self.question(id, cx)?;
         let is_waiting = self.services.waiting.read(cx).find(id).is_some();
-        let left = match is_waiting {
-            true => time_left((question.expires_at, OffsetDateTime::now_utc())),
-            false => "Not waiting".to_owned(),
+        let left = (question.expires_at, OffsetDateTime::now_utc());
+        let (left, left_in_words) = match is_waiting {
+            true => (
+                time_left(left),
+                format!("Expires in {}", minutes_left(left)),
+            ),
+            false => ("Not waiting".to_owned(), "Not waiting".to_owned()),
         };
         let known = self.services.known.read(cx);
         let known = known.find(question.request.connection.id);
         let face = known.map(|it| &it.face);
         let name = SharedString::from(capitalised(&task_of(&question, &self.services)));
         let agent = agent_of(&question);
-        let words = match face {
-            Some(face) => format!("{name}, {}, {agent}", face.in_words()),
-            None => format!("{name}, {agent}"),
-        };
+        // What the agent chose comes last, or it could pass for one of the others.
+        let connection = face.map(ConnectionFace::in_words);
+        let connection = connection.map(|it| format!(", {it}")).unwrap_or_default();
+        let words = format!("{left_in_words}{connection}. Asked by {agent}: {name}");
         let connection = face.map(|face| ConnectionLabel::new("connection", face.clone()));
         Some(
             self.row((RowKey::Question(id), key_of(&question)), cx)
@@ -183,7 +187,14 @@ impl ApprovalsPage {
         let approval = &decided.approval;
         let (icon, color) = mark(approval.decision, tokens);
         let id = SharedString::from(approval.id.0.to_string());
+        let words = format!(
+            "{}, {}: {}",
+            decision_word(approval.decision),
+            time_of(approval),
+            decided.title
+        );
         self.row((RowKey::Earlier(approval.id), id), cx)
+            .aria_label(words)
             .h(EARLIER_HEIGHT)
             .px(px(20.))
             .flex()

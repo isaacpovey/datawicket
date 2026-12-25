@@ -4,15 +4,15 @@ use datawicket_core::engine::Language;
 use datawicket_ui::{ActiveTokens, code_text, read_as};
 use gpui::{
     AnyElement, App, AppContext, Context, Div, HighlightStyle, InteractiveElement, IntoElement,
-    ListAlignment, ListState, ParentElement, Pixels, Render, StatefulInteractiveElement, Styled,
-    StyledText, Task, WeakEntity, Window, accesskit::Role, canvas, combine_highlights, div, list,
-    px, text,
+    ListAlignment, ListState, ParentElement, Pixels, Render, SharedString,
+    StatefulInteractiveElement, Styled, StyledText, Task, WeakEntity, Window, accesskit::Role,
+    canvas, combine_highlights, div, list, px, text,
 };
 use gpui_component::{ActiveTheme, highlighter::SyntaxHighlighter};
 
 use super::{
     colors::colors,
-    source::{Drawn, Piece, box_label, pieces},
+    source::{BOX_LABEL, Drawn, Piece, box_label, pieces},
 };
 use crate::search_list::Step;
 
@@ -48,14 +48,17 @@ pub enum Reading {
 struct Highlighted {
     source: String,
     pieces: Vec<Piece>,
+    label: SharedString,
     /// The text is never taken from it.
     colors: Option<SyntaxHighlighter>,
 }
 
 impl Highlighted {
     fn new((source, language): (String, Option<Language>)) -> Self {
+        let pieces = pieces((&source, language));
         Self {
-            pieces: pieces((&source, language)),
+            label: box_label((&pieces, MOST_IN_FULL)).into(),
+            pieces,
             colors: colors((&source, language)),
             source,
         }
@@ -247,8 +250,8 @@ impl SourceView {
 impl Render for SourceView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = cx.tokens();
-        let pieces = self.shown.as_ref().map(|shown| shown.pieces.as_slice());
-        let label = box_label((pieces.unwrap_or_default(), MOST_IN_FULL));
+        let label = self.shown.as_ref().map(|shown| shown.label.clone());
+        let label = label.unwrap_or_else(|| BOX_LABEL.into());
         let frame = |content: Div| {
             code_text(content)
                 .id("source")

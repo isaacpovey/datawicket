@@ -372,7 +372,10 @@ activity
         let cases = [
             (folder(Fold::Open), "shop, open folder"),
             (folder(Fold::Collapsed), "shop, closed folder"),
-            (Row::Connection { id, depth: 0 }, "activity, dev"),
+            (
+                Row::Connection { id, depth: 0 },
+                "activity, PostgreSQL, dev",
+            ),
             (object(Some("90k".into())), "orders, about 90k rows"),
             (object(None), "orders"),
             (note(Note::Empty), "Nothing in it yet"),

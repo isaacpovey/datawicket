@@ -7,7 +7,9 @@ use gpui::{
     IntoElement, ParentElement, Pixels, Render, ScrollStrategy, Stateful,
     StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, Window,
     accesskit::{Role, Toggled},
-    div, px, transparent_black, uniform_list,
+    div,
+    prelude::FluentBuilder,
+    px, transparent_black, uniform_list,
 };
 
 use super::{Act, SelectNext, SelectPrevious, TICKS_CONTEXT, known::Sight, pointer::Pointer};
@@ -114,13 +116,15 @@ impl Ticks {
         let id = row.id;
         let sight = self.sight_of(id);
         let has_keyboard = self.focus.is_focused(window) && window.last_input_was_keyboard();
-        let is_pointed_at = has_keyboard && self.pointer.selected() == Some(&id);
+        let is_selected = self.pointer.selected() == Some(&id);
+        let is_pointed_at = has_keyboard && is_selected;
         let label = ConnectionLabel::new("name", row.face.clone());
         div()
             .id(id.0)
             .role(Role::CheckBox)
             .aria_label(row.face.in_words())
             .aria_toggled(Toggled::from(sight == Sight::Shown))
+            .when(is_selected, |row| row.aria_active_descendant())
             .size_full()
             .px(px(13.))
             .flex()
@@ -242,8 +246,14 @@ impl Render for Ticks {
             });
             rows.collect::<Vec<_>>()
         });
-        uniform_list("connections", self.rows.len(), rows)
+        let list = uniform_list("connections", self.rows.len(), rows)
             .track_scroll(&self.scroll)
+            .size_full();
+        // A list has no place in what a screen reader gets, so it cannot have the keyboard there.
+        div()
+            .id("ticks")
+            .role(Role::Group)
+            .aria_label(CONNECTIONS)
             .track_focus(&self.focus.clone().tab_stop(true))
             .key_context(TICKS_CONTEXT)
             .on_action(cx.listener(|ticks, _: &SelectPrevious, _, cx| {
@@ -253,6 +263,7 @@ impl Render for Ticks {
             .on_action(cx.listener(|ticks, _: &Act, _, cx| ticks.tick_selected(cx)))
             .debug_selector(|| "ticks".to_owned())
             .size_full()
+            .child(list)
     }
 }
 

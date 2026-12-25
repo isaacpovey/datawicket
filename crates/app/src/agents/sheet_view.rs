@@ -210,10 +210,12 @@ impl Render for ConnectSheet {
         let asks = about((identity, name), |who| {
             format!("Let {who} use your databases?")
         });
+        let read = [Some(asks.read), asks.name];
+        let read = read.into_iter().flatten().collect::<Vec<_>>().join(" ");
         div()
             .id("connect sheet")
             .role(Role::Dialog)
-            .aria_label(asks.read.clone())
+            .aria_label(read.clone())
             .track_focus(&self.focus)
             .key_context(SHEET_CONTEXT)
             // Before the buttons do, also those that are off.
@@ -231,7 +233,7 @@ impl Render for ConnectSheet {
                     .min_h_0()
                     .overflow_y_scroll()
                     .child(read_as(
-                        ("who asks", asks.read),
+                        ("who asks", read),
                         title(asks.shown).px(px(24.)).pt(px(24.)).pb(px(16.)),
                     ))
                     .child(self.who(cx))

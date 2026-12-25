@@ -4,6 +4,7 @@ mod late_clock;
 pub mod outline;
 mod pretend;
 pub mod programs;
+pub mod screen_reader;
 pub mod slow_secrets;
 pub mod with_mongo;
 pub mod with_postgres;
