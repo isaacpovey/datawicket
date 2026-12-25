@@ -9,7 +9,7 @@ use time::{Date, OffsetDateTime, Time, macros::datetime};
 use uuid::Uuid;
 
 use super::{
-    MAX_DEPTH, ValueError, field_name_text, from_shell_text, to_bson, to_extended_json,
+    MAX_DEPTH, ValueError, field_name_text, from_shell_text, plain_name, to_bson, to_extended_json,
     to_shell_text, to_value,
 };
 
@@ -492,6 +492,23 @@ fn shell_text_shows_the_scope_of_code() {
         to_shell_text(&read(holder.as_bytes()).unwrap()).as_deref(),
         Ok(r#"{ f: Code("a", { a: NumberLong("1") }) }"#)
     );
+}
+
+#[test]
+fn names_that_could_pass_for_other_words_are_quoted() {
+    let cases = [
+        ("carts", "carts"),
+        ("system.views", "system.views"),
+        ("old-carts_2", "old-carts_2"),
+        ("bücher", "bücher"),
+        ("old carts", r#""old carts""#),
+        ("carts\" and 3 more", r#""carts\" and 3 more""#),
+        ("carts\nevents", r#""carts\nevents""#),
+        ("", r#""""#),
+    ];
+    for (name, shown) in cases {
+        assert_eq!(plain_name(name), shown);
+    }
 }
 
 #[test]

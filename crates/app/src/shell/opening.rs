@@ -21,8 +21,8 @@ use super::{
 use crate::{
     actions::{
         CloseTab, CloseWindow, GoToConnections, GoToTab, Minimize, NewConnection, NewFolder,
-        NewQuery, SearchOrJump, ShowAgents, ShowDetails, ShowHistory, ShowSavedQueries,
-        ShowSettings, ToggleDetails, ToggleSidebar, Zoom,
+        NewQuery, SearchOrJump, ShowAgents, ShowApprovals, ShowDetails, ShowHistory,
+        ShowSavedQueries, ShowSettings, ToggleDetails, ToggleSidebar, Zoom,
     },
     alert::{self, Afterwards},
     connection_form::Subject,
@@ -55,23 +55,11 @@ pub struct OpenPalette {
 
 impl Shell {
     pub(super) fn with_actions(element: Div, cx: &mut Context<Self>) -> Div {
-        Self::with_window_actions(element, cx)
+        let element = Self::with_window_actions(element, cx);
+        Self::with_pages(element, cx)
             .on_action(cx.listener(|shell, _: &NewQuery, window, cx| shell.open_query(window, cx)))
             .on_action(cx.listener(|shell, _: &SearchOrJump, window, cx| {
                 shell.search_or_leave(window, cx);
-            }))
-            .on_action(cx.listener(|shell, _: &ShowAgents, window, cx| {
-                shell.open_page(Page::Agents, (window, cx));
-                shell.show_details(window, cx);
-            }))
-            .on_action(cx.listener(|shell, _: &ShowHistory, window, cx| {
-                shell.open_page(Page::History, (window, cx));
-            }))
-            .on_action(cx.listener(|shell, _: &ShowSavedQueries, window, cx| {
-                shell.open_page(Page::SavedQueries, (window, cx));
-            }))
-            .on_action(cx.listener(|shell, _: &ShowSettings, window, cx| {
-                shell.open_page(Page::Settings, (window, cx));
             }))
             .on_action(cx.listener(|shell, _: &NewConnection, window, cx| {
                 let folder = shell.connections.read(cx).folder_for_new(cx);
@@ -110,6 +98,26 @@ impl Shell {
             }))
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_action(|_: &Zoom, window, _| window.zoom_window())
+    }
+
+    fn with_pages(element: Div, cx: &mut Context<Self>) -> Div {
+        element
+            .on_action(cx.listener(|shell, _: &ShowAgents, window, cx| {
+                shell.open_page(Page::Agents, (window, cx));
+                shell.show_details(window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &ShowApprovals, window, cx| {
+                shell.open_page(Page::Approvals, (window, cx));
+            }))
+            .on_action(cx.listener(|shell, _: &ShowHistory, window, cx| {
+                shell.open_page(Page::History, (window, cx));
+            }))
+            .on_action(cx.listener(|shell, _: &ShowSavedQueries, window, cx| {
+                shell.open_page(Page::SavedQueries, (window, cx));
+            }))
+            .on_action(cx.listener(|shell, _: &ShowSettings, window, cx| {
+                shell.open_page(Page::Settings, (window, cx));
+            }))
     }
 
     fn open_tab(&mut self, saved: &SavedTab, (window, cx): (&mut Window, &mut Context<Self>)) {
@@ -182,7 +190,7 @@ impl Shell {
             .update(cx, |sidebar, cx| sidebar.open_when_listed(connection, cx));
     }
 
-    fn open_page(&mut self, page: Page, (window, cx): (&mut Window, &mut Context<Self>)) {
+    pub fn open_page(&mut self, page: Page, (window, cx): (&mut Window, &mut Context<Self>)) {
         let purpose = Purpose::Page(page);
         let open = self.tabs.iter().position(|tab| tab.purpose == purpose);
         match open {

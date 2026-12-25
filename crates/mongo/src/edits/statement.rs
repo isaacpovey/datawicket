@@ -10,7 +10,7 @@ use mongodb::bson::{Bson, Document, RawDocumentBuf, doc};
 use crate::{
     catalog::{Namespace, type_name},
     script::{Label, label},
-    value::{ValueError, sent_value, to_bson, to_shell_text},
+    value::{ValueError, plain_name, sent_value, to_bson, to_shell_text},
 };
 
 const ID: &str = "_id";
@@ -65,7 +65,7 @@ impl Statement {
         } = label(database, &call.command);
         Ok(Self {
             operation: Operation {
-                summary: format!("{} {collection}", call.method),
+                summary: format!("{} {}", call.method, plain_name(collection)),
                 source: format!(
                     "{}.{}({arguments})",
                     namespace.in_shell(default_database),

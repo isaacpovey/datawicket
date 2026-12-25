@@ -4,7 +4,10 @@ use datawicket_access::Reason;
 use datawicket_core::{connection::RequestId, engine::Column, operation::Operation, value::Value};
 use time::OffsetDateTime;
 
-use super::error::{AgentFailure, Failure};
+use super::{
+    error::{AgentFailure, Failure},
+    question::Moment,
+};
 
 /// How far a request got, or how it ended. What an agent gets fails with an [`AgentFailure`].
 #[derive(Debug, Clone)]
@@ -25,8 +28,12 @@ pub enum Outcome<F = Failure> {
     },
     Rejected {
         note: Option<String>,
+        /// Of the last question about the request. Reads may have run before it.
+        asked: Moment,
     },
-    Expired,
+    Expired {
+        asked: Moment,
+    },
     /// It changed data and then needed approval. Running it again would repeat the changes, so
     /// nobody was asked. The rest has to come as a new request.
     StoppedPartWay {
@@ -126,8 +133,8 @@ impl Outcome {
             },
             Self::Running { request } => Outcome::Running { request },
             Self::Denied { reason, changes } => Outcome::Denied { reason, changes },
-            Self::Rejected { note } => Outcome::Rejected { note },
-            Self::Expired => Outcome::Expired,
+            Self::Rejected { note, asked } => Outcome::Rejected { note, asked },
+            Self::Expired { asked } => Outcome::Expired { asked },
             Self::StoppedPartWay { changes, needs } => Outcome::StoppedPartWay { changes, needs },
             Self::Failed { error, changes } => Outcome::Failed {
                 error: error.into(),

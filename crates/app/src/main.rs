@@ -2,6 +2,7 @@ mod about;
 mod actions;
 mod agents;
 mod alert;
+mod approvals;
 mod bridge;
 mod complete;
 mod connection_form;
@@ -16,6 +17,7 @@ mod home;
 mod launch;
 mod main_window;
 mod menu_bar;
+mod notifications;
 mod palette;
 mod playground;
 mod quitting;
@@ -52,6 +54,7 @@ use tokio::{runtime::Runtime, sync::watch};
 use crate::{
     agents::{Asking, Guide, KnownAgents, Reachable, SavedAccess, Setup},
     alert::Afterwards,
+    approvals::Waiting,
     bridge::Bridge,
     complete::{SuggestedNames, Suggesting},
     connections::Backend,
@@ -189,12 +192,13 @@ fn set_up(
     };
     unfinished.finish_on_quit(bridge, cx);
     main_window::init(layout, services.clone(), cx);
-    agents::show_without_main_window(services, cx);
+    agents::show_without_main_window(services.clone(), cx);
+    approvals::follow_without_main_window(services.clone(), cx);
     if !unreadable.is_empty() {
         let error = AppError::TabsNotRestored(unreadable);
         alert::show(error, Afterwards::KeepRunning, cx);
     }
-    menu_bar::show(cx)
+    menu_bar::show(services, cx)
 }
 
 fn services(
@@ -226,6 +230,7 @@ fn services(
         reachable,
         agents: cx.new(|cx| KnownAgents::new(access, (agents, &backend.store, bridge), cx)),
         asking: cx.new(|cx| Asking::new((&backend.broker, bridge), cx)),
+        waiting: cx.new(|cx| Waiting::new((&backend.broker, bridge), cx)),
         broker: backend.broker,
         bridge: bridge.clone(),
         engines: backend.engines,
@@ -241,6 +246,7 @@ fn services(
         ask_github: Arc::new(|| Box::pin(ask_github())),
         home: backend.home,
         last_change: LastChange::default(),
+        notices: Arc::default(),
         connections: backend.connections,
         workers: Workers::default(),
         names,

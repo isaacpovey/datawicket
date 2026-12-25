@@ -384,7 +384,7 @@ async fn a_guess_names_the_changes_that_are_written_out() {
         named,
         [
             ("updateOne carts", Change),
-            ("drop shop.old carts", High),
+            ("drop \"shop.old carts\"", High),
             ("deleteMany", Change),
             ("dropDatabase", High),
         ]

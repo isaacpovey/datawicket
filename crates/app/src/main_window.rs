@@ -12,8 +12,9 @@ use crate::{
     agents,
     alert::{self, Afterwards},
     error::AppError,
+    menu_bar,
     services::Services,
-    shell::{Leaving, SavedLayout, Shell, TITLE_BAR_HEIGHT},
+    shell::{Leaving, Page, SavedLayout, Shell, TITLE_BAR_HEIGHT},
 };
 
 enum MainWindow {
@@ -24,6 +25,8 @@ enum MainWindow {
 
 struct MainWindowState {
     window: MainWindow,
+    /// To show as soon as the window is open.
+    page: Option<Page>,
     layout: watch::Sender<SavedLayout>,
     services: Services,
     /// Of the last window.
@@ -36,26 +39,33 @@ impl Global for MainWindowState {}
 pub fn init(layout: watch::Sender<SavedLayout>, services: Services, cx: &mut App) {
     cx.set_global(MainWindowState {
         window: MainWindow::Closed,
+        page: None,
         layout,
         services,
         shell: None,
     });
-    cx.set_activation_policy(activation_policy(0));
+    cx.set_activation_policy(activation_policy(&MainWindow::Closed));
     cx.on_window_closed(|cx, closed| {
         let state = cx.global_mut::<MainWindowState>();
         if matches!(state.window, MainWindow::Open(window) if window.window_id() == closed) {
             state.window = MainWindow::Closed;
         }
-        cx.set_activation_policy(activation_policy(cx.windows().len()));
+        let services = state.services.clone();
+        let policy = activation_policy(&state.window);
+        cx.set_activation_policy(policy);
+        if cx.windows().is_empty() && !is_open(cx) {
+            menu_bar::say_that_it_keeps_running(&services, cx);
+        }
     })
     .detach();
 }
 
-/// In the Dock and the app switcher only while there is a window to switch to.
-fn activation_policy(open_windows: usize) -> ActivationPolicy {
-    match open_windows {
-        0 => ActivationPolicy::Accessory,
-        _ => ActivationPolicy::Regular,
+/// In the Dock and the app switcher only while there is a window to switch to. The small windows
+/// come and go on their own.
+fn activation_policy(window: &MainWindow) -> ActivationPolicy {
+    match window {
+        MainWindow::Closed => ActivationPolicy::Accessory,
+        MainWindow::Opening | MainWindow::Open(_) => ActivationPolicy::Regular,
     }
 }
 
@@ -106,6 +116,35 @@ fn can_leave_rows(cx: &mut App) -> bool {
     can_leave
 }
 
+/// Brings the window to the front with this page.
+pub fn open_page(page: Page, cx: &mut App) {
+    cx.global_mut::<MainWindowState>().page = Some(page);
+    open(cx);
+    if let MainWindow::Open(window) = cx.global::<MainWindowState>().window {
+        show_page(window, cx);
+    }
+}
+
+fn show_page(window: WindowHandle<Root>, cx: &mut App) {
+    let Some(page) = cx.global_mut::<MainWindowState>().page.take() else {
+        return;
+    };
+    let shown = window.update(cx, |root, window, cx| {
+        if let Ok(shell) = root.view().clone().downcast::<Shell>() {
+            shell.update(cx, |shell, cx| shell.open_page(page, (window, cx)));
+        }
+    });
+    // An error means that it closed just now.
+    shown.unwrap_or(());
+}
+
+pub fn is_in_front(cx: &App) -> bool {
+    match cx.global::<MainWindowState>().window {
+        MainWindow::Closed | MainWindow::Opening => false,
+        MainWindow::Open(window) => cx.active_window() == Some(window.into()),
+    }
+}
+
 /// Also while it opens.
 pub fn is_open(cx: &App) -> bool {
     match cx.global::<MainWindowState>().window {
@@ -140,10 +179,11 @@ fn open_new(cx: &mut App) {
             Ok(window) => {
                 cx.global_mut::<MainWindowState>().window = MainWindow::Open(window);
                 bring_to_front(window, cx);
+                show_page(window, cx);
             }
             Err(error) => {
                 cx.global_mut::<MainWindowState>().window = MainWindow::Closed;
-                cx.set_activation_policy(activation_policy(cx.windows().len()));
+                cx.set_activation_policy(activation_policy(&MainWindow::Closed));
                 alert::show(AppError::window(&error), Afterwards::KeepRunning, cx);
             }
         });
@@ -213,9 +253,9 @@ mod tests {
     }
 
     #[test]
-    fn leaves_the_dock_with_the_last_window() {
-        assert_eq!(activation_policy(0), ActivationPolicy::Accessory);
-        assert_eq!(activation_policy(1), ActivationPolicy::Regular);
-        assert_eq!(activation_policy(2), ActivationPolicy::Regular);
+    fn leaves_the_dock_with_the_main_window() {
+        let policy = |window| activation_policy(&window);
+        assert_eq!(policy(MainWindow::Closed), ActivationPolicy::Accessory);
+        assert_eq!(policy(MainWindow::Opening), ActivationPolicy::Regular);
     }
 }

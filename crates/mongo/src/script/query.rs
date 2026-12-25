@@ -7,6 +7,7 @@ use super::{
     run::{OnError, Request},
     target::Call,
 };
+use crate::value::plain_name;
 
 /// What a cursor will ask, until it is first read.
 pub(super) struct Query {
@@ -28,7 +29,7 @@ impl Query {
     /// The same question asked in another way.
     pub(super) fn request(&self, method: &str, command: Document) -> Request {
         Request {
-            summary: format!("{method} {}", self.on),
+            summary: format!("{method} {}", plain_name(&self.on)),
             source: self.source.clone(),
             database: self.database.clone(),
             commands: vec![command],

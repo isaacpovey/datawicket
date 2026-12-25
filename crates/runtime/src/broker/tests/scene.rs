@@ -204,7 +204,7 @@ impl Scene {
             Outcome::Done(_)
             | Outcome::Denied { .. }
             | Outcome::Rejected { .. }
-            | Outcome::Expired
+            | Outcome::Expired { .. }
             | Outcome::StoppedPartWay { .. }
             | Outcome::Failed { .. } => panic!("it is over"),
         }

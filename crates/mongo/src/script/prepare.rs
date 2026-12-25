@@ -9,7 +9,7 @@ use datawicket_core::{
 };
 use datawicket_js::{ScanOutcome, find_calls, static_scan};
 
-use crate::preview::written_collection;
+use crate::{preview::written_collection, value::plain_name};
 
 const HIGH: [&str; 12] = [
     "$out",
@@ -83,7 +83,7 @@ fn named_changes(source: &str) -> Vec<Operation> {
     let calls = find_calls(source, &methods).into_iter();
     let operations = calls.map(|call| Operation {
         summary: match collection_of(call.object) {
-            Some(collection) => format!("{} {collection}", call.method),
+            Some(collection) => format!("{} {}", call.method, plain_name(&collection)),
             None => call.method.to_owned(),
         },
         source: call.text[..call.text.floor_char_boundary(NAMED_BYTES)].to_owned(),

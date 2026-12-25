@@ -14,6 +14,7 @@ on_each_version!(
     labels,
     one_label_for_each_statement,
     summaries,
+    summaries_of_changes_with_a_choice,
     types_named_in_text,
     a_long_script,
 );
@@ -66,7 +67,10 @@ async fn summaries(server: Server) {
     console.setup(SCHEMA).await;
     for (source, summary) in [
         ("select * from orders", "select from orders"),
+        ("select * from public.orders", "select from public.orders"),
         ("update orders set total = 0", "update orders"),
+        ("update public.orders set total = 0", "update public.orders"),
+        ("drop table public.orders", "drop table public.orders"),
         (
             "drop index orders_status_idx",
             "drop index orders_status_idx",
@@ -86,6 +90,39 @@ async fn summaries(server: Server) {
         (
             "insert into \"a\nb\" default values",
             "insert into \"a\\nb\"",
+        ),
+    ] {
+        let prepared = console.session.prepare(source).await.unwrap();
+        assert_eq!(prepared.operations[0].summary, summary, "{source}");
+    }
+}
+
+async fn summaries_of_changes_with_a_choice(server: Server) {
+    let console = Console::open(&server).await;
+    console.setup(SCHEMA).await;
+    for (source, summary) in [
+        (
+            "insert into orders (id) values (1) on conflict do nothing",
+            "insert into orders",
+        ),
+        (
+            "insert into orders (id) values (1) on conflict (id) do update set total = 1",
+            "insert or update in orders",
+        ),
+        (
+            "merge into orders using orders as o on false when matched then do nothing",
+            "merge into orders",
+        ),
+        (
+            "merge into orders using orders as o on orders.id = o.id
+            when matched and o.id = 1 then delete
+            when matched then update set total = 1
+            when not matched then insert (id) values (1)",
+            "insert or update or delete in orders",
+        ),
+        (
+            "merge into orders using orders as o on orders.id = o.id when matched then delete",
+            "delete from orders",
         ),
     ] {
         let prepared = console.session.prepare(source).await.unwrap();

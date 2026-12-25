@@ -55,6 +55,8 @@ pub struct FakeDatabase {
     /// While it is set, answers about one object stay on their way.
     pub holds_details: watch::Sender<bool>,
     pub rows: FakeRows,
+    /// While it is set, nobody hears how much a change would reach.
+    pub holds_previews: watch::Sender<bool>,
     /// Why connecting fails. Signing in to AWS puts it right.
     pub refuses: Mutex<Option<EngineError>>,
     /// AWS profiles.
@@ -151,6 +153,9 @@ impl FakeEngine {
     }
 }
 
+const SCRIPT: &str = "script";
+const SURPRISE: &str = "surprise ";
+
 fn split(source: &str) -> Vec<Range<usize>> {
     let mut end = 0;
     source
@@ -164,7 +169,9 @@ fn split(source: &str) -> Vec<Range<usize>> {
         .collect()
 }
 
+/// A `surprise` only shows when it runs.
 fn operation(source: &str) -> Operation {
+    let source = source.strip_prefix(SURPRISE).unwrap_or(source);
     Operation {
         summary: source.to_owned(),
         source: source.to_owned(),
@@ -174,7 +181,7 @@ fn operation(source: &str) -> Operation {
             _ => Risk::Read,
         },
         objects: vec![],
-        traits: match source.starts_with("call ") {
+        traits: match source.starts_with("call ") || source.starts_with(SCRIPT) {
             true => BTreeSet::from([Trait::HiddenEffects]),
             false => BTreeSet::new(),
         },
@@ -427,11 +434,13 @@ impl Session for FakeSession {
         }
         let operations = split(source)
             .into_iter()
-            .map(|range| operation(&source[range]))
+            .map(|range| &source[range])
+            .filter(|written| !written.starts_with(SURPRISE))
+            .map(operation)
             .collect();
         Ok(Prepared {
             operations,
-            complete: true,
+            complete: !source.starts_with(SCRIPT),
         })
     }
 
@@ -454,6 +463,7 @@ impl Session for FakeSession {
     }
 
     async fn preview(&self, _: PreviewRequest) -> Result<Preview, EngineError> {
+        released(&self.database.holds_previews).await;
         unsupported()
     }
 

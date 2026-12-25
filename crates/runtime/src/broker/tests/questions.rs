@@ -11,7 +11,7 @@ use time::OffsetDateTime;
 use super::{database::operation, scene::verified};
 use crate::{
     broker::{
-        Answer, AskedOperation, DecideError, OperationPreview, Outcome, PendingApproval,
+        Answer, AskedOperation, DecideError, Moment, OperationPreview, Outcome, PendingApproval,
         QuestionId, StoredRequest, Verdict, WhyAsked,
         covers::Covers,
         journal::Journal,
@@ -22,6 +22,9 @@ use crate::{
 };
 
 const ASKED: OffsetDateTime = OffsetDateTime::UNIX_EPOCH;
+const EXPIRED: Outcome = Outcome::Expired {
+    asked: Moment::BeforeItRan,
+};
 const LASTS: Duration = Duration::from_mins(10);
 
 pub fn question(risk: Risk) -> Arc<PendingApproval> {
@@ -62,6 +65,7 @@ fn about((id, risk): (RequestId, Risk)) -> Arc<PendingApproval> {
             complete: true,
         }),
         complete: true,
+        moment: Moment::BeforeItRan,
         risk,
         why: WhyAsked::MoreThanItSeemed,
         asked_at: ASKED,
@@ -182,13 +186,12 @@ fn a_finished_request_stays_finished() {
     let (requests, question) = requests(Risk::Read);
     let id = question.request.id;
     // Not while the person is asked.
-    assert!(requests.finish((id, Outcome::Expired, ASKED)).is_none());
+    assert!(requests.finish((id, EXPIRED, ASKED)).is_none());
     requests.take(&question).unwrap();
-    let mut kept = requests.finish((id, Outcome::Expired, ASKED)).unwrap();
+    let mut kept = requests.finish((id, EXPIRED, ASKED)).unwrap();
     requests.ask(about((id, Risk::Read)));
     assert!(requests.waiting().borrow().is_empty());
-    let note = None;
-    let later = requests.finish((id, Outcome::Rejected { note }, ASKED));
+    let later = requests.finish((id, EXPIRED, ASKED));
     assert!(later.is_none());
     kept.mark_unchanged();
     requests.drop_results_before(ASKED);

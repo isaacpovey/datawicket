@@ -1,6 +1,7 @@
 use std::{env::VarError, fmt::Display, io};
 
 use datawicket_aws::AwsError;
+use datawicket_core::APP_NAME;
 use datawicket_runtime::DecideError;
 use datawicket_secrets::SecretsError;
 use datawicket_store::{StoreError, UnreadableTab};
@@ -67,6 +68,12 @@ pub enum AppError {
     AgentNotAnswered(#[source] DecideError),
     #[error("DataWicket could not sign in to AWS: {0}")]
     NotSignedInToAws(#[source] AwsError),
+    #[error("Your answer did not count: {0}")]
+    RequestNotAnswered(#[source] DecideError),
+    #[error("{APP_NAME} could not remember that it told you something, so it does not: {0}")]
+    NotRemembered(#[source] StoreError),
+    #[error("macOS did not add {APP_NAME} to what opens at login: {reason}")]
+    LoginItem { reason: String },
     #[error("The Keychain cannot be used: {0}")]
     Secrets(#[from] SecretsError),
     #[error("Your saved connections could not be opened: {0}")]

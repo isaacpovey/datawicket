@@ -1,5 +1,6 @@
 mod fake_database;
 pub mod fake_rows;
+mod late_clock;
 pub mod outline;
 mod pretend;
 pub mod programs;
@@ -29,7 +30,8 @@ use datawicket_runtime::{
 };
 use datawicket_secrets::{KeychainSealer, MemorySecrets};
 use datawicket_store::{
-    Catalogs, Connections as ConnectionStore, History, OpenStore, SavedQueries, Store,
+    Catalogs, Connections as ConnectionStore, History, OpenStore, SavedQueries, Setting, Settings,
+    Store,
 };
 use datawicket_tunnel::{AwsTools, TunnelSettings, Tunnels};
 use gpui::{AppContext, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
@@ -38,13 +40,15 @@ use tempfile::TempDir;
 use tokio::runtime::Runtime;
 
 pub use self::fake_database::FakeDatabase;
-use self::fake_database::FakeEngine;
+use self::{fake_database::FakeEngine, late_clock::LateClock};
 use crate::{
     agents::{Asking, Guide, KnownAgents, Setup},
+    approvals::Waiting,
     bridge::Bridge,
     complete::{SuggestedNames, Suggesting},
     connections::Backend,
     console::Workers,
+    menu_bar::KEEPS_RUNNING,
     palette::{KnownNames, NameSource},
     saved::KnownQueries,
     services::{ConnectionList, KnownConnections, LastChange, Services},
@@ -60,6 +64,8 @@ pub struct World {
     pub tunnels: Arc<Tunnels>,
     /// Holds the database file. Everything that is read from a home folder is read from here.
     pub folder: TempDir,
+    /// What the broker goes by.
+    pub clock: Arc<LateClock>,
     aws: AwsProfiles,
     list: ConnectionList,
     manager: Connections,
@@ -131,10 +137,11 @@ impl World {
             clock: Arc::new(SystemClock),
         };
         let manager = runtime.block_on(async { Connections::new(setup) });
+        let clock = Arc::new(LateClock::default());
         let broker = Broker::new(BrokerSetup {
             connections: manager.clone(),
             store: store.clone(),
-            clock: Arc::new(SystemClock),
+            clock: clock.clone(),
         });
         Self {
             database,
@@ -147,6 +154,7 @@ impl World {
             secrets,
             tunnels,
             folder,
+            clock,
             aws,
             manager,
             broker,
@@ -167,8 +175,7 @@ impl World {
             Catalogs::new(self.store.clone()),
             bridge.clone(),
         );
-        let queries = SavedQueries::new(self.store.clone());
-        let queries = self.block_on(queries.load()).unwrap();
+        let queries = self.block_on(SavedQueries::new(self.store.clone()).load());
         let database = Arc::clone(&self.database);
         let names = cx.new(|cx| KnownNames::new((names, &known), cx));
         let suggesting = Suggesting {
@@ -178,18 +185,18 @@ impl World {
             bridge: bridge.clone(),
         };
         let agents = self.backend().agents();
-        let setup = self.setup();
         let access = self.block_on(agents.load());
         let saved = self.saved();
         Services {
             agents: cx.new(|cx| KnownAgents::new(access, (agents, &self.store, &bridge), cx)),
             asking: cx.new(|cx| Asking::new((&self.broker, &bridge), cx)),
-            guide: cx.new(|cx| Guide::new(setup, (&bridge, &saved), cx)),
+            guide: cx.new(|cx| Guide::new(self.setup(), (&bridge, &saved), cx)),
             reachable: Ok(()),
+            waiting: cx.new(|cx| Waiting::new((&self.broker, &bridge), cx)),
             broker: self.broker.clone(),
             names,
             suggested: cx.new(|_| SuggestedNames::new(suggesting)),
-            queries: cx.new(|cx| KnownQueries::new(queries, (&self.store, &bridge), cx)),
+            queries: cx.new(|cx| KnownQueries::new(queries.unwrap(), (&self.store, &bridge), cx)),
             store: self.store.clone(),
             bridge,
             connections: self.manager.clone(),
@@ -207,6 +214,7 @@ impl World {
             ask_github: Arc::new(|| Box::pin(async { Ok(Version::new(0, 0, 1)) })),
             home: self.folder.path().to_owned(),
             last_change: LastChange::default(),
+            notices: Arc::default(),
         }
     }
 
@@ -221,6 +229,16 @@ impl World {
             };
             saved.update(edited).await.unwrap();
         });
+    }
+
+    /// So that no window opens to say it when the last one closes.
+    pub fn has_said_that_it_keeps_running(&self) {
+        let settings = Settings::new(self.store.clone());
+        let said = Setting {
+            key: KEEPS_RUNNING,
+            value: true,
+        };
+        self.block_on(settings.save(said)).unwrap();
     }
 
     /// Makes every change to this table fail from now on, while it can still be read.

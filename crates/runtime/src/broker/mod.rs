@@ -49,8 +49,8 @@ pub use self::{
         AgentResult, Change, ChangeEnding, Changes, DenyReason, NamedValue, Outcome, RowSet,
     },
     question::{
-        Answer, AskedOperation, Counted, Extent, OperationPreview, PendingApproval, QuestionId,
-        Sample, StoredRequest, Verdict,
+        Answer, AskedOperation, Counted, Extent, Known, Moment, OperationPreview, PendingApproval,
+        QuestionId, Sample, StoredRequest, Verdict,
     },
     standing::{AgentAccess, UNTRUSTED_LEVELS, access_lasts},
 };

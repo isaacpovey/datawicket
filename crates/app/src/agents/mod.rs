@@ -35,15 +35,23 @@ use time::OffsetDateTime;
 
 pub use self::{
     asking::Asking,
+    guard::{Press, Presses},
     guide::{Guide, quit},
     installing::Setup,
     known::{AgentStore, KnownAgents, SavedAccess},
+    local_time::{clock, local},
     main_window_sheet::MainWindowSheet,
     page::AgentsPage,
+    question::sheet_in,
     serving::{Reachable, Serving, serve},
     small_window::show_without_main_window,
+    visible::{Drawing, in_order, shortened, visible},
+    words::{name_of, quoted, quoted_in_full},
 };
-use crate::{error::AppError, services::Services};
+use crate::{
+    error::AppError,
+    services::{LastChange, Services},
+};
 
 actions!(
     agents,
@@ -81,6 +89,17 @@ pub fn shortcuts() -> Vec<KeyBinding> {
         KeyBinding::new("down", SelectNext, Some(GUIDE_CONTEXT)),
     ];
     lists.chain(others).collect()
+}
+
+/// For all agents at once. Does not wait for a change elsewhere, such as one that waits for the
+/// Keychain.
+pub fn set_access(access: AgentAccess, (services, cx): (&Services, &App)) {
+    let services = Services {
+        last_change: LastChange::default(),
+        ..services.clone()
+    };
+    let change = |store: AgentStore| async move { store.set_access(access).await };
+    change_access(change, (&services, cx));
 }
 
 /// Shows an error when it fails. The page follows what is saved, so it never shows more than that.

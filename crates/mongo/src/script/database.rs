@@ -24,6 +24,7 @@ use super::{
 use crate::{
     catalog::{Namespace, ShellDatabase, can_be_a_database},
     error::malformed_answer,
+    value::plain_name,
 };
 
 const MEMBER: &str = "member";
@@ -165,7 +166,7 @@ impl Database {
             default: &self.run.default_database,
         };
         Request {
-            summary: format!("{} {}", call.method, self.name),
+            summary: format!("{} {}", call.method, plain_name(&self.name)),
             source: format!("{on}.{}", call.text),
             database: self.name.clone(),
             commands,

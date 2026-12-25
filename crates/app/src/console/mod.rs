@@ -57,6 +57,7 @@ use self::{
 pub use self::{
     access::{Access, is_same_place},
     problem::{sentence, with_capital},
+    question::danger_of,
     statement::SEARCHED_BYTES,
     view::line_numbers,
     words::{count, grouped, one_line, short_count, size, time_since, time_taken},
@@ -462,7 +463,7 @@ fn editor_with(text: &Rope, (window, cx): (&mut Window, &mut Context<EditorState
 }
 
 /// The name of a grammar in the editor.
-fn highlighter(language: Language) -> &'static str {
+pub fn highlighter(language: Language) -> &'static str {
     match language {
         Language::Sql => "sql",
         Language::JavaScript => "javascript",

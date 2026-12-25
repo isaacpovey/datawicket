@@ -340,6 +340,7 @@ fn nothing_can_be_ticked_before_the_person_looked(cx: &mut TestAppContext) {
 pub(super) fn without_window(world: &World, cx: &mut TestAppContext) -> Services {
     prepare(cx);
     cx.update(|cx| cx.set_app_identity("com.example.datawicket", "DataWicket"));
+    world.has_said_that_it_keeps_running();
     let services = world.services(cx);
     cx.update(|cx| {
         let layout = watch::Sender::new(SavedLayout::default());

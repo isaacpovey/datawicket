@@ -9,7 +9,7 @@ use super::{
     methods::On,
     run::{OnError, Request, Run},
 };
-use crate::catalog::Namespace;
+use crate::{catalog::Namespace, value::plain_name};
 
 /// What a script calls its methods on.
 #[derive(Clone)]
@@ -59,7 +59,7 @@ impl Target {
     pub(super) fn request(&self, call: &Call, commands: Vec<Document>) -> Request {
         let on = self.namespace.in_shell(&self.run.default_database);
         Request {
-            summary: format!("{} {}", call.method, self.collection()),
+            summary: format!("{} {}", call.method, plain_name(self.collection())),
             source: format!("{on}.{}", call.text),
             database: self.namespace.database.clone(),
             commands,

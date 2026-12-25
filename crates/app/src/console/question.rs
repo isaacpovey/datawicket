@@ -74,7 +74,7 @@ impl Danger {
         Self {
             // It can name every table there is.
             summary: operation.summary.chars().take(SUMMARY_CHARACTERS).collect(),
-            reasons: operation.traits.iter().copied().map(reason).collect(),
+            reasons: operation.traits.iter().copied().map(danger_of).collect(),
         }
     }
 
@@ -82,12 +82,12 @@ impl Danger {
     pub fn new(summary: &str, facts: &[Trait]) -> Self {
         Self {
             summary: summary.to_owned(),
-            reasons: facts.iter().copied().map(reason).collect(),
+            reasons: facts.iter().copied().map(danger_of).collect(),
         }
     }
 }
 
-fn reason(fact: Trait) -> &'static str {
+pub fn danger_of(fact: Trait) -> &'static str {
     match fact {
         Trait::ChangesSchema => "Changes the database itself, not only its rows",
         Trait::DropsDatabase => "Deletes a whole database",
@@ -112,7 +112,7 @@ pub fn dangers(prepared: &Prepared) -> Option<Dangers> {
     let reasons = script.into_iter().flat_map(|script| &script.traits);
     Some(Dangers {
         extent,
-        reasons: reasons.copied().map(reason).collect(),
+        reasons: reasons.copied().map(danger_of).collect(),
         changes: changes.take(DANGERS_SHOWN).map(Danger::of).collect(),
         hidden: count.saturating_sub(DANGERS_SHOWN),
     })
@@ -273,7 +273,7 @@ mod tests {
         assert_eq!(danger.summary.chars().count(), SUMMARY_CHARACTERS);
         assert_eq!(
             danger.reasons,
-            [Trait::ChangesSchema, Trait::NoFilter].map(reason)
+            [Trait::ChangesSchema, Trait::NoFilter].map(danger_of)
         );
     }
 
@@ -291,7 +291,7 @@ mod tests {
         writes.operations[0].traits = [Trait::NotUnderstood].into();
         let asked = dangers(&writes).unwrap();
         assert_eq!(asked.changes, [Danger::new("updateOne carts", &[])]);
-        assert_eq!(asked.reasons, [reason(Trait::NotUnderstood)]);
+        assert_eq!(asked.reasons, [danger_of(Trait::NotUnderstood)]);
         assert_eq!(asked.extent, Extent::UntilItRuns);
     }
 }
