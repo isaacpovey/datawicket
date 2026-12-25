@@ -5,7 +5,7 @@ pub enum Launch {
     WithWindow,
     /// No window, only the menu bar icon. Used by launch at login.
     InBackground,
-    /// The component gallery, for people working on the UI.
+    /// The component gallery, for people working on the UI. Only in debug builds.
     Gallery,
 }
 
@@ -15,7 +15,7 @@ impl Launch {
             .into_iter()
             .try_fold(Self::WithWindow, |_, argument| match argument.as_str() {
                 "--background" => Ok(Self::InBackground),
-                "--gallery" => Ok(Self::Gallery),
+                "--gallery" if cfg!(debug_assertions) => Ok(Self::Gallery),
                 _ => Err(AppError::UnknownOption(argument)),
             })
     }
@@ -33,7 +33,7 @@ mod tests {
     fn reads_the_options() {
         assert_eq!(launch(&[]).unwrap(), Launch::WithWindow);
         assert_eq!(launch(&["--background"]).unwrap(), Launch::InBackground);
-        assert_eq!(launch(&["--gallery"]).unwrap(), Launch::Gallery);
+        assert_eq!(launch(&["--gallery"]).is_ok(), cfg!(debug_assertions));
     }
 
     #[test]

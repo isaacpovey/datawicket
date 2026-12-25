@@ -175,6 +175,15 @@ The UI holds entities that receive runtime events through a channel and a `cx.sp
 - Query results are never written to disk.
 - Migrations are numbered SQL files applied in order with `PRAGMA user_version`.
 
+## The app bundle
+
+- One download for Apple Silicon and Intel, 48 MB, and 203 MB installed. One download for each would be half of that, but people would have to know which one they need, and a cask and an update line would have to choose. macOS 13 or later, because launch at login needs it.
+- `packaging/` has one script for each step, so everything but the notarization can be tried without a certificate. `packaging/app.toml` holds the names and ids, and a test in `crates/mcp-bridge` compares them with those in the code. [packaging/README.md](../../packaging/README.md) says how to release.
+- The release workflow builds and signs in separate jobs, so that the build scripts of the dependencies never run where the certificate is.
+- Homebrew's `datawicket-mcp` is a link into the app. macOS tells the app the real path of a program that was started through a link, so the bridge is recognised. `--install` writes the real path too, because the link belongs to Homebrew and the app does not.
+- The Keychain goes by the user and ignores `HOME`. A release build does not start with another `HOME`, or two data folders would share passwords.
+- The app asks GitHub for the newest release at most once a day, when its window comes to the front. It sends its name and version, and follows no redirect. The link that it opens is built from the version number, never taken from the answer.
+
 ## Versions
 
 Compiled together on macOS 27 with cargo 1.100:
@@ -186,7 +195,7 @@ Compiled together on macOS 27 with cargo 1.100:
 | tokio-postgres | 0.7.19 | with tokio-postgres-rustls 0.14.0 |
 | mongodb | 3.11.0 | no default features, which bring in bson 2; `aws-auth`, `bson-3`, `compat-3-3-0`, `dns-resolver`, `rustls-tls` |
 | rquickjs | 0.15.0 | feature `macro` |
-| nix | 0.31.4 | no features. Closes the files that a script's program inherited |
+| nix | 0.31.4 | Closes the files that a script's program inherited. With `user` in the app, to see that `HOME` is the home folder of the account |
 | tree-sitter, tree-sitter-javascript | 0.27.3, 0.23.1 | The grammar must be the version gpui-component uses. Two copies would clash at link time |
 | pg_query | 18.1.0 | Postgres's own parser |
 | rmcp | 3.17.0 | no default features, which bring in macros and `chrono`; `server`, `transport-async-rw` |
@@ -199,6 +208,9 @@ Compiled together on macOS 27 with cargo 1.100:
 | security-framework | 3.7.0 | |
 | mach2 | 0.6.0 | Already used by gpui. Reads another process's audit token |
 | tray-icon | 0.28.0 | |
+| hyper, hyper-util, hyper-rustls | 1.13.1, 0.1.22, 0.27.11 | Already used by the AWS SDK. Asks GitHub for the newest release |
+| semver | 1.0.28 | Already used by other crates. Compares versions |
+| cargo-about | 0.9.3 | A tool, not a dependency. Collects the licences for `packaging/licences.sh` |
 | objc2-app-kit | 0.3.2 | Already used by gpui. Shows an error when no window can |
 | testcontainers | 0.29.2 | tests only |
 | proptest | 1.12.0 | tests only |

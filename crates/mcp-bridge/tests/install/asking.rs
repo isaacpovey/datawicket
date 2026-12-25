@@ -1,6 +1,8 @@
 use std::{
     fs,
     io::Write,
+    os::unix::fs::symlink,
+    path::Path,
     process::{Command, ExitStatus, Stdio},
 };
 
@@ -9,7 +11,11 @@ use super::{cursor::CURSOR, home::Home};
 const BRIDGE: &str = env!("CARGO_BIN_EXE_datawicket-mcp");
 
 fn answers((home, arguments, answer): (&Home, &[&str], &str)) -> ExitStatus {
-    let mut bridge = Command::new(BRIDGE)
+    answers_from(BRIDGE.as_ref(), (home, arguments, answer))
+}
+
+fn answers_from(bridge: &Path, (home, arguments, answer): (&Home, &[&str], &str)) -> ExitStatus {
+    let mut bridge = Command::new(bridge)
         .args(arguments)
         .env("HOME", home.path(""))
         .stdin(Stdio::piped())
@@ -40,6 +46,20 @@ fn nothing_is_written_without_a_yes() {
     assert!(written.contains(BRIDGE));
     assert!(answers((&home, &install, "")).success());
     assert_eq!(home.read(CURSOR), written);
+}
+
+/// Homebrew links it into a folder for programs, and the app's own Install button writes down
+/// where it is inside the app.
+#[test]
+fn a_link_to_it_writes_down_where_it_really_is() {
+    let home = Home::new();
+    let link = home.path("linked");
+    symlink(BRIDGE, &link).unwrap();
+    assert!(answers_from(&link, (&home, &["--install", "cursor"], "y\n")).success());
+    let through_link = home.read(CURSOR);
+    assert!(!through_link.contains(link.to_str().unwrap()));
+    assert!(answers((&home, &["--install", "cursor"], "")).success());
+    assert_eq!(home.read(CURSOR), through_link);
 }
 
 #[test]

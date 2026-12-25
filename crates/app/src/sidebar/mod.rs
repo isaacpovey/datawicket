@@ -28,8 +28,8 @@ use datawicket_core::{
 };
 use datawicket_store::Item;
 use gpui::{
-    App, Context, EventEmitter, FocusHandle, Focusable, ScrollStrategy, Subscription,
-    UniformListScrollHandle, Window,
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, ScrollStrategy,
+    Subscription, UniformListScrollHandle, Window,
 };
 
 pub use self::{
@@ -56,6 +56,7 @@ use crate::{
     saved_tree::SavedTree,
     services::Services,
     shell::Page,
+    updates::UpdateLine,
 };
 
 pub struct Sidebar {
@@ -80,6 +81,7 @@ pub struct Sidebar {
     menus: usize,
     /// Where what is being dragged would go.
     drop_at: Option<(Item, Zone)>,
+    update: Entity<UpdateLine>,
     _changes: [Subscription; 3],
 }
 
@@ -116,6 +118,7 @@ impl Sidebar {
             cx.observe(&services.asking, |_, _, cx| cx.notify()),
         ];
         let mut sidebar = Self {
+            update: cx.new(|cx| UpdateLine::new(&services, window, cx)),
             services,
             shell,
             list: cx.focus_handle().tab_stop(true),

@@ -11,10 +11,14 @@ use tokio::task::JoinError;
 /// Why the app could not start or show its window. Shown to the user as it is.
 #[derive(Debug, Error)]
 pub enum AppError {
-    #[error("\"{0}\" is not an option. Use --background or --gallery.")]
+    #[error("\"{0}\" is not an option. The only one is --background.")]
     UnknownOption(String),
     #[error("Your home folder could not be found.")]
     NoHomeFolder,
+    #[error(
+        "HOME is not your home folder, but your passwords would still be read from your Keychain. Open DataWicket from the Applications folder."
+    )]
+    OtherHomeFolder,
     #[error("Your user name could not be found.")]
     NoUserName(#[source] VarError),
     #[error("The DataWicket folder in Application Support cannot be used: {0}")]

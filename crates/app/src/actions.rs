@@ -7,7 +7,7 @@ use gpui::{
 use gpui_component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 
 use crate::{
-    agents, complete, connection_form, data, grid, main_window, playground, search_list,
+    about, agents, complete, connection_form, data, grid, main_window, playground, search_list,
     sidebar::{self, Direction},
     structure, tree,
 };
@@ -49,6 +49,7 @@ actions!(
         HideOthers,
         ShowAll,
         Quit,
+        ShowAbout,
     ]
 );
 
@@ -69,6 +70,7 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     cx.on_action(|_: &Quit, cx| main_window::quit(cx));
+    cx.on_action(|_: &ShowAbout, cx| about::open(cx));
 }
 
 fn shortcuts() -> Vec<KeyBinding> {
@@ -193,6 +195,8 @@ fn menus() -> Vec<Menu> {
 
 fn app_menu() -> Menu {
     Menu::new(APP_NAME).items([
+        MenuItem::action(format!("About {APP_NAME}"), ShowAbout),
+        MenuItem::separator(),
         MenuItem::action("Settings…", ShowSettings),
         MenuItem::separator(),
         MenuItem::os_submenu("Services", SystemMenuType::Services),

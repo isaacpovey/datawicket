@@ -1,3 +1,4 @@
+mod about;
 mod actions;
 mod agents;
 mod alert;
@@ -11,6 +12,7 @@ mod error;
 mod gallery_window;
 mod grid;
 mod history;
+mod home;
 mod launch;
 mod main_window;
 mod menu_bar;
@@ -32,6 +34,7 @@ mod structure;
 #[cfg(test)]
 mod test_world;
 mod tree;
+mod updates;
 
 use std::{env, path::PathBuf, sync::Arc};
 
@@ -54,6 +57,7 @@ use crate::{
     connections::Backend,
     console::Workers,
     error::AppError,
+    home::home_folder,
     launch::Launch,
     palette::{KnownNames, NameSource},
     quitting::{Saving, Unfinished},
@@ -64,6 +68,7 @@ use crate::{
     shell::{SavedLayout, SavedTab},
     sidebar::SavedConnections,
     single_copy::{Claim, FirstCopy, WindowRequests},
+    updates::ask_github,
 };
 
 fn main() {
@@ -142,9 +147,8 @@ fn application() -> Application {
 }
 
 fn app_folder() -> Result<PathBuf, AppError> {
-    env::home_dir()
-        .map(|home| home.join("Library/Application Support").join(APP_NAME))
-        .ok_or(AppError::NoHomeFolder)
+    let library = home_folder()?.join("Library/Application Support");
+    Ok(library.join(APP_NAME))
 }
 
 fn open_gallery(cx: &mut App) -> Result<(), AppError> {
@@ -234,6 +238,7 @@ fn services(
             };
             Box::pin(async move { aws.sign_in(&profile).await })
         }),
+        ask_github: Arc::new(|| Box::pin(ask_github())),
         home: backend.home,
         last_change: LastChange::default(),
         connections: backend.connections,
