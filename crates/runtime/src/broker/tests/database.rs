@@ -44,6 +44,8 @@ pub struct Database {
     /// Which one each run and each preview was for.
     pub databases: Mutex<Vec<Option<String>>>,
     pub closed_tabs: Mutex<Vec<TabId>>,
+    /// How many said that they are over.
+    ended: Mutex<usize>,
     pub connected_to: Mutex<Vec<Connection>>,
     pub looked_up: Mutex<usize>,
     pub goes_on: watch::Sender<bool>,
@@ -79,6 +81,7 @@ impl Database {
             runs: Mutex::default(),
             databases: Mutex::default(),
             closed_tabs: Mutex::default(),
+            ended: Mutex::default(),
             connected_to: Mutex::default(),
             looked_up: Mutex::default(),
             goes_on: watch::Sender::new(false),
@@ -111,6 +114,10 @@ impl Database {
 
     pub fn runs(&self) -> Vec<Ran> {
         self.runs.lock().unwrap().clone()
+    }
+
+    pub fn runs_ended(&self) -> usize {
+        *self.ended.lock().unwrap()
     }
 
     fn is_for(&self, database: Option<String>) {
@@ -195,6 +202,7 @@ impl Script {
             took: Duration::from_millis(7),
         });
         self.tell(RunEvent::Finished(outcome)).await;
+        *self.client.database.ended.lock().unwrap() += 1;
     }
 
     async fn steps(&self) -> Result<(), EngineError> {

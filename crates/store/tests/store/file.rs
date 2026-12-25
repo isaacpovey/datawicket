@@ -10,7 +10,7 @@ use datawicket_core::{
     operation::Risk,
 };
 use datawicket_store::{
-    AccessLevels, Agents, Checked, ConnectionTree, Connections, NewGrant, StoreError,
+    AccessLevels, Agent, Agents, Checked, ConnectionTree, Connections, NewGrant, StoreError,
 };
 use tempfile::TempDir;
 
@@ -121,6 +121,9 @@ async fn a_file_made_by_migration_1_still_loads() {
     );
     assert_eq!(
         Agents::new(store).load_agents().await.unwrap(),
-        [Checked::Trusted(agent(1, &[connection_id(1)]))]
+        [Checked::Trusted(Agent {
+            signer: None,
+            ..agent(1, &[connection_id(1)])
+        })]
     );
 }

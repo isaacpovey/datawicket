@@ -2,7 +2,7 @@ use std::{cell::RefCell, path::PathBuf, pin::Pin, rc::Rc, sync::Arc};
 
 use datawicket_aws::{AwsError, AwsProfiles};
 use datawicket_core::connection::{Connection, ConnectionId};
-use datawicket_runtime::{Connections, EngineRegistry};
+use datawicket_runtime::{Broker, Connections, EngineRegistry};
 use datawicket_store::{Area, Checked, Connections as ConnectionStore, Store, StoreError};
 use datawicket_tunnel::Tunnels;
 use datawicket_ui::{ConnectionFace, Logo};
@@ -10,6 +10,7 @@ use gpui::{App, Context, Entity, SharedString, Task};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    agents::{Asking, Guide, KnownAgents, Reachable},
     alert::{self, Afterwards},
     bridge::Bridge,
     complete::SuggestedNames,
@@ -35,6 +36,12 @@ pub struct Services {
     pub store: Store,
     pub connections: Connections,
     pub workers: Workers,
+    /// Decides whether what an agent asks for runs.
+    pub broker: Broker,
+    pub agents: Entity<KnownAgents>,
+    pub asking: Entity<Asking>,
+    pub guide: Entity<Guide>,
+    pub reachable: Reachable,
     pub known: Entity<KnownConnections>,
     pub names: Entity<KnownNames>,
     pub suggested: Entity<SuggestedNames>,
@@ -53,6 +60,13 @@ pub struct Services {
 /// Cancelled once the last change that was asked for is made.
 #[derive(Clone, Default)]
 pub struct LastChange(Rc<RefCell<Option<CancellationToken>>>);
+
+impl LastChange {
+    pub fn is_made(&self) -> bool {
+        let last = self.0.borrow();
+        last.as_ref().is_none_or(CancellationToken::is_cancelled)
+    }
+}
 
 impl Services {
     /// Changes what is saved, after every change that was asked for before. Shows an error when
@@ -152,7 +166,7 @@ impl KnownConnections {
     ) -> Self {
         let store = list.store.clone();
         let saved = SavedPart {
-            area: Area::Connections,
+            areas: &[Area::Connections],
             load: move || {
                 let list = list.clone();
                 async move { list.load().await }

@@ -21,8 +21,8 @@ use super::{
 use crate::{
     actions::{
         CloseTab, CloseWindow, GoToConnections, GoToTab, Minimize, NewConnection, NewFolder,
-        NewQuery, SearchOrJump, ShowDetails, ShowHistory, ShowSavedQueries, ShowSettings,
-        ToggleDetails, ToggleSidebar, Zoom,
+        NewQuery, SearchOrJump, ShowAgents, ShowDetails, ShowHistory, ShowSavedQueries,
+        ShowSettings, ToggleDetails, ToggleSidebar, Zoom,
     },
     alert::{self, Afterwards},
     connection_form::Subject,
@@ -55,10 +55,14 @@ pub struct OpenPalette {
 
 impl Shell {
     pub(super) fn with_actions(element: Div, cx: &mut Context<Self>) -> Div {
-        element
+        Self::with_window_actions(element, cx)
             .on_action(cx.listener(|shell, _: &NewQuery, window, cx| shell.open_query(window, cx)))
             .on_action(cx.listener(|shell, _: &SearchOrJump, window, cx| {
                 shell.search_or_leave(window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &ShowAgents, window, cx| {
+                shell.open_page(Page::Agents, (window, cx));
+                shell.show_details(window, cx);
             }))
             .on_action(cx.listener(|shell, _: &ShowHistory, window, cx| {
                 shell.open_page(Page::History, (window, cx));
@@ -88,6 +92,10 @@ impl Shell {
                 shell.tabs.activate(tab.0);
                 shell.show_active_tab(window, cx);
             }))
+    }
+
+    fn with_window_actions(element: Div, cx: &mut Context<Self>) -> Div {
+        element
             .on_action(cx.listener(|shell, _: &ToggleSidebar, window, cx| {
                 shell.toggle_sidebar(window, cx);
             }))
@@ -95,9 +103,7 @@ impl Shell {
                 shell.toggle_details(window, cx);
             }))
             .on_action(cx.listener(|shell, _: &ShowDetails, window, cx| {
-                if !shell.details.is_shown() {
-                    shell.toggle_details(window, cx);
-                }
+                shell.show_details(window, cx);
             }))
             .on_action(cx.listener(|shell, _: &CloseWindow, window, cx| {
                 shell.close_window(window, cx);

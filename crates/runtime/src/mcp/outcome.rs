@@ -142,6 +142,9 @@ pub(super) fn refused(error: BrokerError) -> Result<Answer, Error> {
         BrokerError::Failed(error) => {
             return failed((error, &Changes::default(), Hints::default()));
         }
+        BrokerError::Ending => {
+            "DataWicket is closing, so it takes no more calls. Ask the user to open it again before you go on."
+        }
         BrokerError::Denied(reason) => denied(reason),
         BrokerError::Paused => denied(DenyReason::Paused),
         BrokerError::Blocked => denied(DenyReason::AgentBlocked),

@@ -62,6 +62,9 @@ pub enum AgentFailure {
 /// Why a call from an agent did not become a request, or has no answer.
 #[derive(Debug, thiserror::Error)]
 pub enum BrokerError {
+    /// The app quits.
+    #[error("the app is closing")]
+    Ending,
     #[error("all agents are paused")]
     Paused,
     #[error("this agent is blocked")]

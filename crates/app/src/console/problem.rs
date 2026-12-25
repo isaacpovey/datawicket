@@ -171,17 +171,18 @@ fn cut(text: &str) -> String {
 
 /// Error texts start with a small letter and have no full stop, so that they can be joined.
 pub fn sentence(text: &str) -> String {
-    let text = cut(text);
-    let mut rest = text.chars();
-    let Some(first) = rest.next() else {
-        return text;
-    };
-    let end = if text.ends_with(['.', '!', '?']) {
-        ""
+    let text = with_capital(&cut(text));
+    if text.is_empty() || text.ends_with(['.', '!', '?']) {
+        text
     } else {
-        "."
-    };
-    format!("{}{}{end}", first.to_uppercase(), rest.as_str())
+        text + "."
+    }
+}
+
+pub fn with_capital(text: &str) -> String {
+    let mut rest = text.chars();
+    let first = rest.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(rest).collect()
 }
 
 #[cfg(test)]

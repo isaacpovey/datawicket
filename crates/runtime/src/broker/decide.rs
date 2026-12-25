@@ -3,7 +3,6 @@ use std::sync::Arc;
 use datawicket_core::operation::Risk;
 use datawicket_store::{ApprovalDecision, NewGrant, StoreError};
 use time::Duration;
-use tokio_util::sync::CancellationToken;
 
 use super::{
     Desk,
@@ -27,9 +26,15 @@ impl Desk {
             (Verdict::Reject { .. }, AgentAccess::Paused | AgentAccess::On)
             | (Verdict::RunOnce | Verdict::AllowChangesForAnHour, AgentAccess::On) => {}
         }
+        // The broker does not end between the look and the start.
+        let _running = self.running.token();
+        if self.quit.is_cancelled() {
+            return Err(DecideError::NotWaiting);
+        }
         let ruled = self.requests.answer((answer, self.clock.now()))?;
         // A task of its own, because the question is gone even if the caller leaves.
-        let carried_out = tokio::spawn(self.carry_out(ruled)).await;
+        let running = self.running.clone();
+        let carried_out = running.spawn(self.carry_out(ruled)).await;
         carried_out.map_err(StoreError::from)?
     }
 
@@ -62,15 +67,16 @@ impl Desk {
             self.finish((question.request.id, Outcome::failed(failure)));
             return Err(DecideError::Store(error));
         }
-        tokio::spawn(self.run(Job {
+        // The person wants it to run, whether or not the agent still waits.
+        let (running, gone) = (self.running.clone(), self.quit.child_token());
+        running.spawn(self.run(Job {
             request: Arc::clone(&question.request),
             operations: question.operations.clone(),
             complete: question.complete,
             covers: Covers::Approval {
                 up_to: question.risk,
             },
-            // The person wants it to run, whether or not the agent still waits.
-            gone: CancellationToken::new(),
+            gone,
         }));
         Ok(())
     }

@@ -11,7 +11,6 @@
 //! Agents see `shop` and `activity`, and not that there is also `payroll`.
 
 use std::{
-    collections::BTreeSet,
     env,
     io::{self, Write},
     num::ParseIntError,
@@ -70,7 +69,7 @@ struct Arguments {
 
 struct Host {
     server: McpServer,
-    shown: BTreeSet<ConnectionId>,
+    shown: Vec<Connection>,
 }
 
 #[tokio::main]
@@ -92,7 +91,7 @@ impl Host {
         let shop = connection(("shop", &*postgres, arguments.postgres));
         let activity = connection(("activity", &*mongo, arguments.mongo));
         let payroll = connection(("payroll", &*postgres, arguments.postgres));
-        let shown = BTreeSet::from([shop.id, activity.id]);
+        let shown = vec![shop.clone(), activity.clone()];
         let secrets = Arc::new(MemorySecrets::default());
         let store = Store::open(OpenStore {
             path: arguments.folder.join("datawicket.db"),
@@ -138,9 +137,7 @@ fn arguments() -> Result<Arguments, HostError> {
     })
 }
 
-async fn lets_in(
-    (broker, connections): (&Broker, BTreeSet<ConnectionId>),
-) -> Result<(), HostError> {
+async fn lets_in((broker, connections): (&Broker, Vec<Connection>)) -> Result<(), HostError> {
     let mut waiting = broker.consent();
     loop {
         let consent = waiting.wait_for(Option::is_some).await?.clone();

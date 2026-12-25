@@ -58,11 +58,15 @@ Development builds have no Developer ID. In debug builds only, step 3 compares t
 
 ### Approving an agent
 
-- First tool call from an unknown agent opens the connect sheet: name, who signed it, what started it, which connections it may see. Development connections are ticked; production is not.
+- First tool call from an unknown agent opens the connect sheet: name, who signed it, what started it, which connections it may see. Development connections are ticked; staging and production are not.
 - `initialize` and `tools/list` answer straight away so the agent does not time out. The tool call waits.
-- Refuse blocks that identity. Later attempts fail at once without another prompt. It can be unblocked on the Agents page.
-- One connect sheet at a time. While one is open, other unknown agents are told to try again. It closes when every program that asked is gone, and the next one is held for a minute for the program that was turned away first. Otherwise a program could keep the sheet by copying itself to another path.
-- After a sheet was refused or ran out, nobody is asked about the same program and script for 10 minutes, also when its file changed. Otherwise a program that changes one byte could ask again at once.
+- "Not now", or closing the sheet, answers nothing. The program waits until its ten minutes are over, and the Agents page has a line to open the sheet again for as long as it waits. If it leaves and connects again, nobody is asked, see below.
+- An answer is for what was on the screen. The app sends each ticked connection as it was shown, and compares it with what is saved in the transaction that lets the agent in. If one was changed, nothing is saved and the sheet stays. Levels are saved only for the environment that was shown.
+- "Block" blocks that identity and hangs up on the program. Later attempts fail at once without another prompt. It can be unblocked on the Agents page, and then has to connect again.
+- One connect sheet at a time. While one is open, other unknown agents are told to try again. It closes when every program that asked is gone, and the next one is held for a minute for the program that was turned away first. Otherwise the same program could take every turn.
+- After a program was blocked, its sheet ran out or you chose "Not now", nobody is asked about the same program and script for 10 minutes, also when its file changed. Otherwise a program that changes one byte could ask again at once. The same goes for a program that leaves twice within a minute while its sheet is open. Otherwise it could keep a sheet on the screen by connecting over and over, gone each time before you can press Block.
+- After three sheets within ten minutes that ended with "Not now" or because the program left, no more open by themselves, for all programs together. There is no small window and no notification for them either. They wait as a line on the Agents page, where "Answer" opens them, and count as well when nobody answers. Otherwise a program that copies itself to new paths could keep the window busy. After an Allow or Block the count starts again.
+- **Known limit: the queue for the sheet can be filled.** A program that starts from 100 different paths can do so, and a new agent is then not asked about. Agents already let in are not affected.
 - "Pause all agents" closes an open sheet and ends all temporary access.
 
 ## Access levels
@@ -196,7 +200,7 @@ A MongoDB script runs in its own program, `datawicket-script`, and the app treat
 
 - An approval covers the source for one run, up to the highest risk shown on the approval screen. Anything higher stops the run. It is not for the listed operations only, so anything else up to that risk runs too, and the screen says so.
 - It covers the connection as it was shown. When its name, hosts, user, database, sign-in, route, TLS or environment changes, or it is deleted, the request ends, also while it runs.
-- An approval never lifts a denial. While something runs, the broker looks again after every change to agents, levels, temporary access and "Pause all agents", and stops a run that would no longer be let through.
+- An approval never lifts a denial. While something runs, the broker looks again after every change to agents, levels, temporary access and "Pause all agents", and stops a run that would no longer be let through. It looks once more when a run ends. If it would be denied by then, the agent gets no rows, and hears which changes took effect.
 - Each question has its own id, also a second one about the same request, so a late or double answer cannot approve something that was not on the screen.
 - Every decision is written down before anybody hears of it: the answer of the person, an expiry, and a denial by the rules. If that fails, nothing runs. A run goes to `history` when it ends, so for one that the rules allow this does not hold.
 - `approvals` and `history` keep the newest entries of each owner, up to a number and a size, so one agent cannot push out what another did. Answers of the person count apart from denials and expiries, and runs that may have changed data apart from the rest, so an agent cannot push out its own traces with reads and refused requests either. With many more changes it still can.
@@ -232,7 +236,11 @@ Connections and the rows that grant access carry an HMAC-SHA256 over their own c
 - Levels with a bad seal fall back to Ask, Ask, Deny.
 - A connection's seal covers its name, engine, environment, hosts, user, sign-in, route and TLS. Without it, someone could point a connection set to Allow at another server, which would also be sent its password. A connection with a bad seal cannot be opened by you or by an agent. Delete it and add it again.
 - A connection's folder and position are not sealed. They only change where it is shown.
-- **Known limit: a seal does not say how old a row is.** Someone who can edit the file can put back a row they copied earlier, such as an agent's row from before you took a connection away, or a connection's old host. Stopping this needs a counter kept outside the file, which v1 does not have.
+- **Known limit: a seal does not say how old a row is.** Someone who can edit the file can put back a row they copied earlier, such as an agent's row from before you took a connection away, or a connection's old host. Stopping this needs a counter kept outside the file, which v1 does not have. If the Agents page is open meanwhile, it shows this only after the next change in the app.
+- **Known limit: a block can be deleted.** Someone who can edit the file can delete the row of a blocked agent. It is then asked about again, and not let in.
+- Triggers in the file do not run. Otherwise one could put a sealed row back each time you remove or block an agent or take a connection away.
+- Someone who can edit the file can change its tables and indexes too, so that a change in the app leaves the old sealed row behind. Each change to levels, agents and temporary access is therefore read back in the same transaction, without the file's indexes and in the way the broker reads it. When the old row is still there, nothing is saved and the app says so. Two rows for the same thing count as changed outside the app.
+- Reading back catches only what is wrong at that moment. It does not catch an old row that is put back later, see the known limit about old rows above.
 
 ## Data handling
 

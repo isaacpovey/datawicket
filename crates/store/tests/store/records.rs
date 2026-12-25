@@ -540,10 +540,7 @@ async fn tabs_are_saved_together_or_not_at_all() {
     let before = vec![one.clone(), other.clone()];
     let save_all = |all: Vec<_>| tabs.apply(all.into_iter().map(TabChange::Save).collect());
     save_all(before.clone()).await.unwrap();
-    test.execute(
-        "create trigger full before insert on tabs when new.text = 'too much'
-         begin select raise(abort, 'full'); end",
-    );
+    test.execute("alter table tabs add column full integer check (text <> 'too much')");
     let [edited, failing] = [(one, "select 2"), (other, "too much")].map(|(tab, text)| Tab {
         text: text.to_owned(),
         ..tab

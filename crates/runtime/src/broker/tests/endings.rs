@@ -23,13 +23,16 @@ use super::{
 };
 use crate::{
     broker::{
-        AgentFailure, BrokerError, Change, ChangeEnding, Changes, DenyReason, Failure, Outcome,
-        StoredRequest, Verdict,
+        AgentFailure, BrokerError, Change, ChangeEnding, Changes, DecideError, DenyReason, Failure,
+        Outcome, StoredRequest, Verdict,
         covers::Covers,
         gate::Supervised,
         journal::{Halt, Journal},
     },
-    connections::{ConnectionError, tests::world::soon},
+    connections::{
+        ConnectionError,
+        tests::world::{eventually, soon},
+    },
 };
 
 fn sources(changes: &Changes) -> Vec<(&str, ChangeEnding)> {
@@ -323,23 +326,51 @@ async fn an_answer_after_the_time_limit_is_too_late() {
     );
 }
 
+impl Scene {
+    fn supervised(&self, (source, limit): (&str, Duration)) -> Arc<Supervised> {
+        let mut request = StoredRequest::clone(&question(Risk::Read).request);
+        request.agent = self.agent.id;
+        request.connection = self.connection.clone();
+        request.source = source.to_owned();
+        request.limits.time = limit;
+        let covers = Covers::Rules {
+            expected: Risk::Change,
+        };
+        Arc::new(Supervised {
+            desk: Arc::clone(&self.broker.desk),
+            request: Arc::new(request),
+            covers,
+            cancel: CancellationToken::new(),
+            journal: Mutex::new(Journal::new(covers)),
+        })
+    }
+}
+
+#[tokio::test]
+async fn the_rows_of_a_run_that_ends_as_its_access_does_are_held_back() {
+    let scene = Scene::new().await;
+    let run = scene.supervised(("wait\nchange orders\nrows 3", Duration::from_secs(30)));
+    let session = FakeEngine(Arc::clone(&scene.database)).session();
+    let changes = scene.world.store.changes();
+    let mut following = pin!(run.follow_to_its_end((&*session, TabId::generate(), changes)));
+    assert!(following.as_mut().now_or_never().is_none());
+    scene.goes_on();
+    eventually(|| scene.database.runs_ended() == 1).await;
+    // Nobody looked at the end yet, and now the access is over too.
+    let (agent, connection) = (scene.agent.id, scene.connection.id);
+    scene.agents().hide(agent, connection).await.unwrap();
+    following.await.0.unwrap();
+    let closed = run.journal().close();
+    let hidden = DenyReason::Rule(Reason::ConnectionHidden);
+    assert!(matches!(closed.halt, Some(Halt::Denied(reason)) if reason == hidden));
+    assert_eq!(sources(&closed.changes), [("change orders", DONE)]);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_run_that_ends_as_its_time_does_is_too_late() {
     let scene = Scene::new().await;
     let limit = Duration::from_secs(30);
-    let mut request = StoredRequest::clone(&question(Risk::Read).request);
-    request.source = "wait\nprint late".to_owned();
-    request.limits.time = limit;
-    let covers = Covers::Rules {
-        expected: Risk::Read,
-    };
-    let run = Arc::new(Supervised {
-        desk: Arc::clone(&scene.broker.desk),
-        request: Arc::new(request),
-        covers,
-        cancel: CancellationToken::new(),
-        journal: Mutex::new(Journal::new(covers)),
-    });
+    let run = scene.supervised(("wait\nprint late", limit));
     let session = FakeEngine(Arc::clone(&scene.database)).session();
     let changes = scene.world.store.changes();
     let mut following = pin!(run.follow_to_its_end((&*session, TabId::generate(), changes)));
@@ -546,4 +577,39 @@ fn a_connection_that_does_not_open_is_reduced_to_its_kind() {
     ] {
         assert_eq!(AgentFailure::from(Failure::Opening(error)), expected);
     }
+}
+
+#[tokio::test]
+async fn shutting_down_cancels_what_runs_and_starts_nothing_else() {
+    let scene = Scene::with(CAREFUL).await;
+    // Every preview goes on until it is stopped.
+    scene.database.shows.send_replace(0);
+    let running = scene.start("read orders\nwait\nread customers");
+    scene.sees(&["read orders"]).await;
+    let approved = scene.start("change orders\nwait\nchange customers");
+    let question = scene.question().await;
+    scene.decide((&question, Verdict::RunOnce)).await.unwrap();
+    scene.sees(&["read orders", "change orders"]).await;
+    let unanswered = scene.start("change shops");
+    let question = scene.question().await;
+    eventually(|| scene.database.shows.receiver_count() == 1).await;
+
+    soon(scene.broker.shut_down()).await;
+    assert!(scene.broker.approvals().borrow().is_empty());
+    assert_eq!(scene.database.shows.receiver_count(), 0);
+    let answered = scene.decide((&question, Verdict::RunOnce)).await;
+    assert!(matches!(answered, Err(DecideError::NotWaiting)));
+    soon(scene.broker.shut_down()).await;
+
+    for (call, changed) in [(running, 0), (approved, 1), (unanswered, 0)] {
+        let outcome = soon(call).await.unwrap().unwrap();
+        let Outcome::Failed { error, changes } = outcome else {
+            panic!("not cancelled: {outcome:?}")
+        };
+        assert!(matches!(error, AgentFailure::Cancelled));
+        assert_eq!(changes.listed.len(), changed);
+    }
+    let refused = scene.submit("read shops").await;
+    assert!(matches!(refused, Err(BrokerError::Ending)));
+    assert_eq!(scene.database.sent(), ["read orders", "change orders"]);
 }

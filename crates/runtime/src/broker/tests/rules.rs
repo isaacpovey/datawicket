@@ -154,6 +154,7 @@ fn agent(last_used_at: OffsetDateTime) -> Agent {
         id: AgentId::generate(),
         name: "agent".to_owned(),
         identity: verified("a"),
+        signer: None,
         created_at: NOW,
         last_used_at,
         blocked: false,

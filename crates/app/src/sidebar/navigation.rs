@@ -3,12 +3,14 @@ use datawicket_ui::{
 };
 use gpui::{
     Action, App, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    StatefulInteractiveElement, Styled, Window, accesskit::Role, div, prelude::FluentBuilder, px,
+    SharedString, StatefulInteractiveElement, Styled, Window, accesskit::Role, div,
+    prelude::FluentBuilder, px,
 };
 
 use crate::{
     actions::{
-        SearchOrJump, ShowApprovals, ShowHistory, ShowSavedQueries, ShowSettings, shortcut_of,
+        SearchOrJump, ShowAgents, ShowApprovals, ShowHistory, ShowSavedQueries, ShowSettings,
+        shortcut_of,
     },
     shell::Page,
 };
@@ -27,10 +29,15 @@ pub fn top(shell: &FocusHandle, in_front: Option<Page>) -> Div {
 }
 
 /// What is below them.
-pub fn bottom(shell: &FocusHandle, in_front: Option<Page>) -> Div {
+pub fn bottom((shell, agents): (&FocusHandle, String), in_front: Option<Page>) -> Div {
     let settings = (IconName::Settings, "Settings");
-    rows([SidebarRow::new(settings, ShowSettings, shell)
-        .selection((in_front == Some(Page::Settings)).into())])
+    rows([
+        SidebarRow::new((IconName::Agent, "Agents"), ShowAgents, shell)
+            .detail(agents)
+            .selection((in_front == Some(Page::Agents)).into()),
+        SidebarRow::new(settings, ShowSettings, shell)
+            .selection((in_front == Some(Page::Settings)).into()),
+    ])
 }
 
 fn rows(rows: impl IntoIterator<Item = SidebarRow>) -> Div {
@@ -47,6 +54,8 @@ fn rows(rows: impl IntoIterator<Item = SidebarRow>) -> Div {
 struct SidebarRow {
     icon: IconName,
     label: &'static str,
+    /// Below the label.
+    detail: Option<String>,
     action: Box<dyn Action>,
     /// Rows act on what the shell handles, whatever has the keyboard now.
     shell: FocusHandle,
@@ -62,9 +71,17 @@ impl SidebarRow {
         Self {
             icon,
             label,
+            detail: None,
             action: Box::new(action),
             shell: shell.clone(),
             selection: Selection::Unselected,
+        }
+    }
+
+    fn detail(self, detail: String) -> Self {
+        Self {
+            detail: Some(detail),
+            ..self
         }
     }
 
@@ -78,11 +95,25 @@ impl RenderOnce for SidebarRow {
         let tokens = cx.tokens();
         let shortcut = shortcut_of(self.action.as_ref(), window);
         let is_available = window.is_action_available_in(self.action.as_ref(), &self.shell, cx);
+        let (height, name) = match &self.detail {
+            None => (CONTROL_HEIGHT, self.label.into()),
+            Some(detail) => (px(40.), format!("{}, {detail}", self.label).into()),
+        };
+        let name: SharedString = name;
+        let detail = self.detail.map(|detail| {
+            div()
+                .truncate()
+                .text_size(px(11.5))
+                .line_height(px(15.))
+                .text_color(tokens.dim)
+                .child(detail)
+        });
+        let label = div().truncate().line_height(px(17.)).child(self.label);
         let row = div()
             .id(self.label)
             .role(Role::Button)
-            .aria_label(self.label)
-            .h(CONTROL_HEIGHT)
+            .aria_label(name)
+            .h(height)
             .px(px(8.))
             .flex()
             .items_center()
@@ -90,7 +121,7 @@ impl RenderOnce for SidebarRow {
             .rounded(CONTROL_RADIUS)
             .text_color(tokens.muted)
             .child(Icon::from(self.icon))
-            .child(div().flex_1().min_w_0().truncate().child(self.label))
+            .child(div().flex_1().min_w_0().child(label).children(detail))
             .when_some(shortcut, |row, shortcut| {
                 row.child(
                     div()

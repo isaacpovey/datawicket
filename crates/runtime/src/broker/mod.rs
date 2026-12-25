@@ -35,11 +35,12 @@ use tokio::{
     sync::{broadcast, watch},
     time::sleep,
 };
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 pub(crate) use self::{client::ANSWERS_WITHIN, limits::MOST_ROWS};
 pub use self::{
     client::{AgentClient, AgentRequest},
-    consent::{ConsentAnswer, ConsentId, ConsentVerdict, PendingConsent},
+    consent::{Appears, ConsentAnswer, ConsentId, ConsentVerdict, PendingConsent},
     covers::WhyAsked,
     error::{AgentFailure, BrokerError, DecideError, Failure},
     expired::ExpiredSession,
@@ -51,7 +52,7 @@ pub use self::{
         Answer, AskedOperation, Counted, Extent, OperationPreview, PendingApproval, QuestionId,
         Sample, StoredRequest, Verdict,
     },
-    standing::AgentAccess,
+    standing::{AgentAccess, UNTRUSTED_LEVELS, access_lasts},
 };
 use self::{consent::Consents, expired::ExpiredSessions, requests::Requests};
 use crate::connections::{Clock, Connections};
@@ -83,6 +84,8 @@ struct Desk {
     requests: Requests,
     consents: Consents,
     expired_sessions: ExpiredSessions,
+    quit: CancellationToken,
+    running: TaskTracker,
 }
 
 impl Broker {
@@ -104,6 +107,8 @@ impl Broker {
             requests: Requests::new(),
             consents: Consents::new(),
             expired_sessions: ExpiredSessions::new(),
+            quit: CancellationToken::new(),
+            running: TaskTracker::new(),
         };
         Self {
             desk: Arc::new(desk),
@@ -131,7 +136,14 @@ impl Broker {
         self.desk.consents.shown()
     }
 
-    /// Works once for each question.
+    /// The person does not want to answer now. The question stays open while somebody waits for it,
+    /// but nobody is asked about this program again for a while.
+    pub fn put_aside(&self, consent: ConsentId) {
+        self.desk.put_aside(consent);
+    }
+
+    /// Works once for each question, unless a connection was changed after it was shown. Then
+    /// nothing is saved, and the question waits for another answer.
     pub async fn decide_consent(&self, answer: ConsentAnswer) -> Result<(), DecideError> {
         Arc::clone(&self.desk).decide_consent(answer).await
     }
@@ -144,6 +156,14 @@ impl Broker {
 
     pub async fn agent_access(&self) -> Result<AgentAccess, StoreError> {
         self.desk.agent_access().await
+    }
+
+    /// Starts nothing from here on, and takes back what the person was asked. Waits until
+    /// everything that runs was cancelled on its server and written down.
+    pub async fn shut_down(&self) {
+        self.desk.quit.cancel();
+        self.desk.running.close();
+        self.desk.running.wait().await;
     }
 
     /// Pausing also stops what runs, takes back what the person was asked and ends all temporary

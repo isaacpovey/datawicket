@@ -71,6 +71,18 @@ impl Shell {
         false
     }
 
+    /// For the red button. A shortcut goes through [`Self::close_window`].
+    pub(super) fn ask_before_closing(window: &Window, cx: &Context<Self>) {
+        let shell = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            let can_leave = |shell: &mut Self, cx: &mut Context<Self>| {
+                shell.can_leave(Leaving::Window, (window, cx))
+            };
+            // Without a shell there is nothing to lose.
+            shell.update(cx, can_leave).unwrap_or(true)
+        });
+    }
+
     pub(super) fn close_window(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.can_leave(Leaving::Window, (window, cx)) {
             window.remove_window();

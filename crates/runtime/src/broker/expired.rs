@@ -5,6 +5,7 @@ use std::{
     sync::{Mutex, PoisonError},
 };
 
+use datawicket_core::agent::AgentIdentity;
 use time::{Duration, OffsetDateTime};
 use tokio::sync::broadcast;
 
@@ -17,8 +18,10 @@ const MOST_UNSEEN: usize = 16;
 pub struct ExpiredSession {
     /// The AWS profile to sign in to.
     pub profile: String,
-    /// The name of the agent that needs it. For display only.
-    pub agent: String,
+    /// The agent that needs it.
+    pub agent: AgentIdentity,
+    /// Its own words, unless the identity says otherwise. For display only.
+    pub name: String,
 }
 
 pub(super) struct ExpiredSessions {

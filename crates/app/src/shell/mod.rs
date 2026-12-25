@@ -34,6 +34,7 @@ use self::{
 };
 use crate::{
     actions::{NewConnection, NewQuery, button_for},
+    agents::MainWindowSheet,
     connection_form::Subject,
     data::ObjectTab,
     services::Services,
@@ -122,6 +123,7 @@ pub struct Shell {
     details: Panel,
     details_split: Entity<ResizableState>,
     palette: Option<OpenPalette>,
+    _connect_sheet: Entity<MainWindowSheet>,
     focus: FocusHandle,
     layout: watch::Sender<SavedLayout>,
     services: Services,
@@ -147,14 +149,7 @@ impl Shell {
             });
         })
         .detach();
-        let shell = cx.weak_entity();
-        window.on_window_should_close(cx, move |window, cx| {
-            let can_leave = |shell: &mut Self, cx: &mut Context<Self>| {
-                shell.can_leave(Leaving::Window, (window, cx))
-            };
-            // Without a shell there is nothing to lose.
-            shell.update(cx, can_leave).unwrap_or(true)
-        });
+        Self::ask_before_closing(window, cx);
         let tabs = saved
             .tabs
             .into_iter()
@@ -182,6 +177,7 @@ impl Shell {
             details: saved.details,
             details_split: new_split(cx),
             palette: None,
+            _connect_sheet: cx.new(|cx| MainWindowSheet::new(services.clone(), (window, cx))),
             focus,
             layout,
             services,
@@ -267,6 +263,12 @@ impl Shell {
         self.sidebar_split = new_split(cx);
         self.save(window, cx);
         cx.notify();
+    }
+
+    fn show_details(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.details.is_shown() {
+            self.toggle_details(window, cx);
+        }
     }
 
     fn toggle_details(&mut self, window: &Window, cx: &mut Context<Self>) {

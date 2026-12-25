@@ -23,7 +23,7 @@ const VERIFIED_LASTS: Duration = Duration::days(90);
 const UNVERIFIED_LASTS: Duration = Duration::days(30);
 
 /// For a connection whose levels are missing or were changed outside the app.
-const UNTRUSTED_LEVELS: Levels = Levels {
+pub const UNTRUSTED_LEVELS: Levels = Levels {
     read: Effect::Ask,
     change: Effect::Ask,
     high: Effect::Deny,
@@ -257,10 +257,11 @@ pub(super) fn find_agent<'a>(
     let same = agents.iter().filter(|agent| agent.identity == *identity);
     // A block counts even if the same agent was also saved another time.
     same.max_by_key(|agent| (agent.blocked, agent.last_used_at))
-        .filter(|agent| agent.blocked || now - agent.last_used_at < lasts(identity))
+        .filter(|agent| agent.blocked || now - agent.last_used_at < access_lasts(identity))
 }
 
-fn lasts(identity: &AgentIdentity) -> Duration {
+/// How long an agent keeps its access without using it.
+pub fn access_lasts(identity: &AgentIdentity) -> Duration {
     match identity {
         AgentIdentity::Verified { .. } => VERIFIED_LASTS,
         AgentIdentity::Unverified { .. } => UNVERIFIED_LASTS,

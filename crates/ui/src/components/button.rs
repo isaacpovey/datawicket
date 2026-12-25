@@ -28,6 +28,14 @@ pub enum Availability {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Keyboard {
+    /// Reaches it with Tab.
+    OnButton,
+    /// Acts on the row that the button is in.
+    InAList,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Face {
     Label,
     LabelWithIcon(IconName),
@@ -44,6 +52,7 @@ pub struct Button {
     shortcut: Option<SharedString>,
     availability: Availability,
     menu: Selection,
+    keyboard: Keyboard,
     on_click: Option<ClickHandler>,
 }
 
@@ -58,6 +67,7 @@ impl Button {
             shortcut: None,
             availability: Availability::Available,
             menu: Selection::Unselected,
+            keyboard: Keyboard::OnButton,
             on_click: None,
         }
     }
@@ -92,6 +102,15 @@ impl Button {
     pub fn availability(self, availability: Availability) -> Self {
         Self {
             availability,
+            ..self
+        }
+    }
+
+    /// For a row of a list that has the keyboard, and does the same with a key. Tab passes over the
+    /// button, or that key would act on the row the list is at instead.
+    pub fn in_a_list(self) -> Self {
+        Self {
+            keyboard: Keyboard::InAList,
             ..self
         }
     }
@@ -211,7 +230,9 @@ impl RenderOnce for Button {
         match self.availability {
             Availability::Unavailable => button.opacity(0.5),
             Availability::Available => button
-                .focus_ring(tokens)
+                .when(self.keyboard == Keyboard::OnButton, |button| {
+                    button.focus_ring(tokens)
+                })
                 .hover(|style| match kind {
                     ButtonKind::Primary => style.opacity(0.9),
                     ButtonKind::Plain | ButtonKind::Quiet | ButtonKind::Danger => {

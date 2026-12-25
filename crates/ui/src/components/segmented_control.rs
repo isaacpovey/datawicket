@@ -13,7 +13,7 @@ use gpui_component::tooltip::Tooltip;
 
 use super::Tone;
 use crate::{
-    focus::FocusRing,
+    focus::{FocusRing, ring},
     tokens::{ActiveTokens, CONTROL_HEIGHT, CONTROL_RADIUS, Tokens},
 };
 
@@ -34,6 +34,14 @@ enum Layout {
     Joined,
     /// Each in a frame of its own.
     Separate,
+}
+
+/// Where the keyboard reaches the segments.
+enum Keyboard<T> {
+    /// Each with Tab.
+    OnEachSegment,
+    /// The list that the control is in moves between them, and is at this one now.
+    InAList(Option<T>),
 }
 
 impl<T> Segment<T> {
@@ -76,6 +84,7 @@ pub struct SegmentedControl<T: PartialEq + 'static> {
     /// Every segment this wide, or as wide as its own label.
     segment_width: Option<Pixels>,
     layout: Layout,
+    keyboard: Keyboard<T>,
     on_select: Option<SelectHandler<T>>,
 }
 
@@ -87,6 +96,7 @@ impl<T: PartialEq + 'static> SegmentedControl<T> {
             segments: Vec::new(),
             segment_width: None,
             layout: Layout::Joined,
+            keyboard: Keyboard::OnEachSegment,
             on_select: None,
         }
     }
@@ -160,6 +170,7 @@ impl<T: PartialEq + 'static> RenderOnce for SegmentedControl<T> {
             segments,
             segment_width,
             layout,
+            keyboard,
             on_select,
         } = self;
         let buttons = segments.into_iter().enumerate().map(|(index, segment)| {
@@ -170,7 +181,13 @@ impl<T: PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                     Some(width) => button.w(width),
                     None => button.px(px(10.)),
                 })
-                .focus_ring(tokens)
+                .map(|button| match &keyboard {
+                    Keyboard::OnEachSegment => button.focus_ring(tokens),
+                    Keyboard::InAList(at) => button
+                        .when(at.as_ref() == Some(&segment.value), |button| {
+                            button.shadow(vec![ring(tokens)])
+                        }),
+                })
                 .when_some(on_select.clone(), |button, on_select| {
                     button.on_click(move |_, window, cx| on_select(&segment.value, window, cx))
                 })
@@ -211,6 +228,15 @@ impl EffectControl {
 
     pub fn on_select(self, handler: impl Fn(&Effect, &mut Window, &mut App) + 'static) -> Self {
         Self(self.0.on_select(handler))
+    }
+
+    /// For a list in which the arrow keys move between controls. Tab passes over this one, and
+    /// the ring is around `effect`.
+    pub fn in_a_list(self, effect: Option<Effect>) -> Self {
+        Self(SegmentedControl {
+            keyboard: Keyboard::InAList(effect),
+            ..self.0
+        })
     }
 }
 

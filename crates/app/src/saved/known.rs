@@ -23,7 +23,7 @@ impl KnownQueries {
     ) -> Self {
         let queries = SavedQueries::new(store.clone());
         let saved = SavedPart {
-            area: Area::SavedQueries,
+            areas: &[Area::SavedQueries],
             load: move || {
                 let queries = queries.clone();
                 async move { queries.load().await }

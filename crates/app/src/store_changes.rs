@@ -11,9 +11,9 @@ use crate::{
     error::AppError,
 };
 
-/// A part of what is saved, and how to load it again after a change.
+/// Parts of what is saved, and how to load them again after a change to one.
 pub struct SavedPart<L> {
-    pub area: Area,
+    pub areas: &'static [Area],
     pub load: L,
     pub failed: fn(StoreError) -> AppError,
 }
@@ -30,10 +30,14 @@ where
     L: Fn() -> W + Send + 'static,
     W: Future<Output = Result<T, StoreError>> + Send + 'static,
 {
-    let SavedPart { area, load, failed } = saved;
+    let SavedPart {
+        areas,
+        load,
+        failed,
+    } = saved;
     let changes = store.changes();
     let mut loaded = bridge.stream(|sender| async move {
-        send_changes((changes, area), load, sender).await;
+        send_changes((changes, areas), load, sender).await;
     });
     cx.spawn(async move |entity, cx| {
         loop {
@@ -52,7 +56,7 @@ where
 }
 
 async fn send_changes<T, W>(
-    (mut changes, area): (broadcast::Receiver<Area>, Area),
+    (mut changes, areas): (broadcast::Receiver<Area>, &[Area]),
     load: impl Fn() -> W,
     sender: mpsc::Sender<Result<T, StoreError>>,
 ) where
@@ -60,7 +64,7 @@ async fn send_changes<T, W>(
 {
     loop {
         match changes.recv().await {
-            Ok(changed) if changed == area => {}
+            Ok(changed) if areas.contains(&changed) => {}
             Err(RecvError::Lagged(_)) => {}
             Ok(_) => continue,
             Err(RecvError::Closed) => return,

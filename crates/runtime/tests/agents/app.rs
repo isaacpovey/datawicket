@@ -270,6 +270,7 @@ fn agent(connection: ConnectionId) -> Agent {
             team: "EXAMPLE123".to_owned(),
             identifier: "com.example.agent".to_owned(),
         },
+        signer: None,
         created_at: OffsetDateTime::now_utc(),
         last_used_at: OffsetDateTime::now_utc(),
         blocked: false,

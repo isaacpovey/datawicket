@@ -1,12 +1,13 @@
 use std::time::Duration;
 
-use datawicket_runtime::Connections;
+use datawicket_runtime::{Broker, Connections};
 use datawicket_store::StoreError;
 use gpui::App;
 use tokio::{sync::mpsc, time::timeout};
 use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 
 use crate::{
+    agents::Serving,
     alert::{self, Afterwards},
     bridge::Bridge,
     console::Workers,
@@ -22,6 +23,9 @@ const FOR_CHANGES: Duration = Duration::from_secs(5);
 /// What still has to happen after somebody quit.
 pub struct Unfinished {
     pub workers: Workers,
+    pub broker: Broker,
+    /// `None` when agents cannot connect.
+    pub serving: Option<Serving>,
     pub connections: Connections,
     pub changes: SavedConnections,
     pub tabs: Saving,
@@ -91,6 +95,8 @@ impl Unfinished {
     async fn finish(self) -> Result<(), AppError> {
         let Self {
             workers,
+            broker,
+            serving,
             connections,
             changes,
             tabs,
@@ -98,9 +104,9 @@ impl Unfinished {
         } = self;
         let disconnect = async {
             // Whatever takes longer ends with the process, and tunnels must not stay behind.
-            timeout(FOR_WORKERS, workers.shut_down())
-                .await
-                .unwrap_or(());
+            let work =
+                async { tokio::join!(workers.shut_down(), broker.shut_down(), hang_up(serving)) };
+            timeout(FOR_WORKERS, work).await.unwrap_or(((), (), ()));
             timeout(FOR_CONNECTIONS, connections.shut_down())
                 .await
                 .unwrap_or(());
@@ -112,14 +118,24 @@ impl Unfinished {
     }
 }
 
+async fn hang_up(serving: Option<Serving>) {
+    if let Some(serving) = serving {
+        serving.finish().await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::{sync::Arc, thread, time::Instant};
 
-    use datawicket_core::connection::{Connection, Environment, SignIn};
+    use datawicket_core::{
+        connection::{Connection, Environment, SignIn},
+        engine::Limits,
+    };
+    use datawicket_runtime::AgentRequest;
     use datawicket_store::Settings;
     use gpui::{Entity, TestAppContext, VisualTestContext, px};
-    use tokio::sync::watch;
+    use tokio::{sync::watch, time::sleep};
 
     use super::*;
     use crate::{
@@ -128,7 +144,12 @@ mod tests {
         services::Services,
         shell::{SavedLayout, SavedTab, TabKind},
         sidebar::EditedConnection,
-        test_world::{World, slow_secrets::SlowSecrets, wait_until},
+        test_world::{
+            World,
+            programs::{signed, soon_enough},
+            slow_secrets::SlowSecrets,
+            wait_until,
+        },
     };
 
     /// Longer than GPUI waits by itself.
@@ -142,6 +163,8 @@ mod tests {
         };
         Unfinished {
             workers: services.workers.clone(),
+            broker: services.broker.clone(),
+            serving: None,
             connections: services.connections.clone(),
             changes: services.saved.clone(),
             tabs: nothing(),
@@ -216,6 +239,40 @@ mod tests {
         TestAppContext::update(cx, App::shutdown);
         assert!(started.elapsed() < FOR_WORKERS);
         assert_eq!(world.database.closed_tabs.lock().unwrap().len(), 1);
+    }
+
+    #[gpui::test]
+    fn quitting_stops_what_an_agent_runs(cx: &mut TestAppContext) {
+        let world = World::new(&[Environment::Development]);
+        let connection = world.connections[0].id;
+        world.save_agent("helper", &[connection]);
+        let services = world.services(cx);
+        cx.update(|cx| unfinished(&services, cx).finish_on_quit(&services.bridge, cx));
+        let client = world.broker.client(signed("helper"));
+        let request = AgentRequest {
+            connection,
+            source: "wait".to_owned(),
+            reason: "to see it stop".to_owned(),
+            limits: Limits {
+                rows: 1.try_into().unwrap(),
+                bytes: None,
+                time: Duration::from_secs(600),
+            },
+            answer_by: soon_enough(),
+        };
+        let _query = world
+            .bridge()
+            .run(async move { client.submit(request).await });
+        let runs = async {
+            while world.database.sources().is_empty() {
+                sleep(Duration::from_millis(5)).await;
+            }
+        };
+        world
+            .block_on(async { timeout(Duration::from_secs(60), runs).await })
+            .unwrap();
+        cx.quit();
+        assert_eq!(*world.database.cancelled.lock().unwrap(), 1);
     }
 
     #[gpui::test]

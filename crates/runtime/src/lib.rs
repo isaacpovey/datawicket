@@ -5,11 +5,12 @@ mod connections;
 mod mcp;
 
 pub use broker::{
-    AgentAccess, AgentClient, AgentFailure, AgentRequest, AgentResult, Answer, AskedOperation,
-    Broker, BrokerError, BrokerSetup, Change, ChangeEnding, Changes, ConsentAnswer, ConsentId,
-    ConsentVerdict, Counted, DecideError, DenyReason, ExpiredSession, Extent, Failure, NamedValue,
-    ObjectOf, OperationPreview, Outcome, PendingApproval, PendingConsent, QuestionId, RowSet,
-    Sample, StoredRequest, Verdict, VisibleConnection, WhyAsked,
+    AgentAccess, AgentClient, AgentFailure, AgentRequest, AgentResult, Answer, Appears,
+    AskedOperation, Broker, BrokerError, BrokerSetup, Change, ChangeEnding, Changes, ConsentAnswer,
+    ConsentId, ConsentVerdict, Counted, DecideError, DenyReason, ExpiredSession, Extent, Failure,
+    NamedValue, ObjectOf, OperationPreview, Outcome, PendingApproval, PendingConsent, QuestionId,
+    RowSet, Sample, StoredRequest, UNTRUSTED_LEVELS, Verdict, VisibleConnection, WhyAsked,
+    access_lasts,
 };
 pub use connections::{
     Clock, ConnectionError, ConnectionSetup, ConnectionState, ConnectionTest, Connections,

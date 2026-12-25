@@ -9,4 +9,6 @@ mod folders;
 #[cfg(test)]
 mod records;
 #[cfg(test)]
+mod schema;
+#[cfg(test)]
 mod support;

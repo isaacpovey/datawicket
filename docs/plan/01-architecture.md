@@ -153,7 +153,7 @@ The UI holds entities that receive runtime events through a channel and a `cx.sp
 | `folders` | id, parent_id, name, position |
 | `connections` | id, folder_id, position, name, engine, environment, spec (JSON: target, sign-in, route, TLS), seal |
 | `access_levels` | connection_id, read, change, high, seal |
-| `agents` | id, name, identity (JSON), created_at, last_used_at, blocked, seal |
+| `agents` | id, name, identity (JSON), signer (the name in the certificate, only shown), created_at, last_used_at, blocked, seal |
 | `agent_connections` | agent_id, connection_id |
 | `temporary_grants` | agent_id, connection_id, up_to, until, seal |
 | `history` | id, connection_id, agent_id (null for you), source, started_at, took_ms, rows, outcome, may_have_changed |

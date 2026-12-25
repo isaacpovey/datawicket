@@ -56,7 +56,7 @@ use self::{
 };
 pub use self::{
     access::{Access, is_same_place},
-    problem::sentence,
+    problem::{sentence, with_capital},
     statement::SEARCHED_BYTES,
     view::line_numbers,
     words::{count, grouped, one_line, short_count, size, time_since, time_taken},

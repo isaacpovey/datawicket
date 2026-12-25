@@ -1,5 +1,7 @@
 use std::{env::VarError, fmt::Display, io};
 
+use datawicket_aws::AwsError;
+use datawicket_runtime::DecideError;
 use datawicket_secrets::SecretsError;
 use datawicket_store::{StoreError, UnreadableTab};
 use datawicket_ui::UiError;
@@ -53,6 +55,14 @@ pub enum AppError {
     SettingsNotRead(#[source] StoreError),
     #[error("The change to your settings could not be saved: {0}")]
     SettingsNotSaved(#[source] StoreError),
+    #[error("What agents may do could not be read: {0}")]
+    AgentsNotRead(#[source] StoreError),
+    #[error("The change to what agents may do could not be saved: {0}")]
+    AgentsNotChanged(#[source] StoreError),
+    #[error("Your answer to the agent could not be saved: {0}")]
+    AgentNotAnswered(#[source] DecideError),
+    #[error("DataWicket could not sign in to AWS: {0}")]
+    NotSignedInToAws(#[source] AwsError),
     #[error("The Keychain cannot be used: {0}")]
     Secrets(#[from] SecretsError),
     #[error("Your saved connections could not be opened: {0}")]

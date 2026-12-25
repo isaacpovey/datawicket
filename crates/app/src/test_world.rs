@@ -2,13 +2,17 @@ mod fake_database;
 pub mod fake_rows;
 pub mod outline;
 mod pretend;
+pub mod programs;
 pub mod slow_secrets;
 pub mod with_mongo;
 pub mod with_postgres;
 
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -19,7 +23,10 @@ use datawicket_core::{
     },
     engine::Engine,
 };
-use datawicket_runtime::{ConnectionSetup, Connections, EngineRegistry, SystemClock};
+use datawicket_link::BRIDGE_NAME;
+use datawicket_runtime::{
+    Broker, BrokerSetup, ConnectionSetup, Connections, EngineRegistry, SystemClock,
+};
 use datawicket_secrets::{KeychainSealer, MemorySecrets};
 use datawicket_store::{
     Catalogs, Connections as ConnectionStore, History, OpenStore, SavedQueries, Store,
@@ -32,6 +39,7 @@ use tokio::runtime::Runtime;
 pub use self::fake_database::FakeDatabase;
 use self::fake_database::FakeEngine;
 use crate::{
+    agents::{Asking, Guide, KnownAgents, Setup},
     bridge::Bridge,
     complete::{SuggestedNames, Suggesting},
     connections::Backend,
@@ -54,7 +62,28 @@ pub struct World {
     aws: AwsProfiles,
     list: ConnectionList,
     manager: Connections,
+    pub broker: Broker,
+    /// How often the app would have quit.
+    pub quits: Arc<AtomicUsize>,
     runtime: Runtime,
+}
+
+async fn open_store(
+    folder: &TempDir,
+    (secrets, connections): (&MemorySecrets, &[Connection]),
+) -> Store {
+    let sealer = KeychainSealer::load(secrets).await.unwrap();
+    let store = Store::open(OpenStore {
+        path: folder.path().join("datawicket.db"),
+        sealer: Arc::new(sealer),
+    })
+    .await
+    .unwrap();
+    let saved = ConnectionStore::new(store.clone());
+    for connection in connections {
+        saved.create(connection.clone()).await.unwrap();
+    }
+    store
 }
 
 impl World {
@@ -85,20 +114,7 @@ impl World {
         let runtime = Runtime::new().unwrap();
         let folder = TempDir::new().unwrap();
         let secrets = Arc::new(MemorySecrets::default());
-        let store = runtime.block_on(async {
-            let sealer = KeychainSealer::load(secrets.as_ref()).await.unwrap();
-            let store = Store::open(OpenStore {
-                path: folder.path().join("datawicket.db"),
-                sealer: Arc::new(sealer),
-            })
-            .await
-            .unwrap();
-            let saved = ConnectionStore::new(store.clone());
-            for connection in &connections {
-                saved.create(connection.clone()).await.unwrap();
-            }
-            store
-        });
+        let store = runtime.block_on(open_store(&folder, (&secrets, &connections)));
         let engines = EngineRegistry::new(engines);
         let aws = AwsProfiles::in_files(AwsFiles {
             config: folder.path().join("config"),
@@ -114,6 +130,11 @@ impl World {
             clock: Arc::new(SystemClock),
         };
         let manager = runtime.block_on(async { Connections::new(setup) });
+        let broker = Broker::new(BrokerSetup {
+            connections: manager.clone(),
+            store: store.clone(),
+            clock: Arc::new(SystemClock),
+        });
         Self {
             database,
             connections,
@@ -127,6 +148,8 @@ impl World {
             folder,
             aws,
             manager,
+            broker,
+            quits: Arc::default(),
             runtime,
         }
     }
@@ -153,7 +176,16 @@ impl World {
             history: History::new(self.store.clone()),
             bridge: bridge.clone(),
         };
+        let agents = self.backend().agents();
+        let setup = self.setup();
+        let access = self.block_on(agents.load());
+        let saved = self.saved();
         Services {
+            agents: cx.new(|cx| KnownAgents::new(access, (agents, &self.store, &bridge), cx)),
+            asking: cx.new(|cx| Asking::new((&self.broker, &bridge), cx)),
+            guide: cx.new(|cx| Guide::new(setup, (&bridge, &saved), cx)),
+            reachable: Ok(()),
+            broker: self.broker.clone(),
             names,
             suggested: cx.new(|_| SuggestedNames::new(suggesting)),
             queries: cx.new(|cx| KnownQueries::new(queries, (&self.store, &bridge), cx)),
@@ -163,7 +195,7 @@ impl World {
             workers: Workers::default(),
             known,
             engines: self.list.engines.clone(),
-            saved: self.saved(),
+            saved,
             tunnels: Arc::clone(&self.tunnels),
             aws: self.aws.clone(),
             sign_in_to_aws: Arc::new(move |profile| {
@@ -189,14 +221,18 @@ impl World {
         });
     }
 
-    /// Makes this fail from now on, such as `delete on connections`.
-    pub fn refuse(&self, change: &str) {
-        rusqlite::Connection::open(self.folder.path().join("datawicket.db"))
-            .unwrap()
-            .execute_batch(&format!(
-                "create trigger refuse before {change} begin select raise(abort, 'refused'); end"
-            ))
-            .unwrap();
+    /// Makes every change to this table fail from now on, while it can still be read.
+    pub fn refuse_changes_to(&self, table: &str) {
+        self.change_outside(&format!(
+            "alter table {table} rename to kept; create view {table} as select * from kept"
+        ));
+    }
+
+    /// As another program would, so without a seal and without telling the store.
+    pub fn change_outside(&self, sql: &str) {
+        let file = self.folder.path().join("datawicket.db");
+        let file = rusqlite::Connection::open(file).unwrap();
+        file.execute_batch(sql).unwrap();
     }
 
     pub fn saved(&self) -> SavedConnections {
@@ -210,12 +246,31 @@ impl World {
     pub fn backend(&self) -> Backend {
         Backend {
             connections: self.manager.clone(),
+            broker: self.broker.clone(),
             engines: self.list.engines.clone(),
             store: self.store.clone(),
             secrets: self.secrets.clone(),
             tunnels: Arc::clone(&self.tunnels),
             aws: self.aws.clone(),
             home: self.folder.path().to_owned(),
+        }
+    }
+
+    /// Agent programs are looked for in the folder and nowhere else.
+    fn setup(&self) -> Setup {
+        let home = self.folder.path().to_owned();
+        let programs = home.clone();
+        let quits = Arc::clone(&self.quits);
+        Setup {
+            bridge: home.join(BRIDGE_NAME),
+            home,
+            find: Arc::new(move |name| {
+                let program = Some(programs.join(name)).filter(|program| program.is_file());
+                program.unwrap_or_else(|| "not-installed".into())
+            }),
+            quit: Arc::new(move |_| {
+                quits.fetch_add(1, Ordering::Relaxed);
+            }),
         }
     }
 

@@ -1,12 +1,13 @@
 use std::{
     collections::{BTreeSet, HashMap, VecDeque},
+    mem,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 use datawicket_core::{
     agent::{AgentIdentity, Caller},
-    connection::{AgentId, ConnectionId},
+    connection::{AgentId, Connection},
 };
 use datawicket_store::{Agent, StoreError};
 use time::{Duration, OffsetDateTime};
@@ -24,14 +25,22 @@ use super::{
 };
 
 const CONSENT_LASTS: Duration = Duration::minutes(10);
-/// How long nobody is asked about a program again after it was refused or not answered.
+/// How long nobody is asked about a program again after it was refused, put aside or not answered.
 const RESTS_FOR: Duration = Duration::minutes(10);
+/// A program that leaves twice in this time rests too. By connecting over and over it could
+/// otherwise keep a sheet on the screen that is gone before anybody can press Block.
+const LEAVES_ONCE_IN: Duration = Duration::minutes(1);
+
+/// After this many sheets that were put aside or whose program left, no more open by themselves.
+/// All programs count together, because one can copy itself to a new path each time.
+const MOST_UNANSWERED: usize = 3;
+const UNANSWERED_COUNTS_FOR: Duration = Duration::minutes(10);
 
 /// How long the next sheet is held for the program that was turned away first.
 const HELD_FOR: Duration = Duration::minutes(1);
 const MOST_TURNED_AWAY: usize = 100;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ConsentId(Uuid);
 
 /// An agent that nobody has let in yet. The caller's identity says whether it is verified.
@@ -41,6 +50,14 @@ pub struct PendingConsent {
     pub caller: Caller,
     pub asked_at: OffsetDateTime,
     pub expires_at: OffsetDateTime,
+    pub appears: Appears,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Appears {
+    ByItself,
+    /// Too many came before it that nobody answered, so it waits until the person opens it.
+    WhenOpened,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,9 +68,8 @@ pub struct ConsentAnswer {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConsentVerdict {
-    Connect {
-        connections: BTreeSet<ConnectionId>,
-    },
+    /// May see these, as the person was shown them, and no others.
+    Connect { connections: Vec<Connection> },
     /// Refuses the agent from now on, without asking again.
     Block,
 }
@@ -70,6 +86,10 @@ struct Sheets {
     closed: u64,
     /// Until when nobody is asked about a program.
     resting: HashMap<Program, OffsetDateTime>,
+    /// When a program last left while its sheet was open.
+    left: HashMap<Program, OffsetDateTime>,
+    /// When a question was put aside or its program left, since the person last answered one.
+    unanswered: HashMap<ConsentId, OffsetDateTime>,
     /// Those that asked while another sheet was open, in that order. Otherwise a program could
     /// keep the sheet by copying itself to another path.
     turned_away: VecDeque<Program>,
@@ -94,8 +114,10 @@ struct Sheet {
 #[derive(PartialEq, Eq)]
 enum SheetStage {
     Waiting,
-    /// Answered, and being saved.
-    Answered,
+    /// Being saved. What ends the sheet meanwhile counts only if the answer does not.
+    Answered {
+        ended: Option<SheetEnd>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,6 +208,7 @@ impl Consents {
             caller: caller.clone(),
             asked_at: now,
             expires_at: now + CONSENT_LASTS,
+            appears: sheets.next_appears(now),
         });
         self.shown.send_replace(Some(Arc::clone(&consent)));
         let end = watch::Sender::new(None);
@@ -210,23 +233,42 @@ impl Consents {
                     ..
                 },
             ) if sheet.consent.id == id && now < sheet.consent.expires_at => {
-                sheet.stage = SheetStage::Answered;
+                sheet.stage = SheetStage::Answered { ended: None };
                 Ok(Arc::clone(&sheet.consent))
             }
             Some(_) | None => Err(DecideError::NotWaiting),
         }
     }
 
-    /// Does nothing once it was answered.
+    /// After an answer that was not saved, because it was about something that had changed.
+    fn ask_again(&self, now: OffsetDateTime) {
+        let mut sheets = self.sheets();
+        let Some(sheet) = &mut sheets.open else {
+            return;
+        };
+        match mem::replace(&mut sheet.stage, SheetStage::Waiting) {
+            SheetStage::Answered { ended: Some(end) } => self.close((&mut sheets, end, now)),
+            SheetStage::Answered { ended: None } | SheetStage::Waiting => {}
+        }
+    }
+
+    fn put_aside(&self, (id, now): (ConsentId, OffsetDateTime)) {
+        let mut sheets = self.sheets();
+        let open = sheets.open.as_ref().filter(|sheet| sheet.consent.id == id);
+        if let Some(program) = open.map(|sheet| Program::of(&sheet.consent.caller)) {
+            sheets.unanswered.insert(id, now);
+            sheets.rest((program, now));
+        }
+    }
+
     fn withdraw(&self, (id, end, now): (ConsentId, SheetEnd, OffsetDateTime)) {
         let mut sheets = self.sheets();
-        let is_waiting = |sheet: &Sheet| sheet.stage == SheetStage::Waiting;
         if sheets
             .open
             .as_ref()
-            .is_some_and(|it| is_waiting(it) && it.consent.id == id)
+            .is_some_and(|sheet| sheet.consent.id == id)
         {
-            self.close((&mut sheets, end, now));
+            self.end((&mut sheets, end, now));
         }
     }
 
@@ -235,9 +277,14 @@ impl Consents {
         let mut sheets = self.sheets();
         // Whoever read that agents may connect has to read again before opening another.
         sheets.closed += 1;
-        let is_waiting = |sheet: &Sheet| sheet.stage == SheetStage::Waiting;
-        if sheets.open.as_ref().is_some_and(is_waiting) {
-            self.close((&mut sheets, SheetEnd::Paused, now));
+        self.end((&mut sheets, SheetEnd::Paused, now));
+    }
+
+    fn end(&self, (sheets, end, now): (&mut Sheets, SheetEnd, OffsetDateTime)) {
+        match sheets.open.as_mut().map(|sheet| &mut sheet.stage) {
+            Some(SheetStage::Answered { ended }) => *ended = Some(end),
+            Some(SheetStage::Waiting) => self.close((sheets, end, now)),
+            None => {}
         }
     }
 
@@ -245,13 +292,23 @@ impl Consents {
         let Some(sheet) = sheets.open.take() else {
             return;
         };
+        let program = Program::of(&sheet.consent.caller);
         match end {
-            SheetEnd::Blocked | SheetEnd::Expired => {
-                let program = Program::of(&sheet.consent.caller);
-                sheets.turned_away.retain(|other| *other != program);
-                sheets.resting.insert(program, now + RESTS_FOR);
+            SheetEnd::Blocked => {
+                sheets.unanswered.clear();
+                sheets.rest((program, now));
             }
-            SheetEnd::Connected | SheetEnd::NotSaved | SheetEnd::Paused | SheetEnd::Left => {}
+            SheetEnd::Expired => sheets.rest((program, now)),
+            SheetEnd::Connected => {
+                sheets.unanswered.clear();
+                sheets.resting.remove(&program);
+            }
+            SheetEnd::Left => {
+                // It can have been put aside before.
+                sheets.unanswered.entry(sheet.consent.id).or_insert(now);
+                sheets.leave((program, now));
+            }
+            SheetEnd::NotSaved | SheetEnd::Paused => {}
         }
         sheets.held_until = Some(now + HELD_FOR);
         sheets.closed += 1;
@@ -269,6 +326,30 @@ impl Sheets {
     fn has_turn(&self, (program, now): (&Program, OffsetDateTime)) -> bool {
         let first = self.turned_away.front();
         first.is_none_or(|first| first == program) || self.held_until.is_none_or(|it| now >= it)
+    }
+
+    fn next_appears(&mut self, now: OffsetDateTime) -> Appears {
+        self.unanswered
+            .retain(|_, at| now - *at < UNANSWERED_COUNTS_FOR);
+        match self.unanswered.len() < MOST_UNANSWERED {
+            true => Appears::ByItself,
+            false => Appears::WhenOpened,
+        }
+    }
+
+    fn rest(&mut self, (program, now): (Program, OffsetDateTime)) {
+        self.turned_away.retain(|other| *other != program);
+        self.resting.insert(program, now + RESTS_FOR);
+    }
+
+    fn leave(&mut self, (program, now): (Program, OffsetDateTime)) {
+        self.left.retain(|_, left| now - *left < LEAVES_ONCE_IN);
+        match self.left.remove(&program) {
+            Some(_) => self.rest((program, now)),
+            None => {
+                self.left.insert(program, now);
+            }
+        }
     }
 
     fn turn_away(&mut self, program: Program) {
@@ -325,6 +406,10 @@ impl AgentClient {
 }
 
 impl Desk {
+    pub(super) fn put_aside(&self, consent: ConsentId) {
+        self.consents.put_aside((consent, self.clock.now()));
+    }
+
     /// `None` for one that nobody let in. Asks nobody.
     pub(super) async fn known_agent(&self, caller: &Caller) -> Result<Option<Agent>, BrokerError> {
         let agents = self.trusted_agents().await?;
@@ -366,11 +451,12 @@ impl Desk {
                 ConsentVerdict::Block => SheetEnd::Blocked,
             };
             let saved = self.save_agent((&consent.caller, verdict, now)).await;
-            let end = match &saved {
-                Ok(()) => decided,
-                Err(_) => SheetEnd::NotSaved,
-            };
-            self.consents.close((&mut self.consents.sheets(), end, now));
+            let consents = &self.consents;
+            match &saved {
+                Ok(()) => consents.close((&mut consents.sheets(), decided, now)),
+                Err(StoreError::ChangedMeanwhile) => consents.ask_again(now),
+                Err(_) => consents.close((&mut consents.sheets(), SheetEnd::NotSaved, now)),
+            }
             saved
         });
         Ok(saved.await.map_err(StoreError::from)??)
@@ -385,21 +471,21 @@ impl Desk {
         let earlier = agents
             .into_iter()
             .find(|agent| agent.identity == caller.identity);
-        let (blocked, connections) = match verdict {
-            ConsentVerdict::Connect { connections } => (false, connections),
-            ConsentVerdict::Block => (true, BTreeSet::new()),
-        };
         let agent = Agent {
             id: earlier
                 .as_ref()
                 .map_or_else(AgentId::generate, |agent| agent.id),
             name: caller.name.clone(),
             identity: caller.identity.clone(),
+            signer: caller.signer.clone(),
             created_at: earlier.map_or(now, |agent| agent.created_at),
             last_used_at: now,
-            blocked,
-            connections,
+            blocked: verdict == ConsentVerdict::Block,
+            connections: BTreeSet::new(),
         };
-        self.agents.save(agent).await
+        match verdict {
+            ConsentVerdict::Connect { connections } => self.agents.let_in(agent, connections).await,
+            ConsentVerdict::Block => self.agents.save(agent).await,
+        }
     }
 }

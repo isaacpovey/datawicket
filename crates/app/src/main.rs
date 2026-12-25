@@ -1,4 +1,5 @@
 mod actions;
+mod agents;
 mod alert;
 mod bridge;
 mod complete;
@@ -34,8 +35,10 @@ mod tree;
 
 use std::{env, path::PathBuf, sync::Arc};
 
-use datawicket_aws::AwsSession;
+use datawicket_aws::{AwsSession, find_tool};
 use datawicket_core::APP_NAME;
+use datawicket_link::{BRIDGE_NAME, LinkError, LinkServer};
+use datawicket_runtime::McpServer;
 use datawicket_store::{
     Catalogs, History, SavedQueries, SavedQuery, Settings, Store, StoreError, Tabs,
 };
@@ -44,6 +47,7 @@ use gpui::{App, AppContext, Application, QuitMode};
 use tokio::{runtime::Runtime, sync::watch};
 
 use crate::{
+    agents::{Asking, Guide, KnownAgents, Reachable, SavedAccess, Setup},
     alert::Afterwards,
     bridge::Bridge,
     complete::{SuggestedNames, Suggesting},
@@ -90,6 +94,7 @@ struct Saved {
     window: Result<SavedLayout, StoreError>,
     connections: SavedTree,
     queries: Vec<SavedQuery>,
+    access: Result<SavedAccess, StoreError>,
     appearance: Result<Appearance, StoreError>,
 }
 
@@ -101,11 +106,13 @@ fn run_first_copy(launch: Launch, copy: FirstCopy) -> Result<(), AppError> {
     let runtime = Runtime::new().map_err(AppError::Runtime)?;
     let backend = runtime.block_on(connections::open(&app_folder()?))?;
     let saved = runtime.block_on(load_saved(&backend))?;
+    // It has to be inside the runtime.
+    let link = runtime.block_on(async { LinkServer::bind() });
     let bridge = Bridge::new(runtime.handle().clone());
     let application = application();
     application.on_reopen(main_window::open);
     application.run(move |cx| {
-        let opened = set_up((backend, saved, &bridge), cx).map(|()| {
+        let opened = set_up((backend, saved, link, &bridge), cx).map(|()| {
             open_window_on_request(requests, &bridge, cx);
             if launch == Launch::WithWindow {
                 main_window::open(cx);
@@ -123,6 +130,7 @@ async fn load_saved(backend: &Backend) -> Result<Saved, StoreError> {
         window: saved_window::load(&settings).await,
         connections: backend.list().load().await?,
         queries: SavedQueries::new(backend.store.clone()).load().await?,
+        access: backend.agents().load().await,
         appearance: settings::load_appearance(&settings).await,
     })
 }
@@ -146,14 +154,20 @@ fn open_gallery(cx: &mut App) -> Result<(), AppError> {
 }
 
 fn set_up(
-    (backend, saved, bridge): (Backend, Saved, &Bridge),
+    (backend, saved, link, bridge): (Backend, Saved, Result<LinkServer, LinkError>, &Bridge),
     cx: &mut App,
 ) -> Result<(), AppError> {
     datawicket_ui::init(cx)?;
     actions::init(cx);
     follow_appearance(saved.appearance, cx);
     let store = backend.store.clone();
-    let services = services((backend, bridge), (saved.connections, saved.queries), cx);
+    let known = (saved.connections, saved.queries, saved.access);
+    let server = McpServer {
+        broker: backend.broker.clone(),
+        engines: backend.engines.clone(),
+    };
+    let (serving, reachable) = agents::serve((link, server), bridge);
+    let services = services((backend, bridge, reachable), known, cx);
     let Restored { tabs, unreadable } = saved.tabs;
     let layout = watch::Sender::new(SavedLayout {
         tabs: tabs.clone(),
@@ -162,13 +176,16 @@ fn set_up(
     let settings = Settings::new(store.clone());
     let unfinished = Unfinished {
         workers: services.workers.clone(),
+        broker: services.broker.clone(),
+        serving,
         connections: services.connections.clone(),
         changes: services.saved.clone(),
         tabs: save_tabs((store, tabs, layout.subscribe()), bridge, cx),
         window: saved_window::save_changes((settings, layout.subscribe()), bridge, cx),
     };
     unfinished.finish_on_quit(bridge, cx);
-    main_window::init(layout, services, cx);
+    main_window::init(layout, services.clone(), cx);
+    agents::show_without_main_window(services, cx);
     if !unreadable.is_empty() {
         let error = AppError::TabsNotRestored(unreadable);
         alert::show(error, Afterwards::KeepRunning, cx);
@@ -177,11 +194,11 @@ fn set_up(
 }
 
 fn services(
-    (backend, bridge): (Backend, &Bridge),
-    (connections, queries): (SavedTree, Vec<SavedQuery>),
+    (backend, bridge, reachable): (Backend, &Bridge, Reachable),
+    (connections, queries, access): (SavedTree, Vec<SavedQuery>, Result<SavedAccess, StoreError>),
     cx: &mut App,
 ) -> Services {
-    let list = backend.list();
+    let (list, agents) = (backend.list(), backend.agents());
     let known = cx.new(|cx| KnownConnections::new(connections, (list, bridge), cx));
     let names = NameSource::new(
         backend.connections.clone(),
@@ -196,13 +213,19 @@ fn services(
         bridge: bridge.clone(),
     };
     let profiles = backend.aws.clone();
+    let saved = SavedConnections::new(
+        datawicket_store::Connections::new(backend.store.clone()),
+        backend.secrets,
+    );
     Services {
+        guide: cx.new(|cx| Guide::new(this_app(backend.home.clone()), (bridge, &saved), cx)),
+        reachable,
+        agents: cx.new(|cx| KnownAgents::new(access, (agents, &backend.store, bridge), cx)),
+        asking: cx.new(|cx| Asking::new((&backend.broker, bridge), cx)),
+        broker: backend.broker,
         bridge: bridge.clone(),
         engines: backend.engines,
-        saved: SavedConnections::new(
-            datawicket_store::Connections::new(backend.store.clone()),
-            backend.secrets,
-        ),
+        saved,
         tunnels: backend.tunnels,
         aws: backend.aws,
         sign_in_to_aws: Arc::new(move |profile| {
@@ -220,6 +243,17 @@ fn services(
         queries: cx.new(|cx| KnownQueries::new(queries, (&backend.store, bridge), cx)),
         known,
         store: backend.store,
+    }
+}
+
+/// The copy that is running, wherever it was put.
+fn this_app(home: PathBuf) -> Setup {
+    let app = env::current_exe().unwrap_or_default();
+    Setup {
+        bridge: app.with_file_name(BRIDGE_NAME),
+        home,
+        find: Arc::new(|name| find_tool(name).unwrap_or_else(|_| name.into())),
+        quit: Arc::new(App::quit),
     }
 }
 

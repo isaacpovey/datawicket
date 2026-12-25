@@ -6,8 +6,14 @@ pub enum StoreError {
     FolderLoop,
     #[error("this no longer exists")]
     NotFound,
+    /// So what the person decided was about something else.
+    #[error("a connection was changed after it was shown")]
+    ChangedMeanwhile,
     #[error("this was changed outside the app")]
     Tampered,
+    /// Its tables were changed too, so what it said before would still count.
+    #[error("the saved data was changed outside the app and does not take this")]
+    NotKept,
     #[error("the saved data comes from a newer version of the app")]
     NewerVersion,
     #[error("the saved data file cannot be opened")]

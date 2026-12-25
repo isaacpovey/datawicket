@@ -56,7 +56,8 @@ impl Desk {
         watching.await;
     }
 
-    /// Until it is answered, too late, or about something that is no longer so.
+    /// Takes the question back when it is too late, when what it is about has changed, or when the app
+    /// quits.
     async fn watch_over(self: &Arc<Self>, question: &PendingApproval) {
         loop {
             let mut changes = self.store.changes();
@@ -65,6 +66,9 @@ impl Desk {
             }
             tokio::select! {
                 () = self.requests.answered(question) => return,
+                () = self.quit.cancelled() => {
+                    return self.take_back((question, cancelled())).await;
+                }
                 () = until(&*self.clock, question.expires_at) => {
                     return self.take_back((question, Outcome::Expired)).await;
                 }

@@ -166,9 +166,10 @@ async fn deleting_a_folder_moves_its_contents_to_its_parent() {
 async fn a_failed_folder_deletion_changes_nothing() {
     let (test, connections) = sample().await;
     let before = connections.load_tree().await.unwrap();
+    // SQLite notices only when the row itself is deleted, after everything else was moved.
     test.execute(
-        "create trigger keep_folders before delete on folders
-         begin select raise(abort, 'kept'); end",
+        "create table keeps (folder_id text references folders (id));
+         insert into keeps select id from folders;",
     );
     let deleted = connections.delete_folder(folder_id(1)).await;
     assert!(matches!(deleted, Err(StoreError::Database(_))));

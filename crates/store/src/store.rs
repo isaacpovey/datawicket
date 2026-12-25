@@ -7,7 +7,7 @@ use std::{
 };
 
 use datawicket_core::seal::Sealer;
-use rusqlite::{Connection, Transaction, TransactionBehavior};
+use rusqlite::{Connection, Transaction, TransactionBehavior, config::DbConfig};
 use tokio::{sync::broadcast, task::spawn_blocking};
 
 use crate::{
@@ -123,6 +123,8 @@ impl Shared {
 fn open_file(path: &Path) -> Result<Connection, StoreError> {
     restrict_to_owner(path)?;
     let mut connection = Connection::open(path)?;
+    // Whoever can write the file could add one that puts back the row of an agent that was removed.
+    connection.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, false)?;
     connection.pragma_update(None, "journal_mode", "wal")?;
     connection.pragma_update(None, "foreign_keys", true)?;
     migrate(&mut connection, MIGRATIONS)?;

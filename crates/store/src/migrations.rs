@@ -5,6 +5,7 @@ use crate::StoreError;
 pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0001_first.sql"),
     include_str!("../migrations/0002_trim_by_owner.sql"),
+    include_str!("../migrations/0003_signer.sql"),
 ];
 
 /// Applies every migration the file has not had. Takes the whole list, oldest first.
