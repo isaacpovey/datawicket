@@ -158,7 +158,7 @@ The UI holds entities that receive runtime events through a channel and a `cx.sp
 | `agents` | id, name, identity (JSON), signer (the name in the certificate, only shown), created_at, last_used_at, blocked, seal |
 | `agent_connections` | agent_id, connection_id |
 | `temporary_grants` | agent_id, connection_id, up_to, until, seal |
-| `history` | id, connection_id, agent_id (null for you), database (null when the run named none), source, started_at, took_ms, rows, outcome, may_have_changed |
+| `history` | id, connection_id, agent_id (null for you), database (where the run started; null on engines without a choice), source, started_at, took_ms, rows, outcome, may_have_changed |
 | `approvals` | id, agent_id, connection_id, source, reason, risk, asked_at, decided_at, decision |
 | `saved_queries` | id, connection_id (nullable), database (nullable, only used on that connection), name, source, updated_at |
 | `tabs` | id, position, connection_id (nullable), kind, text, state (JSON: the saved query it belongs to, and the database that was picked) |
@@ -174,7 +174,7 @@ The UI holds entities that receive runtime events through a channel and a `cx.sp
 - Changing anything about a connection but its place deletes its temporary grants. Changing its levels does too. Blocking an agent, or taking a connection away from it, deletes those that it had. Pausing all agents deletes all.
 - Opening the store deletes all `temporary_grants`, so none survives a crash.
 - `approvals` is a record of finished decisions. Pending requests live only in memory, so nothing on disk can approve one.
-- A script from the history or a saved one opens on its database. When the connection is open and the server no longer has it, the tab goes back to the connection's own, unless something ran in the tab already.
+- A script from the history or a saved one opens on its database, and only a person moves the tab to another one. Going back to the connection's own when the server does not list the database could send a write to a place that the script was not written for.
 - Query results are never written to disk.
 - Migrations are numbered SQL files applied in order with `PRAGMA user_version`.
 

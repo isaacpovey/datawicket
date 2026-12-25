@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use datawicket_core::{
-    catalog::{CatalogObject, Field, MixedTypes, ObjectDetail, ObjectKind, ObjectRef},
+    catalog::{Field, MixedTypes, ObjectDetail, ObjectKind, ObjectRef},
     connection::{ConnectionId, Environment},
 };
 use datawicket_store::{Catalog, Catalogs, SavedObject, SavedQueries, SavedQuery};
@@ -167,37 +167,18 @@ fn a_query_keeps_the_database_it_was_saved_on(cx: &mut TestAppContext) {
     it.wait_for(saved, &vec![(again, named("archive"))]);
 }
 
+/// The list leaves out some that are there, and a script must not write to another one.
 #[gpui::test]
-fn a_script_whose_database_is_gone_opens_on_the_default(cx: &mut TestAppContext) {
+fn a_script_stays_on_its_database_when_the_server_does_not_list_it(cx: &mut TestAppContext) {
     let (mut it, shop) = open_with_scripts(cx);
-    *it.database.catalog.lock().unwrap() = vec![CatalogObject {
-        object: ObjectRef {
-            kind: ObjectKind::Database,
-            path: vec!["archive".to_owned()],
-        },
-        estimated_rows: None,
-        size_bytes: None,
-    }];
-    it.record_run_in(Some("archive"), (shop, "find users"));
-    it.record_run_in(Some("dropped"), (shop, "find stock"));
+    it.record_run_in(Some("admin"), (shop, "find users"));
     it.open_found_for("users", "find users*");
-    it.open_found_for("stock", "find stock*");
-    // Nobody is asked to sign in just to look at a script.
-    assert_eq!(*it.database.connects.lock().unwrap(), 0);
     it.open_session(shop);
-    it.wait_for(Opened::databases, &vec![named("archive"), None]);
-}
-
-#[gpui::test]
-fn a_run_stays_on_the_database_that_the_picker_showed(cx: &mut TestAppContext) {
-    let (mut it, shop) = open_with_scripts(cx);
-    it.record_run_in(Some("dropped"), (shop, "find stock"));
-    it.open_found_for("stock", "find stock*");
+    it.cx.run_until_parked();
+    assert_eq!(it.databases(), [named("admin")]);
     it.cx.simulate_keystrokes("cmd-enter");
     let asked = |it: &mut Opened<'_>| it.database.databases.lock().unwrap().clone();
-    it.wait_for(asked, &vec![named("dropped")]);
-    it.cx.run_until_parked();
-    assert_eq!(it.databases(), [named("dropped")]);
+    it.wait_for(asked, &vec![named("admin")]);
 }
 
 #[gpui::test]

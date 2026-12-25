@@ -38,6 +38,7 @@ pub(super) struct RunLog {
 pub(super) struct Run {
     pub key: SessionKey,
     pub session: Arc<dyn Session>,
+    pub default_database: Option<String>,
     pub usage: Arc<Usage>,
     pub log: RunLog,
 }
@@ -99,7 +100,10 @@ impl Run {
                 Owner::Person => None,
                 Owner::Agent(agent) => Some(agent),
             },
-            database: request.database.clone(),
+            database: self.default_database.clone().map(|default| {
+                let named = request.database.clone();
+                named.unwrap_or(default)
+            }),
             source: request.source.clone(),
             started_at: self.log.clock.now(),
             took: Duration::ZERO,

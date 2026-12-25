@@ -23,6 +23,8 @@ use datawicket_core::{
 pub(super) struct OwnedSession {
     pub key: SessionKey,
     pub session: Arc<dyn Session>,
+    /// Where a run that names no database starts. `None` when no run can name one.
+    pub default_database: Option<String>,
     pub usage: Arc<Usage>,
     pub log: RunLog,
 }
@@ -96,6 +98,7 @@ impl Session for OwnedSession {
         let run = Run {
             key: self.key,
             session: Arc::clone(&self.session),
+            default_database: self.default_database.clone(),
             usage: Arc::clone(&self.usage),
             log: self.log.clone(),
         };

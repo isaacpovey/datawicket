@@ -127,7 +127,6 @@ struct Link {
     state: watch::Receiver<ConnectionState>,
     names: Entity<Names>,
     _changes: [Task<()>; 2],
-    _looking_for_database: Option<Task<()>>,
 }
 
 /// The results of the last run that got an answer.
@@ -401,11 +400,7 @@ impl Console {
         self.completion.update(cx, |completion, cx| {
             completion.suggest_from(Some(names.clone()), cx);
         });
-        let looking = database
-            .clone()
-            .map(|name| self.look_for_database((session_key(&connection), name), cx));
         self.link = Some(Link {
-            _looking_for_database: looking,
             access: Access::at_first(connection.environment),
             connection,
             database,

@@ -38,7 +38,8 @@ pub struct HistoryEntry {
     pub connection: ConnectionId,
     /// `None` when the user ran it.
     pub agent: Option<AgentId>,
-    /// Where the source started out, if the run named one.
+    /// Where the source started out. `None` on engines without a choice, and in entries from
+    /// before it was kept.
     pub database: Option<String>,
     pub source: String,
     pub started_at: OffsetDateTime,

@@ -2,13 +2,17 @@ use std::{sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use datawicket_core::{
-    engine::{EngineError, Gate, Refusal, RunEvent, RunRequest},
+    connection::{Connection, Target},
+    engine::{DatabaseChoice, EngineError, Gate, Refusal, RunEvent, RunRequest},
     operation::Operation,
 };
 use datawicket_store::{Area, History, HistoryEntry, RunOutcome};
 use time::OffsetDateTime;
 
-use super::world::{World, agent, direct, finish, request, run, soon};
+use super::{
+    fake_engine::{FakeEngine, FakeServer},
+    world::{World, agent, direct, finish, request, run, soon},
+};
 use crate::connections::{ConsoleGate, Owner};
 
 async fn entries(world: &World) -> Vec<HistoryEntry> {
@@ -95,18 +99,59 @@ async fn the_entry_says_who_ran_it() {
     assert_eq!(owners, [agent.owner, Owner::Person]);
 }
 
+async fn world_that_chooses(databases: DatabaseChoice) -> World {
+    let server = Arc::new(FakeServer::new());
+    let mut engine = FakeEngine::new(Arc::clone(&server));
+    engine.descriptor.databases = databases;
+    World::with((server, Arc::new(engine))).await
+}
+
 #[tokio::test]
 async fn the_entry_says_in_which_database_it_started() {
-    let world = World::new().await;
-    let key = world.save(direct()).await;
+    let a_run = DatabaseChoice::OnePerRun { default: "test" };
+    for (databases, own, named, started) in [
+        (a_run, None, None, Some("test")),
+        (a_run, Some("shop"), None, Some("shop")),
+        (a_run, Some("shop"), Some("activity"), Some("activity")),
+        (DatabaseChoice::OnePerConnection, Some("shop"), None, None),
+    ] {
+        let world = world_that_chooses(databases).await;
+        let person = world.save(on_database(own)).await;
+        for key in [person, agent(person.connection)] {
+            let session = world.open(key).await.unwrap();
+            let request = RunRequest {
+                database: named.map(str::to_owned),
+                ..request("read")
+            };
+            finish(&session, request).await.unwrap();
+            assert_eq!(entries(&world).await[0].database.as_deref(), started);
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_entry_has_the_database_of_the_session_and_not_of_what_is_saved_now() {
+    let world = world_that_chooses(DatabaseChoice::OnePerRun { default: "test" }).await;
+    let connection = on_database(Some("shop"));
+    let key = world.save(connection.clone()).await;
     let session = world.open(key).await.unwrap();
-    for database in [None, Some("activity".to_owned())] {
-        let request = RunRequest {
-            database: database.clone(),
-            ..request("read")
-        };
-        finish(&session, request).await.unwrap();
-        assert_eq!(entries(&world).await[0].database, database);
+    let edited = Connection {
+        id: connection.id,
+        ..on_database(Some("activity"))
+    };
+    world.saved().update(edited).await.unwrap();
+    finish(&session, request("read")).await.ok();
+    assert_eq!(entries(&world).await[0].database.as_deref(), Some("shop"));
+}
+
+fn on_database(name: Option<&str>) -> Connection {
+    let plain = direct();
+    Connection {
+        target: Target {
+            database: name.map(str::to_owned),
+            ..plain.target
+        },
+        ..plain
     }
 }
 

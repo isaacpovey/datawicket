@@ -168,7 +168,7 @@ impl Console {
         let link = self.link.as_ref()?;
         Some(Plan {
             engine: Arc::clone(&self.connection(cx)?.engine),
-            database: self.database(cx),
+            database: link.database.clone(),
             wanted: asked.wanted,
             access: link.access,
             question: Question::about((link.access, link.connection.environment)),
