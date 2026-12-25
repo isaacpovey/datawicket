@@ -50,6 +50,7 @@ fn open_shell_on(
         actions::init(cx);
     });
     let services = world.services(cx);
+    services.names.update(cx, |names, cx| names.load(cx));
     cx.on_quit(move || drop(world));
     let (sender, saved) = watch::channel(layout);
     let mut shell = None;

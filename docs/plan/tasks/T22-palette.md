@@ -23,14 +23,14 @@
 
 ## Known limits
 
-The names of all connections stay in memory while the app runs. Measured with ten connections and six columns for each table (release build, Apple M3 Pro):
+The names of all connections are in memory while the main window is open. Measured with ten connections and six columns for each table (release build, Apple M3 Pro):
 
 | Tables in each connection | Added memory | Time to load all ten |
 |---|---|---|
 | 500 (normal) | 9 MB | 0.02 s |
 | 50,000 (extreme) | 360 MB | 1.6 s |
 
-Letting go of the names while no window is open is a separate issue.
+They are read from the store when that window opens and dropped when it closes. In the extreme case the whole app then goes from 442 MB to 118 MB, and to 54 MB the next time (debug build). Right after the window opens, a search can miss names that are still being read.
 
 ## Done when
 

@@ -231,6 +231,8 @@ fn names_are_fetched_again_when_a_script_is_left_for_another_database(cx: &mut T
     open.run_all();
     open.wait_until_sent("wait");
     let (console, id) = (open.console.clone(), world.connections[0].id);
+    let names = console.read_with(open.cx, |console, _| console.services.names.clone());
+    names.update(open.cx, |names, cx| names.load(cx));
     let known = |cx: &VisualTestContext| {
         console.read_with(cx, |console, cx| console.services.names.read(cx).of(id))
     };
