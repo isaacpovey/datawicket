@@ -90,7 +90,11 @@ reached (place, kind, oid, is_planned, is_sure) as (
             and pg_operator.oprnamespace operator(pg_catalog.=) candidate.namespace
         where candidate.kind operator(pg_catalog.=) 'operator'
             -- No operator made by `initdb` is volatile, or can get another commutator or negator.
-            and pg_operator.oid operator(pg_catalog.>=) 16384::pg_catalog.oid
+            -- But `||` may use a cast.
+            and (
+                pg_operator.oid operator(pg_catalog.>=) 16384::pg_catalog.oid
+                or pg_operator.oprname operator(pg_catalog.=) '||'
+            )
         union all
         -- A cast that applies by itself may be anywhere, so it belongs to no name. Functions
         -- such as `row_to_json` look for a cast to `json` themselves.
@@ -106,6 +110,21 @@ reached (place, kind, oid, is_planned, is_sure) as (
                 pg_cast.castcontext operator(pg_catalog.<>) 'e'
                 or pg_cast.casttarget operator(pg_catalog.=) any (array[114, 3802]::pg_catalog.oid[])
             )
+        union all
+        -- Sorting, an index and the choice of a partition compare values with functions that no
+        -- statement names. The planner does so too.
+        select null, 'function', pg_proc.oid, true, false
+        from (
+            select amproc::pg_catalog.oid from pg_catalog.pg_amproc
+            where oid operator(pg_catalog.>=) 16384::pg_catalog.oid
+            union all
+            select pg_operator.oprcode::pg_catalog.oid
+            from pg_catalog.pg_amop
+            join pg_catalog.pg_operator on pg_operator.oid operator(pg_catalog.=) pg_amop.amopopr
+            where pg_amop.oid operator(pg_catalog.>=) 16384::pg_catalog.oid
+        ) as compares (oid)
+        join pg_catalog.pg_proc on pg_proc.oid operator(pg_catalog.=) compares.oid
+        where pg_proc.provolatile operator(pg_catalog.=) 'v' or pg_proc.prosqlbody is not null
         union all
         -- `price(3)` is a cast when there is a type `price` and no such function. So is
         -- `o.price`, but that never calls the function of a cast.
@@ -303,6 +322,14 @@ reached (place, kind, oid, is_planned, is_sure) as (
         where reached.kind operator(pg_catalog.=) 'type'
             and pg_cast.oid operator(pg_catalog.>=) 16384::pg_catalog.oid
             and pg_cast.casttarget operator(pg_catalog.=) reached.oid
+        union all
+        -- `quote_literal`, `quote_nullable` and `||` turn any value into text themselves.
+        select 'function', pg_cast.castfunc, false, false
+        from pg_catalog.pg_cast
+        where reached.kind operator(pg_catalog.=) 'function'
+            and reached.oid operator(pg_catalog.=) any (array[1285, 1290, 2003, 2004]::pg_catalog.oid[])
+            and pg_cast.oid operator(pg_catalog.>=) 16384::pg_catalog.oid
+            and pg_cast.casttarget operator(pg_catalog.=) 25::pg_catalog.oid
     ) as next
     where next.oid operator(pg_catalog.<>) 0::pg_catalog.oid
 )

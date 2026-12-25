@@ -24,6 +24,8 @@ on_each_version!(
     casts_that_apply_by_themselves,
     casts_that_functions_look_for,
     casts_through_text,
+    casts_inside_built_in_functions,
+    comparisons_that_no_statement_names,
     casts_with_a_built_in_function,
     text_the_server_reads_differently,
     an_aborted_transaction,
@@ -230,6 +232,66 @@ async fn casts_through_text(server: Server) {
         .setup("create cast (text as price) with inout as implicit")
         .await;
     assert_eq!(console.risk("select note from orders").await, Change);
+}
+
+/// `||` and the like turn any value into text with whatever cast there is.
+async fn casts_inside_built_in_functions(server: Server) {
+    let console = Console::open(&server).await;
+    console
+        .setup(
+            "create type status as enum ('paid');
+             create table orders (id int, status status);
+             create view labels as select status || '!' as label from orders;
+             create view quoted as select quote_literal(status) as label from orders;
+             create function to_text(status) returns text language plpgsql volatile as
+             $$ begin return 'x'; end $$",
+        )
+        .await;
+    let sources = [
+        "select status || '!' from orders",
+        "select '!' || status from orders",
+        "select quote_literal(status) from orders",
+        "select quote_nullable(status) from orders",
+        "select * from labels",
+        "select * from quoted",
+    ];
+    for source in sources {
+        assert_eq!(console.risk(source).await, Read, "{source}");
+    }
+    console
+        .setup("create cast (status as text) with function to_text(status)")
+        .await;
+    for source in sources {
+        assert_eq!(console.risk(source).await, Change, "{source}");
+    }
+    assert_eq!(console.risk("select status from orders").await, Read);
+}
+
+/// Sorting, an index and the choice of a partition call them.
+async fn comparisons_that_no_statement_names(server: Server) {
+    let console = Console::open(&server).await;
+    console
+        .setup(
+            "create table orders (id int);
+             create function compare(int, int) returns int language plpgsql immutable as
+             $$ begin return btint4cmp($1, $2); end $$;
+             create operator class ordered for type int using btree as
+             operator 1 <, operator 2 <=, operator 3 =, operator 4 >=, operator 5 >,
+             function 1 compare(int, int);
+             create index on orders (id ordered)",
+        )
+        .await;
+    let sources = [
+        "select id from orders where id < 5",
+        "explain select id from orders where id < 5",
+    ];
+    for source in sources {
+        assert_eq!(console.risk(source).await, Read, "{source}");
+    }
+    console.setup("alter function compare volatile").await;
+    for source in sources {
+        assert_eq!(console.risk(source).await, Change, "{source}");
+    }
 }
 
 async fn casts_with_a_built_in_function(server: Server) {
