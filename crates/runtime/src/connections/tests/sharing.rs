@@ -123,7 +123,12 @@ async fn whoever_stays_still_gets_the_session() {
 async fn closing_counts_while_the_connection_is_still_being_loaded() {
     let world = World::new().await;
     let key = world.save(direct()).await;
-    let close = async { world.connections.close(key) };
+    let blocker = rusqlite::Connection::open(&world.path).unwrap();
+    blocker.execute_batch("begin immediate").unwrap();
+    let close = async {
+        world.connections.close(key);
+        blocker.execute_batch("commit").unwrap();
+    };
     let (opened, ()) = tokio::join!(biased; world.open(key), close);
     assert!(matches!(opened, Err(ConnectionError::ClosedWhileOpening)));
     assert_eq!(world.server.connects(), 0);
