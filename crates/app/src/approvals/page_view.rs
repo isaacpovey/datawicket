@@ -334,10 +334,10 @@ impl Render for ApprovalsPage {
             Shown::Earlier(earlier) => {
                 let (on, back) = (earlier.clone(), earlier.clone());
                 page.on_action(move |_: &ScrollOn, _, cx| {
-                    on.update(cx, |earlier, cx| earlier.scroll_source(Step::Next, cx));
+                    on.update(cx, |earlier, cx| earlier.scroll_by(Step::Next, cx));
                 })
                 .on_action(move |_: &ScrollBack, _, cx| {
-                    back.update(cx, |earlier, cx| earlier.scroll_source(Step::Previous, cx));
+                    back.update(cx, |earlier, cx| earlier.scroll_by(Step::Previous, cx));
                 })
             }
             Shown::Nothing => page,

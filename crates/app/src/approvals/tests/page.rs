@@ -411,19 +411,49 @@ fn a_row_says_what_it_shows_with_the_name_of_the_agent_last(cx: &mut TestAppCont
     assert!(earlier.ends_with(": update orders"), "{earlier}");
 }
 
-#[gpui::test]
-fn the_keys_scroll_the_source_of_an_earlier_decision(cx: &mut TestAppContext) {
-    let world = staging();
-    let (page, services, cx) = open_page(&world, cx);
-    let source = format!("update orders;{}update carts", "\n".repeat(200));
+/// One with a source of so many lines.
+fn open_earlier(
+    (world, services, page): (&World, &Services, &Entity<ApprovalsPage>),
+    lines: usize,
+    cx: &mut VisualTestContext,
+) {
+    let source = format!("update orders;{}update carts", "\n".repeat(lines));
     let _run = world.helper_runs(&source);
-    wait_for_questions(1, (&services, cx));
-    let question = waiting(&services, cx)[0];
+    wait_for_questions(1, (services, cx));
+    let question = waiting(services, cx)[0];
     world.answer((question, Verdict::Reject { note: None }));
     wait_until(cx, |cx| {
         page.read_with(cx, |page, _| page.decided().len() == 1)
     });
     cx.simulate_keystrokes("down");
+}
+
+#[gpui::test]
+fn the_keys_scroll_an_earlier_decision_with_a_source_shown_in_full(cx: &mut TestAppContext) {
+    let world = staging();
+    let (page, services, cx) = open_page(&world, cx);
+    open_earlier((&world, &services, &page), 59, cx);
+    let scrolled = |cx: &mut VisualTestContext| {
+        page.read_with(cx, |page, cx| match &page.shown {
+            Shown::Earlier(earlier) => -earlier.read(cx).page.offset().y,
+            Shown::Request(_) | Shown::Nothing => px(0.),
+        })
+    };
+    wait_until(cx, |cx| {
+        cx.simulate_keystrokes("pagedown");
+        scrolled(cx) > px(0.)
+    });
+    wait_until(cx, |cx| {
+        cx.simulate_keystrokes("pageup");
+        scrolled(cx) == px(0.)
+    });
+}
+
+#[gpui::test]
+fn the_keys_scroll_the_source_of_an_earlier_decision(cx: &mut TestAppContext) {
+    let world = staging();
+    let (page, services, cx) = open_page(&world, cx);
+    open_earlier((&world, &services, &page), 200, cx);
     cx.simulate_accessibility_activation();
     let reads = |line: &str, cx: &mut VisualTestContext| {
         said(cx).iter().any(|words| words.starts_with(line))
