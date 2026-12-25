@@ -204,15 +204,19 @@ fn a_link_opens_the_other_table_at_its_row_and_a_query_opens_a_console(cx: &mut 
     };
     *it.database.details.lock().unwrap() = vec![orders];
     it.cx.simulate_keystrokes("down down enter");
-    let last_filter = |it: &mut Opened<'_>| {
-        it.cx.simulate_keystrokes("cmd-1 cmd-down");
+    let follow_link = |it: &mut Opened<'_>| {
+        it.cx.simulate_keystrokes("cmd-1 cmd-up");
         it.cx.dispatch_action(OpenLinkedRow);
         it.cx.run_until_parked();
+        it.structures()
+    };
+    let opened = ["orders", "customers"].map(str::to_owned).to_vec();
+    it.wait_for(follow_link, &(opened, 1));
+    let last_filter = |it: &mut Opened<'_>| {
         let asked = it.database.rows.asked.lock().unwrap();
         asked.last().and_then(|it| it.filter.clone())
     };
     it.wait_for(last_filter, &Some("id is Int32(1)".to_owned()));
-    it.wait_for_structures((&["orders", "customers"], 1));
     let query = "select * from customers".to_owned();
     it.shell.update_in(it.cx, |shell, window, cx| {
         let tab = match &shell.tabs.active().unwrap().purpose {
