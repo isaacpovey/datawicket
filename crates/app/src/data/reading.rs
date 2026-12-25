@@ -373,8 +373,8 @@ impl DataView {
         match signed_in {
             Ok(()) => self.try_again((window, cx)),
             Err(reason) => {
-                // Its answer would only say again that the session has expired.
-                self.reading = None;
+                // Their answers would only say again that the session has expired.
+                (self.reading, self.asking) = (None, None);
                 self.trouble = Some(Trouble::failed("Could not sign in to AWS", &reason));
             }
         }

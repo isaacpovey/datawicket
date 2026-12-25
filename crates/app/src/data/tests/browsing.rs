@@ -133,16 +133,22 @@ fn a_failed_sign_in_to_aws_is_not_hidden_by_an_earlier_question(cx: &mut TestApp
     });
     let mut it = open(world, table("orders"), cx);
     it.wait_for(|view| view.trouble.is_some());
-    let failed = Err("nobody signed in".to_owned());
-    it.act(|view, (window, cx)| {
-        view.refresh((window, cx));
-        view.finish_signing_in(failed, (window, cx));
-    });
-    // Time for the answer to come.
-    std::thread::sleep(std::time::Duration::from_millis(50));
-    it.cx.run_until_parked();
-    let remedy = it.read(|view, _| view.trouble.clone().unwrap().remedy);
-    assert_eq!(remedy, Some(Remedy::LoadAgain));
+    for ask in [
+        DataView::refresh,
+        DataView::open_as_query,
+        |view: &mut DataView, context: InWindow<'_, '_>| view.look_for(vec![], context),
+    ] {
+        let failed = Err("nobody signed in".to_owned());
+        it.act(|view, (window, cx)| {
+            ask(view, (window, cx));
+            view.finish_signing_in(failed, (window, cx));
+        });
+        // Time for the answer to come.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        it.cx.run_until_parked();
+        let remedy = it.read(|view, _| view.trouble.clone().unwrap().remedy);
+        assert_eq!(remedy, Some(Remedy::LoadAgain));
+    }
 }
 
 #[gpui::test]

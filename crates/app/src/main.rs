@@ -40,7 +40,7 @@ mod updates;
 
 use std::{env, path::PathBuf, sync::Arc};
 
-use datawicket_aws::{AwsSession, find_tool};
+use datawicket_aws::{AwsError, AwsProfiles, AwsSession, find_tool};
 use datawicket_core::APP_NAME;
 use datawicket_link::{BRIDGE_NAME, LinkError, LinkServer};
 use datawicket_runtime::McpServer;
@@ -67,7 +67,7 @@ use crate::{
     saved::KnownQueries,
     saved_tabs::{Restored, TabSaver},
     saved_tree::SavedTree,
-    services::{KnownConnections, LastChange, Services},
+    services::{KnownConnections, LastChange, Services, SignInToAws},
     shell::{SavedLayout, SavedTab},
     sidebar::SavedConnections,
     single_copy::{Claim, FirstCopy, WindowRequests},
@@ -220,7 +220,7 @@ fn services(
         history: History::new(backend.store.clone()),
         bridge: bridge.clone(),
     };
-    let profiles = backend.aws.clone();
+    let workers = Workers::default();
     let saved = SavedConnections::new(
         datawicket_store::Connections::new(backend.store.clone()),
         backend.secrets,
@@ -236,25 +236,34 @@ fn services(
         engines: backend.engines,
         saved,
         tunnels: backend.tunnels,
+        sign_in_to_aws: sign_in_to_aws((backend.aws.clone(), workers.clone())),
         aws: backend.aws,
-        sign_in_to_aws: Arc::new(move |profile| {
-            let aws = AwsSession {
-                profiles: profiles.clone(),
-            };
-            Box::pin(async move { aws.sign_in(&profile).await })
-        }),
         ask_github: Arc::new(|| Box::pin(ask_github())),
         home: backend.home,
         last_change: LastChange::default(),
         notices: Arc::default(),
         connections: backend.connections,
-        workers: Workers::default(),
+        workers,
         names,
         suggested: cx.new(|_| SuggestedNames::new(suggesting)),
         queries: cx.new(|cx| KnownQueries::new(queries, (&backend.store, bridge), cx)),
         known,
         store: backend.store,
     }
+}
+
+fn sign_in_to_aws((profiles, workers): (AwsProfiles, Workers)) -> SignInToAws {
+    Arc::new(move |profile| {
+        let aws = AwsSession {
+            profiles: profiles.clone(),
+        };
+        let workers = workers.clone();
+        Box::pin(async move {
+            // Otherwise `aws` would stay behind and wait for the browser.
+            let signed_in = workers.until_quit(aws.sign_in(&profile)).await;
+            signed_in.unwrap_or(Err(AwsError::SignInFailed { profile }))
+        })
+    })
 }
 
 /// The copy that is running, wherever it was put.

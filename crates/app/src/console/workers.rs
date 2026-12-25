@@ -20,6 +20,12 @@ impl Workers {
         bridge.run(self.running.track_future(work)).detach();
     }
 
+    /// Dropped when the app quits, which waits for that. `None` then.
+    pub fn until_quit<W: Future>(&self, work: W) -> impl Future<Output = Option<W::Output>> {
+        let quit = self.quit.clone().run_until_cancelled_owned(work);
+        self.running.track_future(quit)
+    }
+
     /// Cancels every run and export, and waits until the servers have heard and no part of a
     /// file is left.
     pub async fn shut_down(&self) {

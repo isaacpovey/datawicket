@@ -22,8 +22,17 @@ use crate::{
     services::Services,
 };
 
-/// The profile follows, so that each has a notification of its own.
+/// A number follows.
 const TAG: &str = "aws-sign-in ";
+/// macOS keeps every other set of buttons for good, so there are only these.
+const SIGN_IN: Button = Button {
+    id: "sign-in",
+    label: "Sign in",
+};
+const CANCEL: Button = Button {
+    id: "cancel",
+    label: "Cancel",
+};
 
 struct SignIns {
     services: Services,
@@ -34,9 +43,8 @@ struct SignIns {
 
 /// The notification that is there for a profile.
 struct Notice {
-    /// Its button. No other notification has the same, so a late click on one that was replaced
-    /// does nothing.
-    button: SharedString,
+    /// No other notification has the same, so a late click on one that was replaced does nothing.
+    tag: SharedString,
     stage: Stage,
 }
 
@@ -52,7 +60,12 @@ enum Stage {
 struct Words {
     title: String,
     body: String,
-    button: &'static str,
+    button: Button,
+}
+
+struct Button {
+    id: &'static str,
+    label: &'static str,
 }
 
 /// Follows the broker until the app quits.
@@ -68,9 +81,9 @@ pub fn show_expired_sessions(services: Services, cx: &mut App) {
     // macOS would keep them, and their buttons would do nothing any more.
     cx.on_app_quit(move |cx| {
         let notices = quitting.update(cx, |it, _| std::mem::take(&mut it.notices));
-        let going = notices.into_keys();
+        let going = notices.into_values();
         let going: Vec<_> = going
-            .map(|profile| cx.dismiss_system_notification(&tag(&profile)))
+            .map(|notice| cx.dismiss_system_notification(&notice.tag))
             .collect();
         async {
             for gone in going {
@@ -138,28 +151,28 @@ impl SignIns {
                 Some(reason) => format!("The last time it failed: {reason} {next}"),
                 None => next.to_owned(),
             },
-            button: "Sign in",
+            button: SIGN_IN,
         };
         self.show((profile, words, Stage::Offered { failure }), cx);
     }
 
     /// Nothing happens for a notification about something else, or for a button that was replaced.
     fn answered(&mut self, response: &SystemNotificationResponse, cx: &mut Context<Self>) {
-        let Some(profile) = response.tag.strip_prefix(TAG) else {
+        if !response.tag.starts_with(TAG) {
             return;
-        };
-        let Some(pressed) = &response.action_id else {
+        }
+        if response.action_id.is_none() {
             // Whoever clicks beside the button has not asked for a page in the browser.
             return main_window::open(cx);
+        }
+        let mut notices = self.notices.iter();
+        let Some((profile, notice)) = notices.find(|(_, it)| it.tag == response.tag) else {
+            return;
         };
-        let notice = self.notices.get(profile);
-        match notice
-            .filter(|it| it.button == *pressed)
-            .map(|it| &it.stage)
-        {
-            Some(Stage::Offered { .. }) => self.sign_in(profile, cx),
-            Some(Stage::Waiting(_)) => self.dismiss(profile, cx),
-            None => {}
+        let profile = profile.clone();
+        match notice.stage {
+            Stage::Offered { .. } => self.sign_in(&profile, cx),
+            Stage::Waiting(_) => self.dismiss(&profile, cx),
         }
     }
 
@@ -183,7 +196,7 @@ impl SignIns {
                 visible(profile)
             ),
             body: "The agent can go on once you are done.".to_owned(),
-            button: "Cancel",
+            button: CANCEL,
         };
         self.show((profile, words, Stage::Waiting(waiting)), cx);
     }
@@ -196,7 +209,7 @@ impl SignIns {
         let words = Words {
             title: format!("Could not sign in to AWS ({})", visible(profile)),
             body: format!("{reason} The agent cannot go on yet."),
-            button: "Sign in",
+            button: SIGN_IN,
         };
         let failure = Some(reason);
         self.show((profile, words, Stage::Offered { failure }), cx);
@@ -205,27 +218,26 @@ impl SignIns {
     /// In place of what was said about the profile before.
     fn show(&mut self, (profile, words, stage): (&str, Words, Stage), cx: &App) {
         self.shown += 1;
-        let button = SharedString::from(self.shown.to_string());
+        let tag = SharedString::from(format!("{TAG}{}", self.shown));
         cx.show_system_notification(SystemNotification {
-            tag: tag(profile),
+            tag: tag.clone(),
             title: words.title.into(),
             body: words.body.into(),
             actions: vec![SystemNotificationAction {
-                id: button.clone(),
-                label: words.button.into(),
+                id: words.button.id.into(),
+                label: words.button.label.into(),
             }],
         });
-        self.notices
-            .insert(profile.to_owned(), Notice { button, stage });
+        let notice = Notice { tag, stage };
+        if let Some(before) = self.notices.insert(profile.to_owned(), notice) {
+            cx.dismiss_system_notification(&before.tag).detach();
+        }
     }
 
     /// Ends a sign-in that waits for the browser.
     fn dismiss(&mut self, profile: &str, cx: &App) {
-        self.notices.remove(profile);
-        cx.dismiss_system_notification(&tag(profile)).detach();
+        if let Some(notice) = self.notices.remove(profile) {
+            cx.dismiss_system_notification(&notice.tag).detach();
+        }
     }
-}
-
-fn tag(profile: &str) -> SharedString {
-    format!("{TAG}{profile}").into()
 }
