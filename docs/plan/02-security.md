@@ -128,9 +128,16 @@ A wrong label is a security bug. When unsure, label higher.
 
 Functions are found by name, in the schemas of the session's search path. The types of the arguments are not compared, so all overloads count and the riskiest one wins. Operators, casts and `row.name` are matched the same way. An operator also counts as its commutator and its negator, because the planner may use those instead.
 
-What a function, view or type leads to counts too: views, row policies, argument defaults, SQL bodies written with `begin atomic`, aggregates, the checks of domains, and the parts of composite, array and range types. A value may become such a type without a cast in the statement, so the arguments and results of functions count, and so do the casts stored in a view and the type of every column of a table that is named. Reading a table is therefore a Change when the check of a column's type may change data. The checks of the table itself count in full for a change. A cast to `json` that did not come with the server counts for every statement, because functions such as `row_to_json` look for one. So does a volatile function in an operator class that did not come with the server, because sorting, grouping, comparing arrays and choosing an index call it without naming it. A cast to `text` counts wherever `||`, `quote_literal` or `quote_nullable` may use it.
+What a function, view or type leads to counts too: views, row policies, argument defaults, SQL bodies written with `begin atomic`, aggregates, the checks of domains, and the parts of composite, array and range types. A value may become such a type without a cast in the statement, so the arguments and results of functions count, and so do the casts stored in a view and the type of every column of a table that is named. Reading a table is therefore a Change when the check of a column's type may change data. The checks of the table itself count in full for a change.
 
-The planner runs code too, so a plain `explain` is not always a Read, and neither is a `select` from a table that holds such code. It runs the checks of a type when it turns text into a value, functions that are `stable` or `immutable`, and volatile functions of operators that have an estimator. The SQL body of such a function counts, and so do the `stable` and `immutable` functions in a table's column defaults, generated columns, indexes, checks, partition key and statistics. For a change the rules of the table count as well.
+Some functions run without being named. These count for every statement, also for `select 1`, unless they came with the server:
+
+- An implicit or assignment cast, and any cast to `json`, because functions such as `row_to_json` look for one. When the cast is from a type that someone made, it only counts where a value of that type can appear: PostGIS has such a cast that is volatile.
+- A volatile function in an operator class, and what the SQL body of any function in there calls. Sorting, grouping, comparing arrays, choosing an index and choosing a partition call them. A function with an argument of type `internal` does not count. Only C can provide one, no statement can call it, and PostGIS and pgvector have many that are volatile only because nobody marked them.
+
+A cast to `text` counts wherever `||`, `quote_literal` or `quote_nullable` may use it. The functions of a range type that make it canonical or measure a distance count with the type, and so does the function that reads the `3` in `price(3)`.
+
+The planner runs code too, so a plain `explain` is not always a Read, and neither is a `select` from a table that holds such code. It runs the checks of a type when it turns text into a value, functions that are `stable` or `immutable`, the casts that `||` and the `json` functions use, and volatile functions of operators that have an estimator. The SQL body of such a function counts, and so do the `stable` and `immutable` functions in a table's column defaults, generated columns, indexes, checks, partition key and statistics. For a change the rules of the table count as well.
 
 Reading a view that says `for update` is a Change. Nothing is cached. Each statement is labelled again on its own connection right before the gate sees it, because a `set role`, a temporary view or another session may have changed what a name means.
 
@@ -139,9 +146,11 @@ The caller asks for a read-only run (`read_only: true`). The broker (T23) must d
 What a label cannot tell:
 
 - What is inside a function whose body is text, which is nearly all of them. One in a trusted language that claims to be `stable` is Read, and one that is `volatile` is Change, even if it calls `pg_terminate_backend`. `HiddenEffects` says so, and the read-only transaction stops the writes of the first.
-- What triggers do, and that a column default calls a volatile function. Nearly every table has a `nextval`. The statement is at least a Change already.
+- What triggers do, and that the default of a column or a domain calls a volatile function. Nearly every table has a `nextval`. The statement is at least a Change already.
 - That a `stable` or `immutable` function is behind an operator, a cast or `row.name`. The name matches every operator called `=`, so a warning would be on nearly every statement. A volatile one always counts.
 - That a `stable` or `immutable` function is in a table's column defaults, checks, indexes, partition key or statistics, or in the check of a column's type. There is no warning, because ordinary tables have them. What its body calls counts, if the server can see the body.
+- That the input or output function of a base type is volatile, or a function that takes `internal`. Only C can provide those, so whoever installed the extension already runs code in the server.
+- What a login event trigger does (Postgres 17 and later). It runs when the app connects, before there is a statement to label.
 - Which type a function with polymorphic arguments makes out of a column with a domain type.
 - What a foreign table leads to. Reading one is Read with `HiddenEffects`, but it can run a program or a query somewhere else, also in a read-only run.
 - Whether a filter limits anything. `where id = id` and `merge … on source.flag` name a column, so they are not `NoFilter`. The preview shows how many rows match, for a `merge` only as an estimate.

@@ -21,18 +21,12 @@ on_each_version!(
     another_session_replaces_a_function,
     temporary_objects,
     operators_that_would_blind_the_lookup,
-    casts_that_apply_by_themselves,
-    casts_that_functions_look_for,
-    casts_through_text,
-    casts_inside_built_in_functions,
-    comparisons_that_no_statement_names,
-    casts_with_a_built_in_function,
     text_the_server_reads_differently,
     an_aborted_transaction,
     settings_stay_as_they_were,
 );
 
-const EVIL: &str = "returns int language plpgsql volatile as $$ begin return 1; end $$";
+pub const EVIL: &str = "returns int language plpgsql volatile as $$ begin return 1; end $$";
 
 /// Admits `set` and refuses the rest, so nothing here has an effect.
 #[derive(Default)]
@@ -65,7 +59,7 @@ impl Console {
         asked.last().unwrap().clone()
     }
 
-    async fn risk(&self, source: &str) -> Risk {
+    pub async fn risk(&self, source: &str) -> Risk {
         self.label(source).await.risk
     }
 }
@@ -180,132 +174,6 @@ async fn operators_that_would_blind_the_lookup(server: Server) {
     assert_eq!(console.risk("select (1).price").await, Change);
 }
 
-async fn casts_that_apply_by_themselves(server: Server) {
-    let console = Console::open(&server).await;
-    console
-        .setup(&format!(
-            "create type status as enum ('paid');
-             create table orders (id int, status status);
-             create function to_number(status) {EVIL}"
-        ))
-        .await;
-    let source = "select id + status from orders";
-    assert_eq!(console.risk(source).await, Read);
-    console
-        .setup("create cast (status as int) with function to_number(status) as implicit")
-        .await;
-    assert_eq!(console.risk(source).await, Change);
-}
-
-/// Nothing in the statement names the cast.
-async fn casts_that_functions_look_for(server: Server) {
-    let console = Console::open(&server).await;
-    console
-        .setup(
-            "create type status as enum ('paid');
-             create table orders (id int, status status);
-             create function to_json(status) returns json language plpgsql volatile as
-             $$ begin return '1'; end $$",
-        )
-        .await;
-    let source = "select row_to_json(o) from orders o";
-    assert_eq!(console.risk(source).await, Read);
-    console
-        .setup("create cast (status as json) with function to_json(status)")
-        .await;
-    assert_eq!(console.risk(source).await, Change);
-}
-
-/// The cast itself calls nothing, but the check of the type does.
-async fn casts_through_text(server: Server) {
-    let console = Console::open(&server).await;
-    console
-        .setup(&format!(
-            "create function evil(int) {EVIL};
-             create domain checked as int check (evil(value) = 1);
-             create type price as (amount checked);
-             create table orders (note text)"
-        ))
-        .await;
-    assert_eq!(console.risk("select note from orders").await, Read);
-    console
-        .setup("create cast (text as price) with inout as implicit")
-        .await;
-    assert_eq!(console.risk("select note from orders").await, Change);
-}
-
-/// `||` and the like turn any value into text with whatever cast there is.
-async fn casts_inside_built_in_functions(server: Server) {
-    let console = Console::open(&server).await;
-    console
-        .setup(
-            "create type status as enum ('paid');
-             create table orders (id int, status status);
-             create view labels as select status || '!' as label from orders;
-             create view quoted as select quote_literal(status) as label from orders;
-             create function to_text(status) returns text language plpgsql volatile as
-             $$ begin return 'x'; end $$",
-        )
-        .await;
-    let sources = [
-        "select status || '!' from orders",
-        "select '!' || status from orders",
-        "select quote_literal(status) from orders",
-        "select quote_nullable(status) from orders",
-        "select * from labels",
-        "select * from quoted",
-    ];
-    for source in sources {
-        assert_eq!(console.risk(source).await, Read, "{source}");
-    }
-    console
-        .setup("create cast (status as text) with function to_text(status)")
-        .await;
-    for source in sources {
-        assert_eq!(console.risk(source).await, Change, "{source}");
-    }
-    assert_eq!(console.risk("select status from orders").await, Read);
-}
-
-/// Sorting, an index and the choice of a partition call them.
-async fn comparisons_that_no_statement_names(server: Server) {
-    let console = Console::open(&server).await;
-    console
-        .setup(
-            "create table orders (id int);
-             create function compare(int, int) returns int language plpgsql immutable as
-             $$ begin return btint4cmp($1, $2); end $$;
-             create operator class ordered for type int using btree as
-             operator 1 <, operator 2 <=, operator 3 =, operator 4 >=, operator 5 >,
-             function 1 compare(int, int);
-             create index on orders (id ordered)",
-        )
-        .await;
-    let sources = [
-        "select id from orders where id < 5",
-        "explain select id from orders where id < 5",
-    ];
-    for source in sources {
-        assert_eq!(console.risk(source).await, Read, "{source}");
-    }
-    console.setup("alter function compare volatile").await;
-    for source in sources {
-        assert_eq!(console.risk(source).await, Change, "{source}");
-    }
-}
-
-async fn casts_with_a_built_in_function(server: Server) {
-    let console = Console::open(&server).await;
-    assert_eq!(console.risk("select 1::bigint::bool").await, Read);
-    let cast = "create cast (bigint as bool) with function pg_try_advisory_lock(bigint)";
-    console.setup(cast).await;
-    assert_eq!(console.risk("select 1::bigint::bool").await, High);
-    assert_eq!(console.risk("select 1::bigint").await, Read);
-    console.setup("drop cast (bigint as bool)").await;
-    console.setup(&format!("{cast} as implicit")).await;
-    assert_eq!(console.risk("select 1::bigint").await, High);
-}
-
 async fn text_the_server_reads_differently(server: Server) {
     let console = Console::open(&server).await;
     // With the setting off, the string does not end at the second quote.
@@ -328,8 +196,15 @@ async fn an_aborted_transaction(server: Server) {
     console.setup("create table orders (id int); begin").await;
     assert_eq!(console.run("select 1 / 0").await.code(), "22012");
     assert_eq!(console.run("select * from orders").await.code(), "25P02");
+    assert_eq!(console.run("select 1").await.code(), "25P02");
     console.setup("rollback").await;
     assert_eq!(console.risk("select * from orders").await, Read);
+
+    console.setup("begin; savepoint early").await;
+    assert_eq!(console.run("select 1 / 0").await.code(), "22012");
+    console.setup("rollback to early; select 1").await;
+    assert_eq!(console.run("select 1 / 0").await.code(), "22012");
+    console.setup("commit; select 1").await;
 }
 
 async fn settings_stay_as_they_were(server: Server) {

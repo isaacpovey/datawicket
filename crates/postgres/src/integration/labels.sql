@@ -136,6 +136,8 @@ create function distance(int, int) returns float8 language sql immutable begin a
 create type spread_out as range (subtype = int, subtype_diff = distance);
 create table spread_wide (span spread_out);
 create table filled (id int, amount int default folded());
+create domain filling as int default folded();
+create table filled_by_type (id int, amount filling);
 create table computed (id int, amount int generated always as (id + folded()) stored);
 create table copied (id int);
 create rule copy_it as on insert to copied do also insert into orders (id) values (folded());

@@ -102,10 +102,14 @@ fn is_read_alike(source: &str, settings: &Settings) -> bool {
         && (settings.is_utf8 || source.is_ascii())
 }
 
-/// `false` when the text alone says everything. Then it can be labelled in a transaction
-/// that failed, where the server answers nothing and only a `rollback` helps.
+/// `false` when nothing the server says could change the label. Then it can be labelled in a
+/// transaction that failed, where the server answers nothing and only a `rollback` helps.
+/// Something without names can still use a cast that applies by itself.
 pub(crate) fn needs_facts(source: &str, contents: &Contents) -> bool {
-    !contents.names.is_empty() || !source.is_ascii() || source.contains('\\')
+    contents.risk < Risk::High
+        || !contents.names.is_empty()
+        || !source.is_ascii()
+        || source.contains('\\')
 }
 
 struct Labelled {
