@@ -6,7 +6,10 @@ use gpui::{
     MouseButton, ParentElement, Pixels, Render, Styled, TestAppContext, VisualTestContext, Window,
     div, point, px,
 };
-use gpui_component::{Root, table::TableState};
+use gpui_component::{
+    Root,
+    table::{TableDelegate, TableState},
+};
 
 use super::{
     Csv, Grid, GridSetup, Json, Layout, RowFormat, TabSeparated,
@@ -359,4 +362,30 @@ fn space_asks_for_the_whole_row(cx: &mut TestAppContext) {
     let open = open(cx);
     open.cx.simulate_keystrokes("down space");
     assert_eq!(open.asked_for_details.get(), 1);
+}
+
+#[gpui::test]
+fn the_rows_go_with_the_window(cx: &mut TestAppContext) {
+    let it = open(cx);
+    let table = it.grid.read_with(it.cx, |grid, _| grid.table.downgrade());
+    drop(it.grid);
+    it.cx.update(|window, _| window.remove_window());
+    it.cx.run_until_parked();
+    let left = table.read_with(it.cx, |table, _| table.delegate().rows.len());
+    assert!(matches!(left, Ok(0) | Err(_)));
+}
+
+#[gpui::test]
+fn a_screen_reader_gets_what_a_cell_shows(cx: &mut TestAppContext) {
+    let it = open_empty(columns(3), cx);
+    let texts = ["null", "two\nlines"].map(|text| Value::Text(text.into()));
+    let row = [vec![Value::Null], texts.to_vec()].concat();
+    it.grid.update(it.cx, |grid, cx| {
+        grid.push(vec![row], cx);
+        let table = grid.table.read(cx);
+        let labels = [0, 1, 2, 3].map(|column| table.delegate().cell_label(0, column, cx));
+        let expected = ["1", "no value", "null", "two↵lines"].map(|text| Some(text.into()));
+        assert_eq!(labels, expected);
+        assert_eq!(table.delegate().row_label(0, cx), Some("Row 1".into()));
+    });
 }

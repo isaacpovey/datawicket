@@ -6,7 +6,7 @@ use datawicket_ui::{
 use gpui::{
     Context, Div, ElementId, InteractiveElement, MouseButton, MouseDownEvent, ParentElement,
     Pixels, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, accesskit::Role,
-    div, px, transparent_black,
+    div, prelude::FluentBuilder, px, transparent_black,
 };
 use gpui_component::{input::Input, tooltip::Tooltip};
 
@@ -15,7 +15,7 @@ use super::{
     drag::{Dragged, draggable},
     link::Status,
     objects::Object,
-    rows::{Fold, FolderRow, Note, Row, RowKey},
+    rows::{CHANGED_OUTSIDE, Fold, FolderRow, Note, Row, RowKey},
 };
 
 /// The gap below a row is part of it, because every row in a virtual list is as high.
@@ -66,6 +66,7 @@ impl Sidebar {
         let element = self.handle_clicks((element, key), cx);
         self.handle_drops((element, row), cx)
             .role(Role::TreeItem)
+            .when_some(row.name(self.saved(cx)), Stateful::aria_label)
             .aria_selected(look != Look::Plain)
     }
 
@@ -242,11 +243,10 @@ fn note_line(line: Div, (depth, note): (usize, &Note), tokens: &Tokens) -> Div {
         .text_size(px(12.5))
         .text_color(tokens.dim);
     match note {
-        Note::Loading => line.child("Loading…"),
-        Note::Empty => line.child("Nothing in it yet"),
-        Note::NeedsAwsSignIn => line.text_color(tokens.amber).child("Sign in to AWS"),
+        Note::Loading | Note::Empty => line.child(note.text()),
+        Note::NeedsAwsSignIn => line.text_color(tokens.amber).child(note.text()),
         Note::Failed(reason) => line.text_color(tokens.red).child(
-            with_hint("Not listed. Try again".into(), reason.clone())
+            with_hint(note.text().into(), reason.clone())
                 .flex_1()
                 .min_w_0()
                 .truncate(),
@@ -266,7 +266,7 @@ fn changed_outside_line(line: Div, tokens: &Tokens) -> Div {
                 .child(Icon::from(IconName::Shield).size(px(15.))),
         )
         .child(
-            with_hint("Changed outside DataWicket".into(), REASON.into())
+            with_hint(CHANGED_OUTSIDE.into(), REASON.into())
                 .flex_1()
                 .min_w_0()
                 .truncate(),
@@ -292,6 +292,7 @@ fn status_mark(status: &Status, tokens: &Tokens) -> Option<Stateful<Div>> {
     };
     let mark = div()
         .id("status")
+        .role(Role::Image)
         .aria_label(hint.clone())
         .flex_none()
         .text_color(color)
