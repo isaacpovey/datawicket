@@ -3,135 +3,153 @@
 use std::time::Duration;
 
 use datawicket_core::{
-    connection::HostPort,
-    engine::{ConnectRequest, EngineError, Limits, RunRequest, Stop},
+    engine::{EngineError, Limits, RunEvent, RunHandle, RunRequest, Stop},
     value::Value,
 };
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional},
-    net::{TcpListener, TcpStream},
-};
-use tokio_util::sync::{CancellationToken, DropGuard};
+use tokio::time::{sleep, timeout};
+use tokio_util::sync::CancellationToken;
 
 use super::{
-    console::{Console, Outcome, plain},
+    console::{Console, Outcome},
     on_each_version,
+    relay::{Relay, Silent},
     server::Server,
 };
 
-on_each_version!(says_what_asked_for_the_stop, a_lost_connection_is_only_that);
+on_each_version!(
+    says_what_asked_for_the_stop,
+    a_lost_connection_is_only_that,
+    a_cancel_while_a_batch_arrives,
+    a_batch_that_arrives_when_the_time_is_up,
+    a_rollback_without_an_answer,
+);
 
-const A_MOMENT: Duration = Duration::from_millis(300);
+/// Includes what the engine does before the statement itself.
+const TIME_LIMIT: Duration = Duration::from_secs(5);
 const SLEEP: &str = "select pg_sleep(60)";
-/// The place of the protocol version in a first message that asks to cancel.
-const CANCEL_REQUEST: u32 = 80_877_102;
+const CONNECTION: &str = "select pg_backend_pid()";
+/// More than what waits for a reader, and less than a batch of wide rows.
+const PART_OF_A_BATCH: usize = 24 * 1024 * 1024;
+const TOO_LONG: EngineError = EngineError::StopUnconfirmed(Stop::TimedOut(TIME_LIMIT));
+const CANCELLED: EngineError = EngineError::StopUnconfirmed(Stop::Cancelled);
 
-struct Proxy {
-    port: u16,
-    connections: CancellationToken,
-    _end: DropGuard,
-}
+impl Console {
+    async fn start(&self, source: &str) -> (RunHandle, CancellationToken) {
+        let request = self.request(source);
+        let cancel = request.cancel.clone();
+        (self.session.run(request).await.unwrap(), cancel)
+    }
 
-impl Proxy {
-    async fn before(server: &Server) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let connections = CancellationToken::new();
-        let (alive, address) = (connections.clone(), server.address());
-        tokio::spawn(connections.clone().run_until_cancelled_owned(async move {
-            loop {
-                let (client, _) = listener.accept().await.unwrap();
-                let server = TcpStream::connect(address).await.unwrap();
-                tokio::spawn(
-                    alive
-                        .clone()
-                        .run_until_cancelled_owned(pass_on(client, server)),
-                );
-            }
-        }));
-        Self {
-            port,
-            _end: connections.clone().drop_guard(),
-            connections,
+    fn within_the_limit(&self, source: &str) -> RunRequest {
+        let request = self.request(source);
+        RunRequest {
+            limits: Limits {
+                time: TIME_LIMIT,
+                ..request.limits
+            },
+            ..request
         }
     }
 
-    async fn console(&self, server: &Server) -> Console {
-        let mut request: ConnectRequest = plain(server);
-        request.connection.target.hosts = vec![HostPort {
-            host: "127.0.0.1".to_owned(),
-            port: self.port,
-        }];
-        Console::connect(request).await.unwrap()
+    async fn sees(&self, (condition, expected): (&str, i64)) {
+        let count = format!("select count(*) from pg_stat_activity where {condition}");
+        let reached = async {
+            while self.value(&count).await != Value::Int64(expected) {
+                sleep(Duration::from_millis(10)).await;
+            }
+        };
+        timeout(Duration::from_secs(30), reached).await.unwrap();
     }
-}
-
-async fn pass_on(mut client: TcpStream, mut server: TcpStream) {
-    let length = client.read_u32().await.unwrap();
-    let kind = client.read_u32().await.unwrap();
-    if kind == CANCEL_REQUEST {
-        return;
-    }
-    server.write_u32(length).await.unwrap();
-    server.write_u32(kind).await.unwrap();
-    // Fails when one of them hangs up.
-    copy_bidirectional(&mut client, &mut server).await.ok();
 }
 
 async fn says_what_asked_for_the_stop(server: Server) {
-    let proxy = Proxy::before(&server).await;
-    let console = proxy.console(&server).await;
-    let cancelled = console.request(SLEEP);
-    let cancel = cancelled.cancel.clone();
-    let limited = |read_only| {
-        let tab = console.other_tab();
-        let request = tab.request(SLEEP);
-        let limits = Limits {
-            time: A_MOMENT,
-            ..request.limits
-        };
-        let request = RunRequest {
-            limits,
-            read_only,
-            ..request
-        };
-        async move { tab.run_request(request).await.result }
+    let relay = Relay::before((&server, Silent::Never)).await;
+    let watcher = Console::open(&server).await;
+    let console = relay.console(&server).await;
+    let writable = console.other_tab();
+    let read_only = console.other_tab();
+    let tabs = [&console, &writable, &read_only];
+    let mut before = vec![];
+    for tab in tabs {
+        before.push(tab.value(CONNECTION).await);
+    }
+    let read_only_request = RunRequest {
+        read_only: true,
+        ..read_only.within_the_limit(SLEEP)
     };
-    let cancel_soon = async {
-        tokio::time::sleep(A_MOMENT).await;
+    let (handle, cancel) = console.start(SLEEP).await;
+    let cancel_when_all_run = async {
+        watcher.sees(("wait_event = 'PgSleep'", 3)).await;
         cancel.cancel();
+        relay.was_asked_to_cancel(3).await;
     };
-    let (outcome, writable, read_only, ()) = tokio::join!(
-        console.run_request(cancelled),
-        limited(false),
-        limited(true),
-        cancel_soon
+    let (cancelled, too_long, too_long_to_read, ()) = tokio::join!(
+        Outcome::of(handle),
+        writable.run_request(writable.within_the_limit(SLEEP)),
+        read_only.run_request(read_only_request),
+        cancel_when_all_run,
     );
-    let too_long = Err(EngineError::StopUnconfirmed(Stop::TimedOut(A_MOMENT)));
-    assert_eq!(
-        outcome.result,
-        Err(EngineError::StopUnconfirmed(Stop::Cancelled))
-    );
-    assert_eq!(writable, too_long);
-    assert_eq!(read_only, too_long);
-    assert_eq!(console.value("select 1").await, Value::Int32(1));
+    assert_eq!(cancelled.result, Err(CANCELLED));
+    assert_eq!(too_long.result, Err(TOO_LONG));
+    assert_eq!(too_long_to_read.result, Err(TOO_LONG));
+    for (tab, before) in tabs.into_iter().zip(before) {
+        assert_ne!(tab.value(CONNECTION).await, before);
+    }
 }
 
 async fn a_lost_connection_is_only_that(server: Server) {
-    let proxy = Proxy::before(&server).await;
-    let console = proxy.console(&server).await;
-    let start = async |tab: Console| {
-        let request = tab.request(SLEEP);
-        let cancel = request.cancel.clone();
-        (tab.session.run(request).await.unwrap(), cancel)
-    };
-    let (running, _) = start(console.clone()).await;
-    let (stopping, cancel) = start(console.other_tab()).await;
-    tokio::time::sleep(A_MOMENT).await;
+    let relay = Relay::before((&server, Silent::Never)).await;
+    let watcher = Console::open(&server).await;
+    let console = relay.console(&server).await;
+    let before = console.value(CONNECTION).await;
+    let (running, _) = console.start(SLEEP).await;
+    let (stopping, cancel) = console.other_tab().start(SLEEP).await;
+    watcher.sees(("wait_event = 'PgSleep'", 2)).await;
     cancel.cancel();
-    tokio::time::sleep(A_MOMENT).await;
-    proxy.connections.cancel();
+    relay.was_asked_to_cancel(1).await;
+    relay.cut();
     for handle in [running, stopping] {
         assert_eq!(Outcome::of(handle).await.result, Err(EngineError::Lost));
     }
+    assert_ne!(console.value(CONNECTION).await, before);
+}
+
+async fn a_cancel_while_a_batch_arrives(server: Server) {
+    let relay = Relay::before((&server, Silent::AfterBytes(PART_OF_A_BATCH))).await;
+    let console = relay.console(&server).await;
+    let wide = "select repeat('x', 100000) from generate_series(1, 1000)";
+    let (mut handle, cancel) = console.start(wide).await;
+    while !matches!(handle.events.recv().await.unwrap(), RunEvent::Rows(_)) {}
+    // Nobody reads the rest, so the run is held up while it passes on rows.
+    cancel.cancel();
+    assert_eq!(Outcome::of(handle).await.result, Err(CANCELLED));
+}
+
+async fn a_batch_that_arrives_when_the_time_is_up(server: Server) {
+    let relay = Relay::before((&server, Silent::AfterBytes(PART_OF_A_BATCH))).await;
+    let holder = Console::open(&server).await;
+    holder.setup("select pg_advisory_lock(7)").await;
+    let console = relay.console(&server).await;
+    let source = "select repeat('x', 100000), case i when 1 then pg_advisory_xact_lock(7)::text end
+        from generate_series(1, 1000) i";
+    let rows_when_too_late = async {
+        relay.was_asked_to_cancel(1).await;
+        holder.setup("select pg_advisory_unlock(7)").await;
+    };
+    let (outcome, ()) = tokio::join!(
+        console.run_request(console.within_the_limit(source)),
+        rows_when_too_late,
+    );
+    assert_eq!(outcome.result, Err(TOO_LONG));
+}
+
+async fn a_rollback_without_an_answer(server: Server) {
+    let relay = Relay::before((&server, Silent::AtRollback)).await;
+    let console = relay.console(&server).await;
+    let request = RunRequest {
+        read_only: true,
+        ..console.request("select 1 / 0")
+    };
+    let outcome = console.run_request(request).await;
+    assert_eq!(outcome.result, Err(EngineError::Lost));
 }

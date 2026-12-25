@@ -6,6 +6,7 @@ use std::sync::Arc;
 use datawicket_access::Reason;
 use datawicket_core::{
     connection::RequestId,
+    engine::Stop,
     operation::{Operation, Risk},
     value::Value,
 };
@@ -279,6 +280,7 @@ fn failed((error, changes, hints): (AgentFailure, &Changes, Hints)) -> Result<An
         AgentFailure::TimedOut(_) => {
             "This took too long and was stopped. Ask for less: filter more, or use an index."
         }
+        AgentFailure::StopUnconfirmed(stop) => &may_still_run(stop),
         AgentFailure::Cancelled => "It was stopped. Check what it did before you send it again.",
         AgentFailure::Lost => {
             "The connection to the database was lost. If the query changes data, check what it did before you send it again."
@@ -288,6 +290,19 @@ fn failed((error, changes, hints): (AgentFailure, &Changes, Hints)) -> Result<An
         }
     };
     problem((words, Report::default(), changes))
+}
+
+fn may_still_run(stop: Stop) -> String {
+    let (what, next) = match stop {
+        Stop::TimedOut(_) => (
+            "This took too long.",
+            " Ask for less next time: filter more, or use an index.",
+        ),
+        Stop::Cancelled => ("This was cancelled.", ""),
+    };
+    format!(
+        "{what} DataWicket asked the database to stop it, but the database did not confirm that it did, so it may still be running. If the query changes data, the changes may still happen. Before you send it again, check that it is not running any more, and then what it changed.{next}"
+    )
 }
 
 fn done(result: &AgentResult) -> Result<Answer, Error> {

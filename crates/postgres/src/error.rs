@@ -7,8 +7,8 @@ use tokio_postgres::{
 };
 
 /// What RDS Proxy says about them does not tell where they come from.
-const REFUSED_OPTIONS: &str = "a search path or other start-up options on this server. \
-                               Paste the connection's URL again without search_path and options";
+const OPTIONS_HINT: &str = "The server may not support a search path or other start-up options. \
+                            If so, paste the connection's URL again without search_path and options.";
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum PostgresError {
@@ -162,17 +162,32 @@ fn broken_connection(error: &tokio_postgres::Error) -> EngineError {
     }
 }
 
-pub(crate) fn while_connecting(
+/// Until the server has accepted the connection.
+pub(crate) fn while_starting_up(
     error: &tokio_postgres::Error,
     (host, config): (&str, &Config),
 ) -> EngineError {
+    let refusal = error.as_db_error().filter(|refusal| {
+        *refusal.code() == SqlState::FEATURE_NOT_SUPPORTED && config.get_options().is_some()
+    });
+    match refusal {
+        Some(refusal) => EngineError::Query {
+            message: format!(
+                "{}. {OPTIONS_HINT}",
+                refusal.message().trim_end_matches('.')
+            ),
+            code: Some(refusal.code().code().to_owned()),
+            position: None,
+        },
+        None => while_connecting(error, host),
+    }
+}
+
+pub(crate) fn while_connecting(error: &tokio_postgres::Error, host: &str) -> EngineError {
     if let Some(refusal) = error.as_db_error() {
         return match *refusal.code() {
             SqlState::INVALID_PASSWORD | SqlState::INVALID_AUTHORIZATION_SPECIFICATION => {
                 EngineError::SignInRefused
-            }
-            SqlState::FEATURE_NOT_SUPPORTED if config.get_options().is_some() => {
-                EngineError::Unsupported(REFUSED_OPTIONS.to_owned())
             }
             _ => EngineError::Query {
                 message: refusal.message().to_owned(),

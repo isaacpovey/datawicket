@@ -1,8 +1,13 @@
 use std::sync::Arc;
 
 use datawicket_access::Reason;
-use datawicket_core::operation::Operation;
-use datawicket_runtime::{AgentResult, Change, ChangeEnding, Changes, DenyReason, Moment, Outcome};
+use datawicket_core::{
+    engine::{EngineError, Stop},
+    operation::Operation,
+};
+use datawicket_runtime::{
+    AgentResult, Change, ChangeEnding, Changes, DenyReason, Failure, Moment, Outcome,
+};
 use datawicket_ui::{ActiveTokens, Tokens, Tone, code_text, read_as};
 use gpui::{
     AnyElement, App, AppContext, Div, Entity, FontWeight, InteractiveElement, IntoElement,
@@ -102,6 +107,13 @@ impl Words {
                 let Line { shown, read } = stopped((needs, changes));
                 Self::new(unclear("Stopped part way"), shown).read_as(read)
             }
+            Some(Outcome::Failed {
+                error: Failure::Running(EngineError::StopUnconfirmed(stop)),
+                changes,
+            }) => Self::new(
+                unclear("It may still be running"),
+                may_still_run((*stop, changes)),
+            ),
             Some(Outcome::Failed { error, changes }) => {
                 let error = sentence(&plain(&error.to_string()));
                 let so_far = so_far(changes);
@@ -149,6 +161,18 @@ fn so_far(changes: &Changes) -> &'static str {
         true => "As far as is known, it changed nothing.",
         false => "It may have changed something before that.",
     }
+}
+
+fn may_still_run((stop, changes): (Stop, &Changes)) -> String {
+    let asked = match stop {
+        Stop::TimedOut(limit) => format!("It reached its time limit of {}", time_taken(limit)),
+        Stop::Cancelled => "It was cancelled".to_owned(),
+    };
+    let so_far = match changes.is_empty() {
+        true => so_far(changes),
+        false => "It may still change something.",
+    };
+    format!("{asked}, and the server did not confirm that it stopped. {so_far}")
 }
 
 fn stopped((needs, changes): (&Operation, &Changes)) -> Line {
@@ -386,7 +410,9 @@ fn boxed((label, content): (impl IntoElement, AnyElement), tokens: &Tokens) -> D
 
 #[cfg(test)]
 mod tests {
-    use datawicket_runtime::{Failure, OperationPreview};
+    use std::time::Duration;
+
+    use datawicket_runtime::OperationPreview;
 
     use super::{super::titles::tests::asked, *};
 
@@ -432,6 +458,24 @@ mod tests {
         let listed = listed(&changes);
         assert_eq!(listed.len(), 11);
         assert_eq!(listed[10].read, "and 1,002 more");
+    }
+
+    #[test]
+    fn a_run_that_may_go_on_is_not_called_over() {
+        let limit = Duration::from_secs(42);
+        let words = |error| {
+            Words::of(Some(&Outcome::Failed {
+                error: Failure::Running(error),
+                changes: Changes {
+                    listed: vec![change(ChangeEnding::MayHaveRun)],
+                    more: 0,
+                },
+            }))
+        };
+        let over = words(EngineError::TimedOut(limit));
+        let perhaps = words(EngineError::StopUnconfirmed(Stop::TimedOut(limit)));
+        assert_eq!((over.tone, perhaps.tone), (Tone::Danger, Tone::Warning));
+        assert!(perhaps.detail.contains(&time_taken(limit)));
     }
 
     #[test]

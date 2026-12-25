@@ -20,7 +20,7 @@ use tokio_postgres::{AsyncMessage, CancelToken, Client, Config, config::SslMode}
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 use crate::{
-    error::{PostgresError, while_connecting},
+    error::{PostgresError, while_connecting, while_starting_up},
     tls::client_config,
 };
 
@@ -96,11 +96,13 @@ impl Connector {
             .or(Err(EngineError::Unreachable {
                 host: self.host.clone(),
             }))?
-            .map_err(|error| while_connecting(&error, (&self.host, &config)))
     }
 
-    async fn connect(&self, config: &Config) -> Result<Connection, tokio_postgres::Error> {
-        let (client, connection) = config.connect(self.tls.clone()).await?;
+    async fn connect(&self, config: &Config) -> Result<Connection, EngineError> {
+        let (client, connection) = config
+            .connect(self.tls.clone())
+            .await
+            .map_err(|error| while_starting_up(&error, (&self.host, config)))?;
         let server = server_info(&connection);
         let (sender, notices) = mpsc::channel(NOTICE_BUFFER);
         let mut link = Link {
@@ -112,7 +114,8 @@ impl Connector {
             driver: Some(tokio::spawn(drive(connection, sender))),
         };
         link.discard_notices_during(pin!(client.batch_execute(SESSION_SETTINGS)))
-            .await?;
+            .await
+            .map_err(|error| while_connecting(&error, &self.host))?;
         Ok(Connection {
             client,
             server,

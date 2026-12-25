@@ -169,8 +169,7 @@ impl Runner<'_> {
         let begin = client.build_transaction().read_only(true).start();
         let transaction = self.wait(begin).await?;
         let outcome = self.execute_in(&transaction, source).await;
-        self.roll_back(transaction).await?;
-        outcome
+        self.roll_back((transaction, outcome)).await
     }
 
     async fn execute_in(
@@ -210,10 +209,7 @@ impl Runner<'_> {
         let transaction = self.wait(client.transaction()).await?;
         match self.stream(&transaction, &statement).await {
             Ok(()) => self.wait(transaction.commit()).await.map(|()| None),
-            Err(error) => {
-                self.roll_back(transaction).await?;
-                Err(error)
-            }
+            Err(error) => self.roll_back((transaction, Err(error))).await,
         }
     }
 
@@ -369,12 +365,28 @@ impl Runner<'_> {
         }
     }
 
-    /// There is nothing to roll back on a connection that was cut.
-    async fn roll_back(&mut self, transaction: Transaction<'_>) -> Result<(), PostgresError> {
+    /// Gives the outcome back, unless the rollback fails. There is nothing to roll back on a
+    /// connection that was cut.
+    async fn roll_back<T>(
+        &mut self,
+        (transaction, outcome): (Transaction<'_>, Result<T, PostgresError>),
+    ) -> Result<T, PostgresError> {
         if self.link.is_cut() {
-            return Ok(());
+            return outcome;
         }
-        self.settle(pin!(transaction.rollback())).await
+        let stop = match &outcome {
+            Err(PostgresError::Cancelled) => Some(Stop::Cancelled),
+            Err(PostgresError::TimedOut) => Some(Stop::TimedOut(self.request.limits.time)),
+            _ => None,
+        };
+        match (self.settle(pin!(transaction.rollback())).await, stop) {
+            (Ok(()), _) => outcome,
+            // The server first sends the rest of a batch that was on its way.
+            (Err(PostgresError::Unresponsive), Some(stop)) => {
+                Err(PostgresError::StopUnconfirmed(stop))
+            }
+            (Err(error), _) => Err(error),
+        }
     }
 
     /// Lets work that is already on its way end, whether or not anyone is still reading.

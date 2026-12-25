@@ -53,6 +53,9 @@ pub enum AgentFailure {
     TimedOut(Duration),
     #[error("cancelled")]
     Cancelled,
+    /// So a change it was making may still happen.
+    #[error("the database did not confirm that it stopped, so it may still be running")]
+    StopUnconfirmed(Stop),
     #[error("the connection was lost")]
     Lost,
     #[error("something went wrong in the app")]
@@ -179,6 +182,7 @@ impl AgentFailure {
             | Self::TooManyOperations
             | Self::Statement { .. }
             | Self::Unsupported(_)
+            | Self::StopUnconfirmed(_)
             | Self::Lost
             | Self::Internal => Self::CannotConnect,
         }
@@ -196,12 +200,9 @@ impl AgentFailure {
                 position,
             },
             EngineError::Unsupported(what) => Self::Unsupported(what),
-            EngineError::TimedOut(limit) | EngineError::StopUnconfirmed(Stop::TimedOut(limit)) => {
-                Self::TimedOut(limit)
-            }
-            EngineError::Cancelled | EngineError::StopUnconfirmed(Stop::Cancelled) => {
-                Self::Cancelled
-            }
+            EngineError::TimedOut(limit) => Self::TimedOut(limit),
+            EngineError::Cancelled => Self::Cancelled,
+            EngineError::StopUnconfirmed(stop) => Self::StopUnconfirmed(stop),
             EngineError::Lost => Self::Lost,
             EngineError::SignInRefused => Self::CannotSignIn,
             EngineError::AwsSessionExpired { .. } => Self::AwsSessionExpired,

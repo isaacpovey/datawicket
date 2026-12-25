@@ -13,6 +13,7 @@ mod notices;
 mod preview;
 mod preview_bounds;
 mod read_only;
+mod relay;
 mod run;
 mod server;
 mod sign_in;

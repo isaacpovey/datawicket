@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Duration};
 use datawicket_access::Reason;
 use datawicket_core::{
     connection::RequestId,
-    engine::Column,
+    engine::{Column, Stop},
     operation::{Operation, Risk},
     value::Value,
 };
@@ -102,6 +102,10 @@ fn every_way_to_stop_names_what_may_have_changed() {
         failed(AgentFailure::ConnectionChanged),
         failed(AgentFailure::TimedOut(Duration::from_mins(5))),
         failed(AgentFailure::Cancelled),
+        failed(AgentFailure::StopUnconfirmed(Stop::Cancelled)),
+        failed(AgentFailure::StopUnconfirmed(Stop::TimedOut(
+            Duration::from_mins(5),
+        ))),
         failed(AgentFailure::Lost),
         failed(AgentFailure::Internal),
     ] {
