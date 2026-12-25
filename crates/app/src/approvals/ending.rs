@@ -32,7 +32,7 @@ pub struct Ending {
     sets: Vec<(String, Entity<Grid>)>,
     values: Vec<(String, Entity<Documents>)>,
     printed: Vec<Line>,
-    left_out: Option<String>,
+    left_out: Vec<String>,
 }
 
 /// What an agent or a database wrote comes last for a screen reader, or it could pass for what the
@@ -230,7 +230,7 @@ impl Ending {
             sets: vec![],
             values: vec![],
             printed: vec![],
-            left_out: None,
+            left_out: vec![],
         };
         let Some(Outcome::Done(result)) = outcome else {
             return ending;
@@ -257,12 +257,19 @@ impl Ending {
             let documents = cx.new(|cx| Documents::new((value, DocumentsAs::Tree), cx));
             (plain(&named.label), documents)
         });
-        let hidden = result.sets.len().saturating_sub(MOST_SETS)
+        let results = result.sets.len().saturating_sub(MOST_SETS)
             + result.values.len().saturating_sub(MOST_SETS);
-        let hidden = (hidden > 0).then(|| format!("{hidden} more results are not shown here."));
         let printed = result.output.iter().chain(&result.notices);
-        let printed = printed.flat_map(|text| text.lines()).take(MOST_LINES);
-        let printed = printed.map(|line| {
+        let printed = printed.flat_map(|text| text.lines());
+        let lines = printed.clone().count().saturating_sub(MOST_LINES);
+        let left_out = [(results, "more result"), (lines, "more line")]
+            .into_iter()
+            .filter(|(number, _)| *number > 0)
+            .map(|(number, what)| {
+                let number = u64::try_from(number).unwrap_or(u64::MAX);
+                format!("Not shown here: {}", count(number, what))
+            });
+        let printed = printed.take(MOST_LINES).map(|line| {
             let shown = shortened(&visible(line), LONGEST_LINE);
             Line {
                 read: format!("It printed: {shown}"),
@@ -272,7 +279,7 @@ impl Ending {
         Self {
             values: values.collect(),
             printed: printed.collect(),
-            left_out: hidden,
+            left_out: left_out.collect(),
             sets,
             ..self
         }
@@ -309,15 +316,17 @@ impl Ending {
     }
 
     fn around(&self, results: Vec<Div>, tokens: &Tokens) -> AnyElement {
-        let left_out = self.left_out.clone();
-        let has_more = !self.printed.is_empty() || left_out.is_some();
+        let left_out = self.left_out.iter().cloned().enumerate();
+        let left_out =
+            left_out.map(|(index, words)| div().child(text!(id = ("left out", index), words)));
+        let has_more = !self.printed.is_empty() || !self.left_out.is_empty();
         let printed = has_more.then(|| {
             code_text(div())
                 .id("printed")
                 .max_h(SET_HEIGHT)
                 .overflow_y_scroll()
                 .children(lines(&self.printed))
-                .children(left_out.map(|left_out| div().child(text!(left_out))))
+                .children(left_out)
         });
         div()
             .flex()

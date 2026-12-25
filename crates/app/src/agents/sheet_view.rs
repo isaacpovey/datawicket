@@ -3,7 +3,7 @@ use std::path::Path;
 use datawicket_core::agent::{AgentIdentity, Caller};
 use datawicket_runtime::ConsentVerdict;
 use datawicket_ui::{
-    ActiveTokens, Availability, Button, ButtonKind, KeyValueList, Tokens, code_text, read_as, title,
+    ActiveTokens, Availability, Button, ButtonKind, KeyValueList, Tokens, code_text, read_as,
 };
 use gpui::{
     Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Stateful,
@@ -13,13 +13,14 @@ use gpui::{
 
 use super::{
     NotNow, SHEET_CONTEXT,
+    about::about,
     identity::{agent_tile, identity_line},
     sheet::{ConnectSheet, Paths, Stage},
     ticks::{CONNECTIONS, list_of},
     visible::{shortened, visible_path},
     words::{
-        about, chose_its_name, identity_in_full, in_quotes, name_of, reach_of, signed_as,
-        stays_connected, ticked_out_of,
+        chose_its_name, identity_in_full, in_quotes, name_of, reach_of, signed_as, stays_connected,
+        ticked_out_of,
     },
 };
 use crate::actions::shortcut_in;
@@ -213,11 +214,10 @@ impl Render for ConnectSheet {
         let asks = about((identity, name), |who| {
             format!("Let {who} use your databases?")
         });
-        let read = asks.in_one();
         div()
             .id("connect sheet")
             .role(Role::Dialog)
-            .aria_label(read.clone())
+            .aria_label(asks.read.clone())
             .track_focus(&self.focus)
             .key_context(SHEET_CONTEXT)
             // Before the buttons do, also those that are off.
@@ -234,10 +234,7 @@ impl Render for ConnectSheet {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(read_as(
-                        ("who asks", read),
-                        title(asks.shown).px(px(24.)).pt(px(24.)).pb(px(16.)),
-                    ))
+                    .child(asks.heading().px(px(24.)).pt(px(24.)).pb(px(16.)))
                     .child(self.who(cx))
                     .child(self.connections(cx)),
             )

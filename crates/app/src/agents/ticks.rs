@@ -117,16 +117,16 @@ impl Ticks {
         let tokens = cx.tokens();
         let id = row.id;
         let sight = self.sight_of(id);
-        let has_keyboard = self.focus.is_focused(window) && window.last_input_was_keyboard();
-        let is_selected = self.pointer.selected() == Some(&id);
-        let is_pointed_at = has_keyboard && is_selected;
+        // GPUI would also point at it while something around the list has the keyboard.
+        let is_current = self.focus.is_focused(window) && self.pointer.selected() == Some(&id);
+        let is_pointed_at = is_current && window.last_input_was_keyboard();
         let label = ConnectionLabel::new("name", row.face.clone());
         let row = div()
             .id(id.0)
             .role(Role::CheckBox)
             .aria_label(row.face.in_words())
             .aria_toggled(Toggled::from(sight == Sight::Shown))
-            .when(is_selected, |row| row.aria_active_descendant())
+            .when(is_current, |row| row.aria_active_descendant())
             .size_full()
             .px(px(13.))
             .flex()

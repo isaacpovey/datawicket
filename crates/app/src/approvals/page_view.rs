@@ -13,7 +13,7 @@ use gpui::{
 use time::OffsetDateTime;
 
 use super::{
-    CONTEXT, SelectNext, SelectPrevious, agent_of,
+    CONTEXT, ScrollBack, ScrollOn, SelectNext, SelectPrevious, agent_of,
     earlier::{Decided, mark, time_of},
     page::{ApprovalsPage, Decisions, Room, RowKey, Shown},
     request_view::with_keys,
@@ -331,7 +331,16 @@ impl Render for ApprovalsPage {
             .child(look_at_width(cx.weak_entity()));
         match &self.shown {
             Shown::Request(request) => with_keys(page, request),
-            Shown::Nothing | Shown::Earlier(_) => page,
+            Shown::Earlier(earlier) => {
+                let (on, back) = (earlier.clone(), earlier.clone());
+                page.on_action(move |_: &ScrollOn, _, cx| {
+                    on.update(cx, |earlier, cx| earlier.scroll_source(Step::Next, cx));
+                })
+                .on_action(move |_: &ScrollBack, _, cx| {
+                    back.update(cx, |earlier, cx| earlier.scroll_source(Step::Previous, cx));
+                })
+            }
+            Shown::Nothing => page,
         }
     }
 }

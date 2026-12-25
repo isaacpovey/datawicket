@@ -9,7 +9,7 @@ use datawicket_core::{
 use datawicket_runtime::{AskedOperation, Extent, Known, OperationPreview, Sample};
 use datawicket_ui::{
     ActiveTokens, CONTROL_HEIGHT, CONTROL_RADIUS, ConnectionLabel, Pill, Tokens, Tone, code_text,
-    on_press, read_as, title,
+    on_press, read_as,
 };
 use gpui::{
     AnyElement, App, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement,
@@ -20,7 +20,7 @@ use time::OffsetDateTime;
 
 use super::{
     Reject, RunOnce, ScrollBack, ScrollOn,
-    out_of_view::Side,
+    out_of_view::{Side, Sight},
     parts::Part,
     preview_table::{kind_of, preview_table},
     request::{Choice, Request, Stage},
@@ -99,16 +99,7 @@ impl Request {
                     .child(div().flex_1())
                     .children(left),
             )
-            .child(
-                // The task holds names from the statement, which could pass for the agent's.
-                div()
-                    .relative()
-                    .children(asks.name.map(|name| {
-                        // Without a size, a screen reader could pass over it.
-                        read_as(("agent", name), div().absolute().size_full())
-                    }))
-                    .child(read_as(("who asks", asks.read), title(asks.shown))),
-            )
+            .child(asks.heading())
             .child(self.reason(tokens))
     }
 
@@ -323,7 +314,7 @@ impl Request {
         )
     }
 
-    pub(super) fn part(&self, index: usize, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn part(&self, (index, sight): (usize, Sight), cx: &Context<Self>) -> AnyElement {
         let tokens = cx.tokens();
         // The list does not count margins of its own when it tells where a part is.
         let row = |above: f32| {
@@ -343,9 +334,13 @@ impl Request {
             Some(Part::Heading) => row(0.)
                 .debug_selector(|| "heading".to_owned())
                 .child(self.heading(cx)),
-            Some(Part::Ending) => row(16.).children(match &self.stage {
-                Stage::Ended(ending) => Some(ending.view(cx)),
-                Stage::Waiting | Stage::Answering | Stage::NotWaiting => None,
+            Some(Part::Ending) => row(16.).children(match (&self.stage, sight) {
+                (Stage::Ended(ending), Sight::InView) => Some(ending.view(cx)),
+                (Stage::Ended(ending), Sight::OutOfView) => Some(ending.out_of_view(cx)),
+                (
+                    Stage::Waiting | Stage::Answering | Stage::NotWaiting,
+                    Sight::InView | Sight::OutOfView,
+                ) => None,
             }),
             Some(Part::Source) => row(16.).child(
                 div()
@@ -437,7 +432,8 @@ impl Render for Request {
         let in_view = self.parts_in_view();
         let above = self.out_of_view((Side::Above, &in_view), (window, cx));
         let below = self.out_of_view((Side::Below, &in_view), (window, cx));
-        let part = cx.processor(|request: &mut Self, index, _, cx| request.part(index, cx));
+        let part = cx
+            .processor(|request: &mut Self, index, _, cx| request.part((index, Sight::InView), cx));
         let line = cx.tokens().line;
         let footer = self.footer((window, cx)).map(|footer| {
             div()

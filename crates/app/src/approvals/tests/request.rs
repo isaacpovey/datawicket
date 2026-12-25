@@ -9,7 +9,7 @@ use super::{
     *,
 };
 use crate::{
-    approvals::{ending::Words, request::Place},
+    approvals::{ending::Words, parts::Part, request::Place},
     test_world::{connection, press_at_once, programs::signed, screen_reader::said},
 };
 
@@ -222,4 +222,87 @@ fn a_low_window_reads_the_same_as_a_high_one(cx: &mut TestAppContext) {
     for height in (200_u16..520).step_by(4) {
         assert_eq!(read_out((height.into(), &mut window)), all, "{height}");
     }
+}
+
+/// Without a height, the list draws nothing of the part that it is scrolled to.
+#[gpui::test]
+fn a_window_without_room_reads_the_same_as_a_high_one(cx: &mut TestAppContext) {
+    let world = staging();
+    prepare(cx);
+    let services = world.services(cx);
+    let _run = world.helper_runs("call clear_orders");
+    let [_, (request, mut window)] = in_both_windows(&services, cx);
+    window.simulate_accessibility_activation();
+    look_at_it(&mut window);
+    let all = read_out((900., &mut window));
+    read_out((300., &mut window));
+    request.update(&mut window, |request, cx| {
+        request.list.scroll_by(px(5.));
+        cx.notify();
+    });
+    let low = read_out((40., &mut window));
+    let view = request.read_with(&window, |request, _| request.list.viewport_bounds());
+    assert_eq!(view.size.height, px(0.));
+    assert_eq!(low, all);
+}
+
+/// Makes the source so long that what came of it is not in view together with the end.
+const EMPTY_LINES: &str = "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n";
+
+/// What a screen reader gets of a run that ended, at the top and then scrolled past the ending.
+fn read_ended((source, cx): (&str, &mut TestAppContext)) -> [Vec<String>; 2] {
+    let world = staging();
+    prepare(cx);
+    let services = world.services(cx);
+    let _run = world.helper_runs(&format!("{source}{EMPTY_LINES}"));
+    let [(request, mut window), _] = in_both_windows(&services, cx);
+    world.answer((waiting(&services, &window)[0], Verdict::RunOnce));
+    let cx = &mut window;
+    wait_until(cx, |cx| is_ended(&request, cx));
+    cx.simulate_accessibility_activation();
+    look_at_it(cx);
+    let top = read_out((400., cx));
+    let has_ending = |request: &Request| {
+        let ending = request.parts.iter().position(|part| *part == Part::Ending);
+        request.parts_in_view().contains(&ending.unwrap())
+    };
+    assert!(request.read_with(cx, |request, _| has_ending(request)));
+    request.update(cx, |request, cx| {
+        request.list.scroll_by(px(5_000.));
+        cx.notify();
+    });
+    let scrolled = read_out((400., cx));
+    assert!(!request.read_with(cx, |request, _| has_ending(request)));
+    [top, scrolled]
+}
+
+#[gpui::test]
+fn an_ending_reads_the_same_out_of_view(cx: &mut TestAppContext) {
+    for (source, expected) in [
+        ("update orders; fail orders", ["5 changed: update orders"]),
+        ("update orders; print hello", ["It printed: hello"]),
+        ("update orders; say hello", ["It printed: say hello"]),
+        (
+            "update orders; print hello 101",
+            ["Not shown here: 1 more line"],
+        ),
+    ] {
+        let [top, scrolled] = read_ended((source, cx));
+        assert_eq!(top, scrolled);
+        for line in expected {
+            assert_eq!(top.iter().filter(|it| *it == line).count(), 1, "{line}");
+        }
+    }
+}
+
+#[gpui::test]
+fn results_out_of_view_are_counted(cx: &mut TestAppContext) {
+    let source = "update orders; select orders; leave found; print hello";
+    let [top, scrolled] = read_ended((source, cx));
+    let not_at_the_top: Vec<_> = scrolled.iter().filter(|it| !top.contains(it)).collect();
+    assert_eq!(not_at_the_top.len(), 1, "{not_at_the_top:?}");
+    assert!(not_at_the_top[0].starts_with("2 results"));
+    assert!(top.contains(&"3 rows".to_owned()));
+    assert!(top.contains(&"A value: found".to_owned()));
+    assert!(scrolled.contains(&"It printed: hello".to_owned()));
 }

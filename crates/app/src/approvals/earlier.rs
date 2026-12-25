@@ -17,6 +17,7 @@ use super::{
 use crate::{
     agents::{clock, local, name_of, quoted_in_full, visible},
     console::one_line,
+    search_list::Step,
     services::Services,
 };
 
@@ -97,6 +98,11 @@ impl Earlier {
             services,
             approval,
         }
+    }
+
+    /// Only a long one scrolls.
+    pub fn scroll_source(&self, step: Step, cx: &mut App) {
+        self.source.update(cx, |source, cx| source.scroll(step, cx));
     }
 
     fn agent(&self, cx: &App) -> SharedString {

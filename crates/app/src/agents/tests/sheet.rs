@@ -10,7 +10,12 @@ use crate::{
     agents::{Asking, MainWindowSheet, show_without_main_window},
     main_window,
     shell::SavedLayout,
-    test_world::{press_and_release, programs::Program, screen_reader::pointed_at, wait_until},
+    test_world::{
+        press_and_release,
+        programs::Program,
+        screen_reader::{pointed_at, said},
+        wait_until,
+    },
 };
 
 struct Empty(#[expect(dead_code, reason = "it only has to live")] Entity<MainWindowSheet>);
@@ -492,6 +497,8 @@ fn the_arrow_keys_say_which_connection_they_are_on(cx: &mut TestAppContext) {
     wait_for_sheet(cx);
     look_at_it(cx);
     cx.simulate_accessibility_activation();
+    // The dialog around them has the keyboard.
+    assert_eq!(pointed_at(cx), None);
     cx.simulate_keystrokes("tab");
     let environments = ["dev", "staging", "prod"];
     for environment in environments {
@@ -499,4 +506,26 @@ fn the_arrow_keys_say_which_connection_they_are_on(cx: &mut TestAppContext) {
         assert!(connection.ends_with(environment), "{connection}");
         cx.simulate_keystrokes("down");
     }
+}
+
+#[gpui::test]
+fn the_question_is_read_apart_from_the_name_of_the_program(cx: &mut TestAppContext) {
+    let world = all_environments();
+    let (_, cx) = open_window(&world, cx);
+    let _program = world.program(unverified("helper"));
+    wait_for_sheet(cx);
+    look_at_it(cx);
+    cx.simulate_accessibility_activation();
+    let read = said(cx);
+    let question = "Let this agent use your databases?";
+    let names = read.iter().filter(|words| words.contains("“helper”"));
+    assert_eq!(
+        names.collect::<Vec<_>>(),
+        [
+            "Its name, which any program can use: “helper”",
+            "Name: “helper”"
+        ]
+    );
+    // Of the dialog, and of its heading.
+    assert_eq!(read.iter().filter(|words| *words == question).count(), 2);
 }

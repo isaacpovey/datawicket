@@ -108,21 +108,39 @@ impl Drawn {
     }
 
     /// For a screen reader. The number comes first, so that no line passes for something that the
-    /// app says. A code can also be what somebody wrote, and only the colour tells.
+    /// app says.
     pub fn in_words(&self, piece: &Piece) -> String {
         let place = match piece.line {
             Some(line) => format!("Line {line}"),
             None => "The same line goes on".to_owned(),
         };
-        let codes = u64::try_from(self.codes.len()).unwrap_or(u64::MAX);
-        match codes {
-            0 => format!("{place}: {}", self.text),
-            1.. => format!(
-                "{place}, with {} shown as codes: {}",
-                count(codes, "hidden character"),
-                self.text
-            ),
+        format!("{place}{}: {}", self.codes_in_words(), self.text)
+    }
+
+    /// A code can also be what somebody wrote, and only the colour tells.
+    fn codes_in_words(&self) -> String {
+        if self.codes.is_empty() {
+            return String::new();
         }
+        let hidden = u64::try_from(self.codes.len()).unwrap_or(u64::MAX);
+        let hidden = count(hidden, "hidden character");
+        let alike = like_codes(&self.text);
+        if alike.len() == self.codes.len() {
+            return format!(", with {hidden} shown as codes");
+        }
+        let is_code = |start: &usize| {
+            let found = self.codes.binary_search_by_key(start, |code| code.start);
+            found.is_ok()
+        };
+        let codes = (1..).zip(&alike).filter(|(_, start)| is_code(start));
+        let codes: Vec<_> = codes
+            .map(|(number, _): (usize, _)| number.to_string())
+            .collect();
+        format!(
+            ", with {hidden} shown as codes, number {} of {}",
+            codes.join(", "),
+            alike.len()
+        )
     }
 
     /// Where this part of the piece is in the text.
@@ -135,6 +153,18 @@ impl Drawn {
         };
         place(part.start)..place(part.end)
     }
+}
+
+/// Where everything starts that sounds like a code.
+fn like_codes(text: &str) -> Vec<usize> {
+    let starts = text.match_indices('<').map(|(start, _)| start);
+    let is_like_code = |start: &usize| {
+        let digits = text[start + 1..].strip_prefix(['U', 'u']);
+        let digits = digits.and_then(|rest| rest.strip_prefix('+'));
+        let end = digits.map(|digits| digits.trim_start_matches(|it: char| it.is_ascii_hexdigit()));
+        end != digits && end.is_some_and(|end| end.starts_with('>'))
+    };
+    starts.filter(is_like_code).collect()
 }
 
 #[cfg(test)]
@@ -201,12 +231,33 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_character_does_not_read_like_its_code() {
-        let [hidden, written] = ["a\u{200b}", "a<U+200B>"].map(|source| {
+    fn hidden_characters_are_told_from_text_that_reads_like_them() {
+        let codes = |source| {
             let pieces = pieces((source, SQL));
-            Drawn::of((source, &pieces[0])).in_words(&pieces[0])
-        });
-        assert_ne!(hidden, written);
+            Drawn::of((source, &pieces[0])).codes_in_words()
+        };
+        for (source, expected) in [
+            ("a<U+200B>", ""),
+            ("a\u{200b}", ", with 1 hidden character shown as codes"),
+            (
+                "a\u{200b}b\u{200b}<U+>",
+                ", with 2 hidden characters shown as codes",
+            ),
+            (
+                "a\u{200b}b<U+200B>",
+                ", with 1 hidden character shown as codes, number 1 of 2",
+            ),
+            (
+                "a<U+200B>b\u{200b}",
+                ", with 1 hidden character shown as codes, number 2 of 2",
+            ),
+            (
+                "\u{200b}<u+200b>\u{200b}",
+                ", with 2 hidden characters shown as codes, number 1, 3 of 3",
+            ),
+        ] {
+            assert_eq!(codes(source), expected, "{source:?}");
+        }
     }
 
     #[test]

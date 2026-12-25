@@ -4,18 +4,21 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, Context, Div, InteractiveElement, IntoElement, ListState, ParentElement, Stateful,
-    Styled, Window, canvas, div, px, text,
+    Context, Div, InteractiveElement, IntoElement, ListState, ParentElement, Stateful, Styled,
+    Window, canvas, div, px, text,
 };
 
-use super::{
-    parts::Part,
-    request::{Request, Stage},
-};
+use super::request::Request;
 use crate::console::count;
 
 /// On either side of the view. Each is laid out again for every frame.
 const MOST_PARTS: usize = 100;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Sight {
+    InView,
+    OutOfView,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Side {
@@ -49,6 +52,9 @@ impl Side {
 /// The parts that the list draws. One that was never measured is not among them.
 fn in_view((list, parts): (&ListState, usize)) -> Range<usize> {
     let first = list.logical_scroll_top().item_ix.min(parts);
+    if list.viewport_bounds().size.height == px(0.) {
+        return first..first;
+    }
     let is_in_view = |index: &usize| list.item_is_below_viewport(*index) == Some(false);
     let drawn = (first..parts).take_while(is_in_view).count();
     first..first + drawn
@@ -72,7 +78,7 @@ impl Request {
             Side::Above => 0..in_view.start,
             Side::Below => in_view.end..self.parts.len(),
         });
-        let parts = parts.map(|index| self.unseen_part(index, cx));
+        let parts = parts.map(|index| self.part((index, Sight::OutOfView), cx));
         let left_out = side.left_out(beyond).map(|words| text!(words));
         let (id, first, last) = match side {
             Side::Above => ("above the view", left_out, None),
@@ -86,13 +92,6 @@ impl Request {
             .overflow_hidden()
             .px(px(24.));
         Some(content.children(first).children(parts).children(last))
-    }
-
-    fn unseen_part(&self, index: usize, cx: &Context<Self>) -> AnyElement {
-        match (self.parts.get(index), &self.stage) {
-            (Some(Part::Ending), Stage::Ended(ending)) => ending.out_of_view(cx),
-            _ => self.part(index, cx),
-        }
     }
 
     /// Comes after the list. What is in view is only known once the list is laid out, and until
