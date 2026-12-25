@@ -1,10 +1,14 @@
-use datawicket_core::value::Value;
+use datawicket_core::{text::write_text, value::Value};
 use time::macros::{date, datetime, time};
 use uuid::uuid;
 
 use super::{console::Console, on_each_version, server::Server};
 
-on_each_version!(every_type_in_a_table, system_tables);
+on_each_version!(
+    every_type_in_a_table,
+    float4_has_no_extra_digits,
+    system_tables
+);
 
 struct Case {
     /// As written in `create table`.
@@ -49,7 +53,7 @@ fn numbers_and_text() -> Vec<Case> {
         same("int2", "-32768", Value::Int32(-32_768)),
         same("int4", "2147483647", Value::Int32(i32::MAX)),
         same("int8", "-9223372036854775808", Value::Int64(i64::MIN)),
-        same("float4", "0.1", Value::Double(f64::from(0.1_f32))),
+        same("float4", "0.1", Value::Double(0.1)),
         same("float8", "0.1", Value::Double(0.1)),
         same("float8", "-Infinity", Value::Double(f64::NEG_INFINITY)),
         same(
@@ -125,6 +129,8 @@ fn without_an_exact_value() -> Vec<Case> {
         tagged("tsquery", "'fat' & 'cat'"),
         tagged("interval", "1 day 02:03:04"),
         tagged("int4range", "[1,10)"),
+        tagged("reading", "(0.1,1e-30)"),
+        tagged("reach", "[1e-30,0.1)"),
         tagged("point", "(1.5,2)"),
         tagged("bit", "1"),
         tagged("aclitem", "shop=r/shop"),
@@ -146,6 +152,11 @@ fn arrays() -> Vec<Case> {
             "text[]",
             r#"{"a,b","say \"hi\"","NULL",""}"#,
             Value::Array(["a,b", "say \"hi\"", "NULL", ""].map(text).to_vec()),
+        ),
+        same(
+            "float4[]",
+            "{0.1,NULL}",
+            Value::Array(vec![Value::Double(0.1), Value::Null]),
         ),
         same("numeric[]", "{1.10}", Value::Array(vec![decimal("1.10")])),
         same(
@@ -184,6 +195,8 @@ async fn every_type_in_a_table(server: Server) {
              create type order_state as enum ('new', 'paid now');
              create domain quantity as int4;
              create type address as (street text, number int4);
+             create type reading as (low float4, high float4);
+             create type reach as range (subtype = float4);
              set timezone to 'UTC'",
         )
         .await;
@@ -223,6 +236,20 @@ async fn every_type_in_a_table(server: Server) {
         assert_eq!(value, case.expected, "{}", case.declared);
     }
     assert_eq!(nulls, vec![Value::Null; cases.len()]);
+}
+
+async fn float4_has_no_extra_digits(server: Server) {
+    let console = Console::open(&server).await;
+    for number in ["0.1", "1e-30", "NaN", "-Infinity", "-0", "16777.216"] {
+        let shown = console.value(&format!("select '{number}'::float4")).await;
+        let mut written = String::new();
+        write_text(&mut written, &shown).unwrap();
+        // What `psql` prints.
+        let printed = console
+            .value(&format!("select '{number}'::float4::text"))
+            .await;
+        assert_eq!(Value::Text(written), printed);
+    }
 }
 
 /// These have types the driver cannot ask for in binary, such as `aclitem` and `anyarray`.

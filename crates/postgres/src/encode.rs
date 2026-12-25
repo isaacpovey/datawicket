@@ -57,6 +57,7 @@ fn item(item: &Value) -> Result<String, PostgresError> {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::{any, proptest};
     use tokio_postgres::types::Type;
 
     use super::*;
@@ -88,6 +89,16 @@ mod tests {
             let value = decode(&ty, text);
             let encoded = encode(&value).unwrap().unwrap();
             assert_eq!(decode(&ty, &encoded), value, "{text} became {encoded}");
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn every_float4_encodes_to_the_same_float4(number in any::<f32>()) {
+            // Like the server, `f32` writes the shortest text that reads back as itself.
+            let value = decode(&Type::FLOAT4, &number.to_string());
+            let encoded = encode(&value).unwrap().unwrap();
+            assert_eq!(encoded, number.to_string());
         }
     }
 }
