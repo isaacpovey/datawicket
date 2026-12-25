@@ -253,7 +253,8 @@ async fn an_expired_aws_session_is_announced_with_its_profile() {
     assert!(matches!(refused, Err(BrokerError::Failed(why)) if why == told));
     let announced = ExpiredSession {
         profile: "shop".to_owned(),
-        agent: "Claude Code".to_owned(),
+        agent: scene.agent.identity.clone(),
+        name: "Claude Code".to_owned(),
     };
     assert_eq!(expired.try_recv().unwrap(), announced);
 
@@ -267,4 +268,30 @@ async fn an_expired_aws_session_is_announced_with_its_profile() {
     };
     assert_eq!(error, told);
     assert_eq!(expired.try_recv().unwrap(), announced);
+}
+
+#[tokio::test]
+async fn shutting_down_ends_every_look_and_refuses_new_ones() {
+    let scene = Scene::with(ALLOW).await;
+    scene.catalog().await.unwrap();
+    scene.database.answers.send_replace(false);
+    let (client, connection) = (scene.client(), scene.connection.id);
+    let call = tokio::spawn(async move { client.catalog((connection, soon_enough())).await });
+    eventually(|| scene.looked_up() == 2).await;
+
+    soon(scene.broker.shut_down()).await;
+
+    // Nobody waits any more for what was under way.
+    assert_eq!(scene.database.answers.receiver_count(), 0);
+    let refusals = [
+        soon(call).await.unwrap().err(),
+        scene.catalog().await.err(),
+        scene.describe().await.err(),
+        scene.client().connections(soon_enough()).await.err(),
+        scene.result(RequestId::generate()).await.err(),
+    ];
+    for refused in refusals {
+        assert!(matches!(refused, Some(BrokerError::Ending)), "{refused:?}");
+    }
+    assert_eq!(scene.looked_up(), 2);
 }

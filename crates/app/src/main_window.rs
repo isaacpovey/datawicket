@@ -9,6 +9,7 @@ use gpui_component::Root;
 use tokio::sync::watch;
 
 use crate::{
+    agents,
     alert::{self, Afterwards},
     error::AppError,
     services::Services,
@@ -71,17 +72,22 @@ pub fn open(cx: &mut App) {
     }
 }
 
-/// Asks first when something would be lost. Comes after everything that is going on in the
-/// window now, such as the shortcut that asked for it.
+/// Asks first when rows would be lost, and then waits for the agents guide. Comes after
+/// everything that is going on in the window now, such as the shortcut that asked for it.
 pub fn quit(cx: &mut App) {
     cx.defer(|cx| {
-        if can_quit(cx) {
-            cx.quit();
+        if !can_leave_rows(cx) {
+            return;
+        }
+        let state = cx.try_global::<MainWindowState>();
+        match state.map(|state| state.services.guide.clone()) {
+            Some(guide) => agents::quit(&guide, cx),
+            None => cx.quit(),
         }
     });
 }
 
-fn can_quit(cx: &mut App) -> bool {
+fn can_leave_rows(cx: &mut App) -> bool {
     let Some(state) = cx.try_global::<MainWindowState>() else {
         return true;
     };
@@ -98,6 +104,14 @@ fn can_quit(cx: &mut App) -> bool {
         bring_to_front(window, cx);
     }
     can_leave
+}
+
+/// Also while it opens.
+pub fn is_open(cx: &App) -> bool {
+    match cx.global::<MainWindowState>().window {
+        MainWindow::Closed => false,
+        MainWindow::Opening | MainWindow::Open(_) => true,
+    }
 }
 
 fn bring_to_front(window: WindowHandle<Root>, cx: &mut App) {

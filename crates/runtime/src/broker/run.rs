@@ -179,6 +179,8 @@ impl Supervised {
                 finished = &mut following => {
                     if Instant::now() >= ends_at {
                         self.halt(Halt::TimedOut(limit));
+                    } else if let Some(reason) = self.denial_now().await {
+                        self.halt(reason);
                     }
                     finished
                 }
@@ -232,6 +234,16 @@ impl Supervised {
             access_changed(&mut changes).await;
             if let Some(halt) = self.objection_now().await {
                 return halt;
+            }
+        }
+    }
+
+    /// For a run that is over. Asking the person about it would come too late.
+    async fn denial_now(&self) -> Option<Halt> {
+        match self.objection_now().await? {
+            Halt::NeedsApproval { .. } => None,
+            halt @ (Halt::Denied(_) | Halt::Failed(_) | Halt::TimedOut(_) | Halt::Left) => {
+                Some(halt)
             }
         }
     }

@@ -101,6 +101,23 @@ fn every_control_works_from_the_keyboard(cx: &mut TestAppContext) {
     );
 }
 
+struct InAList;
+
+impl Render for InAList {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let control = EffectControl::new("read", Effect::Ask).in_a_list(Some(Effect::Deny));
+        window_surface(cx).child(control)
+    }
+}
+
+#[gpui::test]
+fn tab_passes_over_a_control_that_a_list_moves_in(cx: &mut TestAppContext) {
+    cx.update(|cx| datawicket_ui::init(cx).unwrap());
+    let (_, cx) = cx.add_window_view(|_, _| InAList);
+    cx.simulate_keystrokes("tab");
+    assert!(cx.update(|window, cx| window.focused(cx)).is_none());
+}
+
 struct TwoConnections;
 
 impl Render for TwoConnections {

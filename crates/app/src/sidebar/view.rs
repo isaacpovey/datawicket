@@ -20,6 +20,7 @@ use super::{
 };
 use crate::{
     actions::{NewConnection, NewFolder, OpenStructure, button_for},
+    agents,
     palette::OpenAs,
     shell::{TITLE_BAR_HEIGHT, drag_area},
 };
@@ -166,10 +167,13 @@ impl Render for Sidebar {
                 }),
             )
             .child(
-                navigation::bottom(&self.shell, self.page())
-                    .py(px(8.))
-                    .border_t_1()
-                    .border_color(tokens.line),
+                navigation::bottom(
+                    (&self.shell, agents::in_short(&self.services, cx)),
+                    self.page(),
+                )
+                .py(px(8.))
+                .border_t_1()
+                .border_color(tokens.line),
             )
     }
 }

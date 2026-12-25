@@ -13,10 +13,11 @@ use crate::{
     agents::trusted_agents,
     column::{Text, Timestamp},
     connections::load_connection,
+    seal::{one_for_each, require_gone, require_kept},
     store::{Scope, require_row_changed},
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GrantId {
     pub agent: AgentId,
     pub connection: ConnectionId,
@@ -64,7 +65,8 @@ impl Agents {
                     "delete from temporary_grants where agent_id = ?1 and connection_id = ?2",
                     params![Text(id.agent), Text(id.connection)],
                 )?;
-                require_row_changed(deleted)
+                require_row_changed(deleted)?;
+                require_ended(scope, |grant| grant == id)
             })
             .await
     }
@@ -73,7 +75,7 @@ impl Agents {
         self.store
             .write(&[Area::Agents], |scope| {
                 scope.sql.execute("delete from temporary_grants", [])?;
-                Ok(())
+                require_ended(scope, |_| true)
             })
             .await
     }
@@ -92,15 +94,15 @@ fn require_as_allowed(scope: &Scope<'_>, grant: &NewGrant) -> Result<(), StoreEr
 }
 
 fn load_grants(scope: &Scope<'_>) -> Result<Vec<Checked<TemporaryGrant, GrantId>>, StoreError> {
-    let mut statement = scope
-        .sql
-        .prepare("select agent_id, connection_id, up_to, until, seal from temporary_grants")?;
+    let mut statement = scope.sql.prepare(
+        "select agent_id, connection_id, up_to, until, seal from temporary_grants not indexed",
+    )?;
     let rows = statement.query_map([], |row| {
         let (Text(agent), Text(connection)) = (row.get(0)?, row.get(1)?);
         let id = GrantId { agent, connection };
         Ok((id, read_grant(id, row)))
     })?;
-    rows.map(|row| {
+    let rows = rows.map(|row| {
         let (id, stored) = row?;
         match stored {
             Ok((grant, seal)) if scope.is_sealed(&content(&grant), &seal)? => {
@@ -108,8 +110,33 @@ fn load_grants(scope: &Scope<'_>) -> Result<Vec<Checked<TemporaryGrant, GrantId>
             }
             Ok(_) | Err(_) => Ok(Checked::Tampered(id)),
         }
-    })
-    .collect()
+    });
+    let rows = rows.collect::<Result<_, StoreError>>()?;
+    Ok(one_for_each(rows, id_of))
+}
+
+pub(crate) fn end_grants_on(scope: &Scope<'_>, connection: ConnectionId) -> Result<(), StoreError> {
+    scope.sql.execute(
+        "delete from temporary_grants where connection_id = ?1",
+        [Text(connection)],
+    )?;
+    require_ended(scope, |grant| grant.connection == connection)
+}
+
+/// After deleting the ones that `is_over` says yes to.
+pub(crate) fn require_ended(
+    scope: &Scope<'_>,
+    is_over: impl Fn(GrantId) -> bool,
+) -> Result<(), StoreError> {
+    let left = load_grants(scope)?;
+    require_gone(left.iter().map(|grant| grant.id(id_of)), is_over)
+}
+
+fn id_of(grant: &TemporaryGrant) -> GrantId {
+    GrantId {
+        agent: grant.agent,
+        connection: grant.connection,
+    }
 }
 
 fn read_grant(
@@ -137,7 +164,7 @@ fn write_grant(scope: &Scope<'_>, grant: &TemporaryGrant) -> Result<(), StoreErr
             scope.seal(&content(grant))?,
         ],
     )?;
-    Ok(())
+    require_kept(&load_grants(scope)?, grant.clone())
 }
 
 fn content(grant: &TemporaryGrant) -> impl Serialize {

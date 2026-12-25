@@ -123,6 +123,7 @@ pub fn agent(number: u128, connections: &[ConnectionId]) -> Agent {
             team: "TEAM123456".into(),
             identifier: "com.example.agent".into(),
         },
+        signer: Some("Example Ltd".into()),
         created_at: NOW,
         last_used_at: NOW + Duration::nanoseconds(1),
         blocked: false,

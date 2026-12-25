@@ -2223,8 +2223,11 @@ name = "datawicket"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "datawicket-access",
  "datawicket-aws",
  "datawicket-core",
+ "datawicket-link",
+ "datawicket-mcp",
  "datawicket-mongo",
  "datawicket-postgres",
  "datawicket-runtime",
@@ -2242,6 +2245,8 @@ dependencies = [
  "rusqlite",
  "secrecy",
  "serde",
+ "serde_json",
+ "shlex 2.0.1",
  "tempfile",
  "testcontainers",
  "thiserror 2.0.21",
@@ -2252,6 +2257,7 @@ dependencies = [
  "tray-icon",
  "tree-sitter",
  "tree-sitter-javascript",
+ "unicode-properties",
 ]
 
 [[package]]

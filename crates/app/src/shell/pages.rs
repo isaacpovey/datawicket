@@ -9,18 +9,21 @@ use super::{
     view::{Content, OpenView, View},
 };
 use crate::{
-    history::HistoryPage, saved::SavedQueriesPage, services::Services, settings::SettingsPage,
+    agents::AgentsPage, history::HistoryPage, saved::SavedQueriesPage, services::Services,
+    settings::SettingsPage,
 };
 
 /// What fills a tab and is there once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
+    Agents,
     History,
     SavedQueries,
     Settings,
 }
 
 enum OpenPage {
+    Agents(Entity<AgentsPage>),
     History(Entity<HistoryPage>),
     SavedQueries(Entity<SavedQueriesPage>),
     Settings(Entity<SettingsPage>),
@@ -33,6 +36,10 @@ pub fn open_page(
 ) -> OpenView {
     let services = services.clone();
     let (view, changes) = match page {
+        Page::Agents => {
+            let page = cx.new(|cx| AgentsPage::new(services, cx));
+            (OpenPage::Agents(page), Vec::new())
+        }
         Page::History => {
             let page = cx.new(|cx| HistoryPage::new(services, (window, cx)));
             let changes = vec![
@@ -66,6 +73,7 @@ pub fn open_page(
 impl View for OpenPage {
     fn title(&self, _: &App) -> SharedString {
         match self {
+            Self::Agents(_) => "Agents",
             Self::History(_) => "History",
             Self::SavedQueries(_) => "Saved queries",
             Self::Settings(_) => "Settings",
@@ -75,6 +83,7 @@ impl View for OpenPage {
 
     fn logo(&self, _: &App) -> Icon {
         match self {
+            Self::Agents(_) => IconName::Agent,
             Self::History(_) => IconName::Clock,
             Self::SavedQueries(_) => IconName::Bookmark,
             Self::Settings(_) => IconName::Settings,
@@ -92,6 +101,7 @@ impl View for OpenPage {
 
     fn focus(&self, window: &mut Window, cx: &mut App) {
         let keyboard = match self {
+            Self::Agents(page) => page.focus_handle(cx),
             Self::History(page) => page.focus_handle(cx),
             Self::SavedQueries(page) => page.focus_handle(cx),
             Self::Settings(page) => page.focus_handle(cx),
@@ -105,21 +115,26 @@ impl View for OpenPage {
 
     fn render(&self, _: &mut Window, _: &mut App) -> AnyElement {
         match self {
+            Self::Agents(page) => page.clone().into_any_element(),
             Self::History(page) => page.clone().into_any_element(),
             Self::SavedQueries(page) => page.clone().into_any_element(),
             Self::Settings(page) => page.clone().into_any_element(),
         }
     }
 
-    fn footer(&self, _: &mut Window, _: &mut App) -> Option<AnyElement> {
+    fn footer(&self, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         match self {
+            Self::Agents(page) => Some(page.read(cx).keys((window, cx)).into_any_element()),
             Self::History(_) => Some("↵ open in a new tab".into_any_element()),
             Self::SavedQueries(_) => Some("↵ open   F2 rename   ⌘⌫ delete".into_any_element()),
             Self::Settings(_) => None,
         }
     }
 
-    fn details(&self, _: &mut Window, _: &mut App) -> Option<AnyElement> {
-        None
+    fn details(&self, _: &mut Window, cx: &mut App) -> Option<AnyElement> {
+        match self {
+            Self::Agents(page) => Some(page.read(cx).panel().into_any_element()),
+            Self::History(_) | Self::SavedQueries(_) | Self::Settings(_) => None,
+        }
     }
 }

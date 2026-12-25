@@ -50,6 +50,14 @@ impl AgentClient {
         &self,
         answer_by: Instant,
     ) -> Result<Vec<VisibleConnection>, BrokerError> {
+        self.until_the_end(self.visible_connections(answer_by))
+            .await
+    }
+
+    async fn visible_connections(
+        &self,
+        answer_by: Instant,
+    ) -> Result<Vec<VisibleConnection>, BrokerError> {
         let desk = &self.desk;
         let active = (&self.caller.identity, Call::Active);
         let _busy = desk.requests.begin_call(active)?;
@@ -71,20 +79,26 @@ impl AgentClient {
         &self,
         (connection, answer_by): (ConnectionId, Instant),
     ) -> Result<Vec<CatalogObject>, BrokerError> {
-        let lookup = self.look_up((connection, answer_by)).await?;
-        let session = Arc::clone(&lookup.session);
-        let (catalog, _) = lookup.answer(session.catalog()).await?;
-        Ok(catalog)
+        self.until_the_end(async {
+            let lookup = self.look_up((connection, answer_by)).await?;
+            let session = Arc::clone(&lookup.session);
+            let (catalog, _) = lookup.answer(session.catalog()).await?;
+            Ok(catalog)
+        })
+        .await
     }
 
     pub async fn describe(
         &self,
         (of, answer_by): (ObjectOf, Instant),
     ) -> Result<Described, BrokerError> {
-        let lookup = self.look_up((of.connection, answer_by)).await?;
-        let session = Arc::clone(&lookup.session);
-        let (detail, connection) = lookup.answer(session.describe(&of.object)).await?;
-        Ok(Described { detail, connection })
+        self.until_the_end(async {
+            let lookup = self.look_up((of.connection, answer_by)).await?;
+            let session = Arc::clone(&lookup.session);
+            let (detail, connection) = lookup.answer(session.describe(&of.object)).await?;
+            Ok(Described { detail, connection })
+        })
+        .await
     }
 
     async fn look_up(

@@ -8,8 +8,11 @@ license.workspace = true
 integration = []
 
 [dependencies]
+datawicket-access.workspace = true
 datawicket-aws.workspace = true
 datawicket-core.workspace = true
+datawicket-link.workspace = true
+datawicket-mcp.workspace = true
 datawicket-mongo.workspace = true
 datawicket-postgres.workspace = true
 datawicket-runtime.workspace = true
@@ -23,9 +26,11 @@ gpui_platform.workspace = true
 indexmap.workspace = true
 objc2.workspace = true
 objc2-app-kit = { workspace = true, features = ["NSAlert", "NSApplication", "NSResponder"] }
-objc2-foundation = { workspace = true, features = ["NSString"] }
+objc2-foundation = { workspace = true, features = ["NSDate", "NSString", "NSTimeZone"] }
 secrecy.workspace = true
 serde.workspace = true
+serde_json.workspace = true
+shlex.workspace = true
 thiserror.workspace = true
 time.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "net", "rt-multi-thread", "time"] }
@@ -33,6 +38,7 @@ tokio-util = { workspace = true, features = ["rt"] }
 tray-icon.workspace = true
 tree-sitter.workspace = true
 tree-sitter-javascript.workspace = true
+unicode-properties.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true

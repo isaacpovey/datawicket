@@ -1,11 +1,14 @@
 //! Tabs with rows: how they open, and that nothing typed in them is lost.
 
+use std::sync::{Arc, atomic::Ordering};
+
 use super::{
     connections::{Opened, open, open_on, table},
     *,
 };
 use crate::{
     data::{OpenLinkedRow, TabEvent},
+    main_window,
     test_world::connection,
 };
 use datawicket_core::catalog::ObjectDetail;
@@ -16,8 +19,8 @@ fn orders() -> Vec<Vec<Value>> {
         .collect()
 }
 
-/// "shop" with its tables in the sidebar, and orders to change.
-fn open_shop(cx: &mut TestAppContext) -> Opened<'_> {
+/// "shop" with orders to change.
+fn shop() -> World {
     let world = World::of(vec![connection(Environment::Development)]);
     let column = |name: &str| Column {
         name: name.to_owned(),
@@ -28,7 +31,15 @@ fn open_shop(cx: &mut TestAppContext) -> Opened<'_> {
     *database.details.lock().unwrap() = vec![super::structure::with_key(table("orders").object)];
     *database.rows.columns.lock().unwrap() = Some(["id", "note"].map(column).to_vec());
     *database.rows.rows.lock().unwrap() = orders();
-    let mut it = open_on(world, "", cx);
+    world
+}
+
+/// With its tables in the sidebar.
+fn open_shop(cx: &mut TestAppContext) -> Opened<'_> {
+    show_tables(open_on(shop(), "", cx))
+}
+
+fn show_tables(mut it: Opened<'_>) -> Opened<'_> {
     it.cx.simulate_keystrokes("down enter");
     it.wait_for_rows(&["shop*", "- customers", "- orders"]);
     it
@@ -118,6 +129,59 @@ fn the_window_and_the_app_ask_too_even_from_another_tab(cx: &mut TestAppContext)
     assert!(!it.cx.simulate_close());
     it.answer(&["escape"]);
     it.wait_for_structures((&["orders"], 1));
+}
+
+/// In the window that the app itself opens.
+fn open_shop_in_the_app(world: World, cx: &mut TestAppContext) -> Opened<'_> {
+    cx.update(|cx| {
+        datawicket_ui::init(cx).unwrap();
+        actions::init(cx);
+    });
+    let services = world.services(cx);
+    let (database, store, saved) = (
+        Arc::clone(&world.database),
+        world.store.clone(),
+        world.saved(),
+    );
+    cx.on_quit(move || drop(world));
+    let (sender, layout) = watch::channel(SavedLayout::default());
+    cx.update(|cx| {
+        main_window::init(sender, services, cx);
+        main_window::open(cx);
+    });
+    cx.run_until_parked();
+    let window = cx.windows()[0];
+    let cx = VisualTestContext::from_window(window, cx).into_mut();
+    let shell = cx.update(|window, cx| {
+        let root = window.root::<Root>().flatten().unwrap();
+        root.read(cx).view().clone().downcast::<Shell>().unwrap()
+    });
+    cx.simulate_keystrokes("cmd-0");
+    show_tables(Opened {
+        shell,
+        layout,
+        database,
+        store,
+        saved,
+        runtime: Runtime::new().unwrap(),
+        cx,
+    })
+}
+
+#[gpui::test]
+fn quitting_asks_before_it_loses_a_change(cx: &mut TestAppContext) {
+    let world = shop();
+    let quits = Arc::clone(&world.quits);
+    let mut it = open_shop_in_the_app(world, cx);
+    it.change_an_order();
+    it.cx.dispatch_action(actions::Quit);
+    it.answer(&["escape"]);
+    assert_eq!(quits.load(Ordering::Relaxed), 0);
+    it.cx.simulate_keystrokes("cmd-w");
+    it.answer(&["tab", "enter"]);
+    it.cx.dispatch_action(actions::Quit);
+    it.cx.run_until_parked();
+    assert_eq!(quits.load(Ordering::Relaxed), 1);
 }
 
 #[gpui::test]

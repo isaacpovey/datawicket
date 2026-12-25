@@ -7,12 +7,14 @@ use std::{
 use datawicket_aws::{AwsProfiles, find_tool};
 use datawicket_mongo::MongoEngine;
 use datawicket_postgres::PostgresEngine;
-use datawicket_runtime::{ConnectionSetup, Connections, EngineRegistry, SystemClock};
+use datawicket_runtime::{
+    Broker, BrokerSetup, ConnectionSetup, Connections, EngineRegistry, SystemClock,
+};
 use datawicket_secrets::{KeychainSealer, Secrets};
 use datawicket_store::{OpenStore, Store};
 use datawicket_tunnel::{AwsTools, TunnelSettings, Tunnels};
 
-use crate::{error::AppError, services::ConnectionList};
+use crate::{agents::AgentStore, error::AppError, services::ConnectionList};
 
 const DATA_FILE: &str = "datawicket.db";
 /// Sealed with a key that is not secret, so its rows look tampered with to every other build.
@@ -21,6 +23,7 @@ const DEVELOPMENT_DATA_FILE: &str = "development.db";
 /// What lives outside the windows.
 pub struct Backend {
     pub connections: Connections,
+    pub broker: Broker,
     pub engines: EngineRegistry,
     pub store: Store,
     pub secrets: Arc<dyn Secrets>,
@@ -35,6 +38,10 @@ impl Backend {
             store: self.store.clone(),
             engines: self.engines.clone(),
         }
+    }
+
+    pub fn agents(&self) -> AgentStore {
+        AgentStore::new(&self.store, self.broker.clone())
     }
 }
 
@@ -59,8 +66,14 @@ pub async fn open(folder: &Path) -> Result<Backend, AppError> {
         tunnels: Arc::clone(&tunnels),
         clock: Arc::new(SystemClock),
     });
+    let broker = Broker::new(BrokerSetup {
+        connections: connections.clone(),
+        store: store.clone(),
+        clock: Arc::new(SystemClock),
+    });
     Ok(Backend {
         connections,
+        broker,
         engines,
         store,
         secrets,

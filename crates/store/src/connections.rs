@@ -11,6 +11,7 @@ use crate::{
     agents::{trusted_agents, write_agent},
     column::{Json, Text},
     folders::{load_folders, place},
+    grants::end_grants_on,
     levels::write_levels,
     store::{Scope, require_row_changed},
 };
@@ -150,6 +151,17 @@ pub(crate) fn load_connection(
     }
 }
 
+/// Where it is in the sidebar can be different.
+pub(crate) fn require_as_shown(scope: &Scope<'_>, shown: &Connection) -> Result<(), StoreError> {
+    match load_connection(scope, shown.id) {
+        Ok(saved) if saved.is_same_apart_from_its_place(shown) => Ok(()),
+        Ok(_) | Err(StoreError::NotFound | StoreError::Tampered) => {
+            Err(StoreError::ChangedMeanwhile)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 fn check_connection(
     scope: &Scope<'_>,
     row: &Row<'_>,
@@ -234,11 +246,7 @@ fn end_grants_unless_same(scope: &Scope<'_>, connection: &Connection) -> Result<
         Ok(_) | Err(StoreError::Tampered) => {}
         Err(error) => return Err(error),
     }
-    scope.sql.execute(
-        "delete from temporary_grants where connection_id = ?1",
-        [Text(connection.id)],
-    )?;
-    Ok(())
+    end_grants_on(scope, connection.id)
 }
 
 fn update_connection(scope: &Scope<'_>, connection: &Connection) -> Result<(), StoreError> {

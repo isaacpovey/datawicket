@@ -29,7 +29,7 @@ pub(crate) const ANSWERS_WITHIN: Duration = Duration::from_secs(50);
 pub struct AgentClient {
     pub(super) desk: Arc<Desk>,
     pub(super) caller: Caller,
-    /// Cancelled when the agent is gone.
+    /// Cancelled when the agent is gone, or the app quits.
     gone: CancellationToken,
     /// A connect sheet stays open only while somebody has this.
     pub(super) sheet: Mutex<Option<SheetEnds>>,
@@ -53,7 +53,7 @@ impl Broker {
         AgentClient {
             desk: Arc::clone(&self.desk),
             caller,
-            gone: CancellationToken::new(),
+            gone: self.desk.quit.child_token(),
             sheet: Mutex::default(),
         }
     }
@@ -72,7 +72,7 @@ impl AgentClient {
         let desk = &self.desk;
         let active = (&self.caller.identity, Call::Active);
         let active = desk.requests.begin_call(active)?;
-        let agent = self.agent(deadline).await?;
+        let agent = self.until_the_end(self.agent(deadline)).await?;
         // Without time to say what became of it, nobody could ask for it later.
         if deadline <= Instant::now() {
             return Err(AgentFailure::TimedOut(ANSWERS_WITHIN).into());
@@ -88,7 +88,8 @@ impl AgentClient {
             caller: self.caller.clone(),
             request,
         };
-        tokio::spawn(Arc::clone(desk).check((draft, gone.clone())));
+        let check = Arc::clone(desk).check((draft, gone.clone()));
+        desk.running.spawn(check);
         let unanswered = gone.drop_guard();
         let outcome = desk.requests.wait_for((id, ended, Some(deadline))).await;
         unanswered.disarm();
@@ -97,6 +98,26 @@ impl AgentClient {
 
     /// Only for the agent that asked, and only while it may still see the connection.
     pub async fn result(
+        &self,
+        asked: (RequestId, Instant),
+    ) -> Result<Outcome<AgentFailure>, BrokerError> {
+        self.until_the_end(self.kept_result(asked)).await
+    }
+
+    /// Gives up on the call once the broker ends, which waits for that.
+    pub(super) async fn until_the_end<T>(
+        &self,
+        call: impl Future<Output = Result<T, BrokerError>>,
+    ) -> Result<T, BrokerError> {
+        let _running = self.desk.running.token();
+        tokio::select! {
+            biased;
+            () = self.desk.quit.cancelled() => Err(BrokerError::Ending),
+            answer = call => answer,
+        }
+    }
+
+    async fn kept_result(
         &self,
         (id, answer_by): (RequestId, Instant),
     ) -> Result<Outcome<AgentFailure>, BrokerError> {
@@ -134,7 +155,8 @@ impl AgentClient {
         if let Some(profile) = failure.expired_profile() {
             let session = ExpiredSession {
                 profile: profile.to_owned(),
-                agent: self.caller.name.clone(),
+                agent: self.caller.identity.clone(),
+                name: self.caller.name.clone(),
             };
             let now = self.desk.clock.now();
             self.desk.expired_sessions.announce((session, now));

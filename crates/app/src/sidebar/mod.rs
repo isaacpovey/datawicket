@@ -37,6 +37,7 @@ pub use self::{
     landing::Direction,
     link::person,
     objects::holds_rows,
+    rows::{Fold, FolderRow},
     saved_connections::{
         EditedConnection, LAST, NewConnection, SavedConnections, has_same_destination,
     },
@@ -46,7 +47,7 @@ use self::{
     link::{Link, Listing, SignIn, Status, list},
     objects::Contents,
     rename::Renaming,
-    rows::{Fold, FolderRow, Note, Row, RowKey},
+    rows::{Note, Row, RowKey},
 };
 use crate::{
     connection_form::Subject,
@@ -79,7 +80,7 @@ pub struct Sidebar {
     menus: usize,
     /// Where what is being dragged would go.
     drop_at: Option<(Item, Zone)>,
-    _known: Subscription,
+    _changes: [Subscription; 3],
 }
 
 /// What the tab in front shows, when the sidebar has a row for it.
@@ -109,6 +110,11 @@ impl Sidebar {
             sidebar.open_just_saved(cx);
             sidebar.rename_just_made(window, cx);
         });
+        let changes = [
+            known,
+            cx.observe(&services.agents, |_, _, cx| cx.notify()),
+            cx.observe(&services.asking, |_, _, cx| cx.notify()),
+        ];
         let mut sidebar = Self {
             services,
             shell,
@@ -125,7 +131,7 @@ impl Sidebar {
             in_front: None,
             menus: 0,
             drop_at: None,
-            _known: known,
+            _changes: changes,
         };
         sidebar.follow_known(cx);
         sidebar

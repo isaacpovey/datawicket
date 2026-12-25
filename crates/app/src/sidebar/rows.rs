@@ -45,6 +45,15 @@ pub enum Fold {
     Collapsed,
 }
 
+impl Fold {
+    pub fn other(self) -> Self {
+        match self {
+            Self::Open => Self::Collapsed,
+            Self::Collapsed => Self::Open,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Note {
     Loading,

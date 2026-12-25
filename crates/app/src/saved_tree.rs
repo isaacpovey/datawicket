@@ -97,6 +97,21 @@ impl SavedTree {
         entries
     }
 
+    /// Every connection, as the sidebar lists them.
+    pub fn in_order(&self) -> Vec<&KnownConnection> {
+        self.connections_below(None)
+    }
+
+    fn connections_below(&self, folder: Option<FolderId>) -> Vec<&KnownConnection> {
+        let entries = self.inside(folder).into_iter();
+        entries
+            .flat_map(|entry| match entry {
+                Entry::Folder(folder) => self.connections_below(Some(folder.id)),
+                Entry::Connection(connection) => vec![connection],
+            })
+            .collect()
+    }
+
     /// Every folder, each with the names of the ones around it: `Shop / Reports`.
     pub fn folder_paths(&self) -> Vec<(FolderId, String)> {
         self.paths_below(None, "")

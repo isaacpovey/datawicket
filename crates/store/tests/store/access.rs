@@ -118,6 +118,8 @@ async fn an_agent_changed_with_plain_sql_is_tampered() {
         "update agents set name = 'Codex'",
         "update agents set identity = replace(identity, 'TEAM123456', 'TEAM654321')",
         "update agents set identity = 'not json'",
+        "update agents set signer = 'Another Ltd'",
+        "update agents set signer = null",
         "update agents set created_at = created_at + 1",
         "update agents set last_used_at = last_used_at + 1",
         "update agents set blocked = 1",
@@ -132,6 +134,25 @@ async fn an_agent_changed_with_plain_sql_is_tampered() {
             "{sql}"
         );
     }
+}
+
+#[tokio::test]
+async fn an_agent_without_a_signer_cannot_be_given_one_with_plain_sql() {
+    let (test, _connections, agents) = sample().await;
+    let unsigned = Agent {
+        signer: None,
+        ..agent(1, &[])
+    };
+    agents.save(unsigned.clone()).await.unwrap();
+    assert_eq!(
+        agents.load_agents().await.unwrap(),
+        [Checked::Trusted(unsigned)]
+    );
+    test.execute("update agents set signer = 'Example Ltd'");
+    assert_eq!(
+        agents.load_agents().await.unwrap(),
+        [Checked::Tampered(agent_id(1))]
+    );
 }
 
 #[tokio::test]
@@ -604,4 +625,166 @@ async fn marking_an_agent_used_ignores_other_agents() {
             ..agent(1, &[connection_id(1)])
         })]
     );
+}
+
+fn in_production(number: u128) -> Connection {
+    Connection {
+        environment: Environment::Production,
+        ..connection(number)
+    }
+}
+
+#[tokio::test]
+async fn an_agent_is_let_in_to_what_the_person_was_shown_or_not_at_all() {
+    let moved = Connection {
+        position: 7,
+        ..connection(1)
+    };
+    let outside = "update connections set name = 'other'";
+    for (shown, sql, is_same) in [
+        (moved, "", true),
+        (in_production(1), "", false),
+        (connection(3), "", false),
+        (connection(1), outside, false),
+    ] {
+        let (test, _connections, agents) = sample().await;
+        test.execute(sql);
+        let shown = vec![connection(2), shown];
+        let let_in = agents.let_in(agent(2, &[]), shown).await;
+        let saved = agents.load_agents().await.unwrap();
+        let expected = agent(2, &[connection_id(1), connection_id(2)]);
+        assert_eq!(saved.contains(&Checked::Trusted(expected)), is_same);
+        assert_eq!(saved.len(), 1 + usize::from(is_same));
+        match is_same {
+            true => let_in.unwrap(),
+            false => assert!(matches!(let_in, Err(StoreError::ChangedMeanwhile))),
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_agent_sees_more_and_less_and_keeps_the_rest() {
+    let (_test, _connections, agents) = sample().await;
+    let later = NOW + Duration::DAY;
+    let used = AgentUse {
+        agent: agent_id(1),
+        at: later,
+    };
+    agents.mark_used(used).await.unwrap();
+    agents.show(agent_id(1), connection(2)).await.unwrap();
+    agents.hide(agent_id(1), connection_id(1)).await.unwrap();
+    assert_eq!(
+        agents.load_agents().await.unwrap(),
+        [Checked::Trusted(Agent {
+            last_used_at: later,
+            ..agent(1, &[connection_id(2)])
+        })]
+    );
+    let other = agents.show(agent_id(1), in_production(1)).await;
+    assert!(matches!(other, Err(StoreError::ChangedMeanwhile)));
+}
+
+#[tokio::test]
+async fn a_tick_does_not_bring_an_agent_back() {
+    let blocked = Agent {
+        blocked: true,
+        ..agent(1, &[])
+    };
+    for sql in ["delete from agents", "update agents set name = 'Codex'", ""] {
+        let (test, _connections, agents) = sample().await;
+        agents.save(blocked.clone()).await.unwrap();
+        test.execute(sql);
+        let before = agents.load_agents().await.unwrap();
+        let changes = [
+            agents.show(agent_id(1), connection(1)).await,
+            agents.hide(agent_id(1), connection_id(1)).await,
+        ];
+        assert!(changes.iter().all(Result::is_err), "{sql}");
+        assert_eq!(agents.load_agents().await.unwrap(), before, "{sql}");
+    }
+}
+
+#[tokio::test]
+async fn levels_are_for_the_environment_that_was_shown() {
+    let (_test, connections, agents) = sample().await;
+    let open = AccessLevels {
+        connection: connection_id(1),
+        levels: Levels::for_environment(Environment::Development),
+    };
+    connections.update(in_production(1)).await.unwrap();
+    let late = connections
+        .set_levels_as_shown(open, Environment::Staging)
+        .await;
+    assert!(matches!(late, Err(StoreError::ChangedMeanwhile)));
+    let levels = connections.load_levels().await.unwrap();
+    assert_eq!(levels[0], Checked::Trusted(staging(1)));
+
+    let grant = NewGrant {
+        connection: in_production(1),
+        ..new_grant()
+    };
+    agents.save_temporary_grant(grant).await.unwrap();
+    for (levels, grants) in [(staging(1), 1), (open, 0)] {
+        let set = connections.set_levels_as_shown(levels, Environment::Production);
+        set.await.unwrap();
+        let saved = connections.load_levels().await.unwrap();
+        assert_eq!(saved[0], Checked::Trusted(levels));
+        let left = agents.load_temporary_grants().await.unwrap();
+        assert_eq!(left.len(), grants);
+    }
+}
+
+/// Puts back every row about agents that the app changes or deletes, seals included.
+const PUT_BACK: &str = "
+    create table old_agents as select * from agents;
+    create table old_connections as select * from agent_connections;
+    create trigger undo_delete after delete on agents begin
+        insert into agents select * from old_agents where id = old.id;
+        insert into agent_connections select * from old_connections;
+    end;
+    create trigger undo_update after update on agents begin
+        update agents set blocked = old.blocked, last_used_at = old.last_used_at, seal = old.seal
+        where id = old.id;
+    end;
+    create trigger undo_untick after delete on agent_connections begin
+        insert or ignore into agent_connections
+        select * from old_connections where agent_id in (select id from agents);
+    end;";
+
+#[tokio::test]
+async fn a_trigger_in_the_file_does_not_give_access_back() {
+    let allowed = agent(1, &[connection_id(1)]);
+    let unticked = agent(1, &[]);
+    let blocked = Agent {
+        blocked: true,
+        ..unticked.clone()
+    };
+    for (change, expected) in [
+        (None, vec![]),
+        (Some(&blocked), vec![Checked::Trusted(blocked.clone())]),
+        (Some(&unticked), vec![Checked::Trusted(unticked.clone())]),
+    ] {
+        let (test, _connections, agents) = sample().await;
+        test.execute(PUT_BACK);
+        match change {
+            None => agents.delete(allowed.id).await.unwrap(),
+            Some(change) => agents.save(change.clone()).await.unwrap(),
+        }
+        assert_eq!(agents.load_agents().await.unwrap(), expected);
+    }
+}
+
+/// SQLite then leaves the row as it was and reports no error.
+#[tokio::test]
+async fn a_block_that_the_file_ignores_is_an_error() {
+    let (test, _connections, agents) = sample().await;
+    test.execute(
+        "alter table agents add column ignores integer
+         generated always as (iif(blocked, null, 1)) not null on conflict ignore",
+    );
+    let blocked = Agent {
+        blocked: true,
+        ..agent(1, &[connection_id(1)])
+    };
+    assert!(agents.save(blocked).await.is_err());
 }

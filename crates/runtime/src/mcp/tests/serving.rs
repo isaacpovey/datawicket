@@ -25,7 +25,7 @@ impl Scene {
         soon(consent.wait_for(Option::is_some)).await.unwrap();
         let consent = consent.borrow().as_ref().unwrap().id;
         let verdict = ConsentVerdict::Connect {
-            connections: [self.connection.id].into(),
+            connections: vec![self.connection.clone()],
         };
         let answer = ConsentAnswer { consent, verdict };
         self.broker.decide_consent(answer).await.unwrap();

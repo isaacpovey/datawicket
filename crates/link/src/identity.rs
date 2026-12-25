@@ -165,7 +165,8 @@ impl Program {
     }
 }
 
-fn friendly_name(identity: &AgentIdentity) -> Option<&'static str> {
+/// The name of a program that we know by its signature.
+pub fn friendly_name(identity: &AgentIdentity) -> Option<&'static str> {
     match identity {
         AgentIdentity::Verified { team, identifier } => FRIENDLY_NAMES
             .iter()

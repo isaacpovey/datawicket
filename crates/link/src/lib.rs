@@ -13,6 +13,7 @@ mod stream;
 pub use error::{IdentityError, LinkError};
 #[cfg(debug_assertions)]
 pub use identity::TrustedBridge;
+pub use identity::{BRIDGE_NAME, friendly_name};
 #[cfg(debug_assertions)]
 pub use server::DevelopmentLink;
 pub use server::{AgentConnection, LinkServer, NewConnection};

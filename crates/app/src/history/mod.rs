@@ -68,7 +68,7 @@ impl HistoryPage {
             }
         });
         let new_runs = SavedPart {
-            area: Area::History,
+            areas: &[Area::History],
             load: || async { Ok(()) },
             failed: AppError::HistoryNotRead,
         };

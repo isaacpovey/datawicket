@@ -118,7 +118,7 @@ fn quitting_during_the_first_save_keeps_the_tab_on_its_query(cx: &mut TestAppCon
 #[gpui::test]
 fn a_query_that_could_not_be_saved_is_still_a_new_one(cx: &mut TestAppContext) {
     let world = World::new(&[]);
-    world.refuse("insert on saved_queries");
+    world.refuse_changes_to("saved_queries");
     let mut it = open_on(world, "activity", cx);
     it.cx.simulate_keystrokes("cmd-t");
     it.cx.simulate_input("select 1");

@@ -7,7 +7,7 @@ use gpui::{
 use gpui_component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 
 use crate::{
-    complete, connection_form, data, grid, main_window, playground, search_list,
+    agents, complete, connection_form, data, grid, main_window, playground, search_list,
     sidebar::{self, Direction},
     structure, tree,
 };
@@ -37,6 +37,7 @@ actions!(
         CopyAsSql,
         OpenStructure,
         Refresh,
+        ShowAgents,
         ShowApprovals,
         ShowHistory,
         ShowSavedQueries,
@@ -89,6 +90,7 @@ fn shortcuts() -> Vec<KeyBinding> {
         .chain(in_a_grid)
         .chain(in_an_editor)
         .chain(tab_shortcuts())
+        .chain(agents::shortcuts())
         .chain(grid::shortcuts())
         .chain(complete::shortcuts())
         .chain(tree::shortcuts())
@@ -168,6 +170,7 @@ fn menus() -> Vec<Menu> {
             MenuItem::action("Search or Jump To…", SearchOrJump),
             MenuItem::action("Connections", GoToConnections),
             MenuItem::action("Approvals", ShowApprovals),
+            MenuItem::action("Agents", ShowAgents),
             MenuItem::action("History", ShowHistory),
             MenuItem::action("Saved Queries", ShowSavedQueries),
             MenuItem::separator(),

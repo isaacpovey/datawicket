@@ -101,6 +101,7 @@ impl Scene {
             id: AgentId::generate(),
             name: "Claude Code".to_owned(),
             identity: verified("com.anthropic.claude-code"),
+            signer: Some("Anthropic PBC".to_owned()),
             created_at: OffsetDateTime::UNIX_EPOCH,
             last_used_at: OffsetDateTime::UNIX_EPOCH,
             blocked: false,
