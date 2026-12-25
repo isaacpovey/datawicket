@@ -1,18 +1,18 @@
 use std::ops::Range;
 
 use datawicket_core::engine::Language;
-use datawicket_ui::{ActiveTokens, code_text};
+use datawicket_ui::{ActiveTokens, code_text, read_as};
 use gpui::{
     AnyElement, App, AppContext, Context, Div, HighlightStyle, InteractiveElement, IntoElement,
     ListAlignment, ListState, ParentElement, Pixels, Render, StatefulInteractiveElement, Styled,
     StyledText, Task, WeakEntity, Window, accesskit::Role, canvas, combine_highlights, div, list,
-    px,
+    px, text,
 };
 use gpui_component::{ActiveTheme, highlighter::SyntaxHighlighter};
 
 use super::{
     colors::colors,
-    source::{Drawn, Piece, pieces},
+    source::{Drawn, Piece, box_label, pieces},
 };
 use crate::search_list::Step;
 
@@ -164,12 +164,13 @@ impl SourceView {
                     .text_color(tokens.dim)
                     .children(number),
             )
-            .child(
+            .child(read_as(
+                (("piece", index), drawn.in_words(piece)),
                 div()
                     .flex_1()
                     .min_w_0()
                     .child(StyledText::new(drawn.text).with_highlights(colors)),
-            );
+            ));
         match index + 1 == pieces && self.end == End::NotSeen {
             true => row.child(end_marker(view)).into_any_element(),
             false => row.into_any_element(),
@@ -246,11 +247,13 @@ impl SourceView {
 impl Render for SourceView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = cx.tokens();
+        let pieces = self.shown.as_ref().map(|shown| shown.pieces.as_slice());
+        let label = box_label((pieces.unwrap_or_default(), MOST_IN_FULL));
         let frame = |content: Div| {
             code_text(content)
                 .id("source")
                 .role(Role::Group)
-                .aria_label("What it wants to run")
+                .aria_label(label)
                 .w_full()
                 .px(px(14.))
                 .py(PADDING)
@@ -261,7 +264,7 @@ impl Render for SourceView {
         };
         let view = cx.weak_entity();
         match &self.shown {
-            None => frame(div().text_color(tokens.dim).child("Reading it…")),
+            None => frame(div().text_color(tokens.dim).child(text!("Reading it…"))),
             Some(shown) if shown.pieces.len() <= MOST_IN_FULL => {
                 let pieces = 0..shown.pieces.len();
                 let pieces = pieces.map(|index| self.piece((index, view.clone()), cx));

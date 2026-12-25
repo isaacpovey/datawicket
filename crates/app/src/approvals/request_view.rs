@@ -9,26 +9,30 @@ use datawicket_core::{
 use datawicket_runtime::{AskedOperation, Extent, Known, OperationPreview, Sample};
 use datawicket_ui::{
     ActiveTokens, CONTROL_HEIGHT, CONTROL_RADIUS, ConnectionLabel, Pill, Tokens, Tone, code_text,
-    title,
+    read_as, title,
 };
 use gpui::{
     AnyElement, App, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, Stateful, StatefulInteractiveElement, Styled, Window, accesskit::Role,
-    div, list, px,
+    ParentElement, Render, Stateful, StatefulInteractiveElement, Styled, Text, Window,
+    accesskit::Role, div, list, px, text,
 };
 use time::OffsetDateTime;
 
 use super::{
-    Reject, RunOnce, ScrollBack, ScrollOn, agent_of,
+    Reject, RunOnce, ScrollBack, ScrollOn,
+    out_of_view::Side,
     parts::Part,
     preview_table::{kind_of, preview_table},
     request::{Choice, Request, Stage},
     returns_of, task_of,
     titles::Listing,
-    words::{OUT_OF_DATE, Reach, Why, database, plain, reach_of, risk_word, time_left, why},
+    words::{
+        ASK, OUT_OF_DATE, Reach, Why, database, minutes_left, plain, reach_of, risk_word,
+        time_left, why,
+    },
 };
 use crate::{
-    agents::{quoted_in_full, visible},
+    agents::{about, quoted_in_full, visible},
     console::danger_of,
     search_list::Step,
 };
@@ -38,12 +42,10 @@ impl Request {
         returns_of(&self.question, &self.services)
     }
 
-    fn heading(&self, cx: &App) -> Div {
-        let question = &self.question;
-        let task = task_of(question, &self.services);
-        let tokens = cx.tokens();
-        let connection = self.face().cloned().map(|face| {
-            div()
+    fn connection(&self, tokens: &Tokens) -> Option<Stateful<Div>> {
+        self.face().cloned().map(|face| {
+            let words = format!("Connection: {}", face.in_words());
+            let shown = div()
                 .h(CONTROL_HEIGHT)
                 .px(px(10.))
                 .flex()
@@ -51,18 +53,35 @@ impl Request {
                 .rounded(CONTROL_RADIUS)
                 .border_1()
                 .border_color(tokens.strong_line)
-                .child(ConnectionLabel::new("connection", face))
-        });
+                .child(ConnectionLabel::new("connection", face));
+            read_as(("the connection", words), shown)
+        })
+    }
+
+    fn heading(&self, cx: &App) -> Div {
+        let question = &self.question;
+        let task = task_of(question, &self.services);
+        let tokens = cx.tokens();
         let tone = match question.risk {
             Risk::Read => Tone::Neutral,
             Risk::Change => Tone::Warning,
             Risk::High => Tone::Danger,
         };
+        let risk = risk_word(question.risk);
+        let risk_pill = div().flex_none().child(Pill::new(risk).tone(tone));
         let left = (question.expires_at, OffsetDateTime::now_utc());
+        let expires = |left: String| format!("Expires in {left}");
         let left = match self.stage {
-            Stage::Waiting | Stage::Answering => Some(format!("Expires in {}", time_left(left))),
+            Stage::Waiting | Stage::Answering => Some(read_as(
+                ("time left", expires(minutes_left(left))),
+                div().text_color(tokens.dim).child(expires(time_left(left))),
+            )),
             Stage::NotWaiting | Stage::Ended(_) => None,
         };
+        let caller = &question.request.caller;
+        let asks = about((&caller.identity, &caller.name), |who| {
+            format!("{who} wants to {task}")
+        });
         div()
             .flex()
             .flex_col()
@@ -73,12 +92,12 @@ impl Request {
                     .flex_wrap()
                     .items_center()
                     .gap(px(10.))
-                    .children(connection)
-                    .child(Pill::new(risk_word(question.risk)).tone(tone))
+                    .children(self.connection(tokens))
+                    .child(read_as(("risk", risk), risk_pill))
                     .child(div().flex_1())
-                    .children(left.map(|left| div().text_color(tokens.dim).child(left))),
+                    .children(left),
             )
-            .child(title(format!("{} wants to {task}", agent_of(question))))
+            .child(read_as(("who asks", asks.read), title(asks.shown)))
             .child(self.reason(tokens))
     }
 
@@ -89,20 +108,27 @@ impl Request {
             true => "It gave no reason.".to_owned(),
             false => format!("Reason it gave: {}", quoted_in_full(reason)),
         };
-        div().text_color(tokens.muted).child(words)
+        div().text_color(tokens.muted).child(text!(words))
     }
 
-    fn why(&self, cx: &App) -> Div {
+    fn why(&self, cx: &App) -> Fact {
         let question = &self.question;
         let connection = visible(&question.request.connection.name);
-        match why((question.why, &connection, self.levels(cx))) {
+        let why = why((question.why, &connection, self.levels(cx)));
+        let words = why.in_words();
+        let value = match why {
             Why::Other(words) => div().child(words),
             Why::SetTo(words) => div().flex().flex_wrap().gap(px(4.)).child(words).child(
                 div()
                     .text_color(cx.tokens().amber)
                     .font_weight(FontWeight::MEDIUM)
-                    .child("Ask"),
+                    .child(ASK),
             ),
+        };
+        Fact {
+            label: "Why it asked",
+            words,
+            value,
         }
     }
 
@@ -112,22 +138,28 @@ impl Request {
         let engine = self.services.engines.find(&connection.engine);
         let database = engine.and_then(|it| database((connection, it.descriptor().databases)));
         let user = connection.target.user.as_deref().map(visible);
-        let named = |label, name: Option<String>| Some((label, code_text(name?)));
+        let named = |label, name: Option<String>| Some(Fact::named((label, name?)));
         let facts = self.about_the_only_one(tokens).into_iter().chain(
             [
                 named("Database", database),
                 named("Runs as", user),
-                Some(("Why it asked", self.why(cx))),
+                Some(self.why(cx)),
             ]
             .into_iter()
             .flatten(),
         );
-        let facts = facts.map(|(label, value)| {
-            div()
+        let facts = facts.enumerate().map(|(index, fact)| {
+            let Fact {
+                label,
+                words,
+                value,
+            } = fact;
+            let shown = div()
                 .debug_selector(|| label.to_owned())
                 .max_w_full()
                 .child(div().text_color(tokens.dim).child(label))
-                .child(value.min_w_0())
+                .child(value.min_w_0());
+            read_as((("fact", index), format!("{label}: {words}")), shown)
         });
         div()
             .flex()
@@ -138,7 +170,7 @@ impl Request {
     }
 
     /// Nothing when there are several operations, or the only one is a guess.
-    fn about_the_only_one(&self, tokens: &Tokens) -> Vec<(&'static str, Div)> {
+    fn about_the_only_one(&self, tokens: &Tokens) -> Vec<Fact> {
         let mut known = self
             .question
             .operations
@@ -149,11 +181,18 @@ impl Request {
         else {
             return vec![];
         };
-        let reach = (self.reach_label(), self.reach((only, tokens)));
-        let objects = objects(&only.operation.objects);
-        let objects = objects.map(|(label, names)| (label, code_text(names)));
-        let dangers = dangers(&only.operation.traits);
-        let dangers = dangers.map(|danger| ("Take care", div().child(danger)));
+        let reach = reach_of(&only.preview, self.returns());
+        let reach = Fact {
+            label: self.reach_label(),
+            words: reach.in_words(),
+            value: reach_view(reach, tokens),
+        };
+        let objects = objects(&only.operation.objects).map(Fact::named);
+        let dangers = dangers(&only.operation.traits).map(|danger| Fact {
+            label: "Take care",
+            words: danger.to_owned(),
+            value: div().child(danger),
+        });
         [reach].into_iter().chain(objects).chain(dangers).collect()
     }
 
@@ -164,22 +203,17 @@ impl Request {
         }
     }
 
-    fn reach(&self, (asked, tokens): (&AskedOperation, &Tokens)) -> Div {
-        match reach_of(&asked.preview, self.returns()) {
-            Reach::Known(words) => div().child(words),
-            Reach::NotKnown(words) => div().text_color(tokens.muted).child(words),
-            Reach::Failed(words) => div().min_w_0().text_color(tokens.amber).child(words),
-            Reach::Old(words) => div()
-                .child(div().text_color(tokens.amber).child(OUT_OF_DATE))
-                .child(div().text_color(tokens.dim).child(words)),
-        }
+    fn reach(&self, (asked, tokens): (&AskedOperation, &Tokens)) -> Stateful<Div> {
+        let reach = reach_of(&asked.preview, self.returns());
+        let words = format!("{}: {}", self.reach_label(), reach.in_words());
+        read_as(("reach", words), reach_view(reach, tokens))
     }
 
     /// What is known about a script as a whole.
     fn script(&self, tokens: &Tokens) -> Div {
         let guess = "This script may do more or less than this. What it changes is only known when \
                      it runs.";
-        let warning = |words| div().text_color(tokens.amber).child(words);
+        let warning = |words: Text| div().text_color(tokens.amber).child(words);
         let script = self.question.operations.first();
         let reach = script.map(|script| {
             div()
@@ -200,13 +234,12 @@ impl Request {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(warning(guess))
+            .child(warning(text!(guess)))
             .children(reach)
-            .children(
-                dangers.map(|danger| {
-                    warning(danger).debug_selector(|| "danger of the script".to_owned())
-                }),
-            )
+            .children(dangers.enumerate().map(|(index, danger)| {
+                warning(text!(id = ("danger", index), danger))
+                    .debug_selector(|| "danger of the script".to_owned())
+            }))
     }
 
     fn operation(&self, place: usize, tokens: &Tokens) -> Option<Div> {
@@ -216,33 +249,35 @@ impl Request {
             Extent::Whole => Some(self.reach((asked, tokens))),
             Extent::Cut | Extent::Named => None,
         };
-        let warnings = text.missing.into_iter().map(div_of);
-        let dangers = text.dangers.iter().copied().map(div_of);
-        let source = text.source.clone();
+        let warning = |words: Text| div().text_color(tokens.amber).child(words);
+        let missing = text.missing.map(|missing| warning(text!(missing)));
+        let dangers = text.dangers.iter().copied().enumerate();
+        let dangers = dangers.map(|(index, it)| warning(text!(id = ("danger", index), it)));
+        let source = text.source.clone().map(|source| {
+            let shown = code_text(div().child(source.clone())).text_color(tokens.muted);
+            read_as(("source", format!("Its source: {source}")), shown)
+        });
+        let risk = risk_word(asked.operation.risk);
+        let words = format!("{risk}: {}", text.summary);
         Some(
             div()
                 .debug_selector(|| format!("operation {place}"))
                 .pl(px(12.))
                 .border_l_2()
                 .border_color(tokens.strong_line)
-                .child(
+                .child(read_as(
+                    ("summary", words),
                     div()
                         .flex()
                         .flex_wrap()
                         .gap_x(px(10.))
                         .child(code_text(div().child(text.summary.clone())).min_w_0())
-                        .child(
-                            div()
-                                .text_color(tokens.dim)
-                                .child(risk_word(asked.operation.risk)),
-                        ),
-                )
-                .children(
-                    source.map(|source| code_text(div().child(source)).text_color(tokens.muted)),
-                )
-                .children(warnings.map(|it| it.text_color(tokens.amber)))
+                        .child(div().text_color(tokens.dim).child(risk)),
+                ))
+                .children(source)
+                .children(missing)
                 .children(reach)
-                .children(dangers.map(|it| it.text_color(tokens.amber))),
+                .children(dangers),
         )
     }
 
@@ -255,27 +290,31 @@ impl Request {
         let rows = match counted.sample {
             Sample::TooLarge => div()
                 .text_color(muted)
-                .child("The rows it reaches are too large to show here."),
+                .child(text!("The rows it reaches are too large to show here.")),
             Sample::Shown => {
                 let kind = kind_of((&asked.operation.summary, &counted.preview))?;
                 preview_table((kind, &counted.preview), cx)
             }
         };
         let name = (self.question.operations.len() > 1).then(|| self.texts.get(place));
-        let name = name.flatten().map(|text| text.summary.clone());
+        let name = name.flatten().map(|text| {
+            let name = text.summary.clone();
+            let shown = code_text(div().child(name.clone())).text_color(muted);
+            read_as(("name", format!("About: {name}")), shown)
+        });
         Some(
             div()
                 .flex()
                 .flex_col()
                 .gap(px(6.))
-                .children(name.map(|name| code_text(div().child(name)).text_color(muted)))
+                .children(name)
                 .child(rows),
         )
     }
 
-    fn part(&self, index: usize, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn part(&self, index: usize, cx: &Context<Self>) -> AnyElement {
         let tokens = cx.tokens();
-        let row = |above: f32| div().pt(px(above));
+        let row = |above: f32| div().id(("part", index)).pt(px(above));
         let part = self.parts.get(index);
         let row = match part {
             None => row(0.),
@@ -295,7 +334,7 @@ impl Request {
             Some(Part::Script) => row(16.).child(self.script(tokens)),
             Some(Part::Title(title)) => row(16.)
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(title.clone()),
+                .child(text!(title.clone())),
             Some(Part::Operation(place)) => row(8.).children(self.operation(*place, tokens)),
             Some(Part::Preview(place)) => row(16.).children(self.preview(*place, cx)),
             Some(Part::Link) => row(16.).flex().child(self.open_in_main_window(cx)),
@@ -304,13 +343,15 @@ impl Request {
     }
 
     fn open_in_main_window(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let words = format!("Open in {APP_NAME}");
         div()
             .id("open in the main window")
             .role(Role::Link)
+            .aria_label(words.clone())
             .flex_none()
             .cursor_pointer()
             .text_color(cx.tokens().accent)
-            .child(format!("Open in {APP_NAME}"))
+            .child(words)
             .on_click(cx.listener(|request, _, window, cx| {
                 super::show_in_main_window(request.id(), cx);
                 window.remove_window();
@@ -318,8 +359,33 @@ impl Request {
     }
 }
 
-fn div_of(words: &'static str) -> Div {
-    div().child(words)
+/// Something about the only operation. A screen reader gets it in one go.
+struct Fact {
+    label: &'static str,
+    /// The same as the value.
+    words: String,
+    value: Div,
+}
+
+impl Fact {
+    fn named((label, name): (&'static str, String)) -> Self {
+        Self {
+            label,
+            words: name.clone(),
+            value: code_text(name),
+        }
+    }
+}
+
+fn reach_view(reach: Reach, tokens: &Tokens) -> Div {
+    match reach {
+        Reach::Known(words) => div().child(words),
+        Reach::NotKnown(words) => div().text_color(tokens.muted).child(words),
+        Reach::Failed(words) => div().min_w_0().text_color(tokens.amber).child(words),
+        Reach::Old(words) => div()
+            .child(div().text_color(tokens.amber).child(OUT_OF_DATE))
+            .child(div().text_color(tokens.dim).child(words)),
+    }
 }
 
 pub fn dangers(traits: &BTreeSet<Trait>) -> impl Iterator<Item = &'static str> {
@@ -345,6 +411,8 @@ impl Render for Request {
         self.look_above((window, cx));
         let room = self.list.viewport_bounds().size.height;
         self.source.update(cx, |source, _| source.fit(room));
+        let above = self.out_of_view(Side::Above, (window, cx));
+        let below = self.out_of_view(Side::Below, (window, cx));
         let part = cx.processor(|request: &mut Self, index, _, cx| request.part(index, cx));
         let line = cx.tokens().line;
         let footer = self.footer((window, cx)).map(|footer| {
@@ -366,6 +434,7 @@ impl Render for Request {
             .flex_col()
             .text_size(px(13.))
             .line_height(px(20.))
+            .children(above)
             .child(
                 div().flex_1().min_h_0().child(
                     list(self.list.clone(), part)
@@ -374,6 +443,7 @@ impl Render for Request {
                         .py(px(20.)),
                 ),
             )
+            .children(below)
             .children(footer)
     }
 }

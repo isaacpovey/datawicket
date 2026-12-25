@@ -2,7 +2,6 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use datawicket_core::connection::{ConnectionId, FolderId};
 use datawicket_store::Item;
-use datawicket_ui::EnvironmentTag;
 use gpui::SharedString;
 
 use super::objects::{Contents, Object};
@@ -106,10 +105,7 @@ impl Row {
                 Fold::Open => format!("{name}, open folder").into(),
                 Fold::Collapsed => format!("{name}, closed folder").into(),
             },
-            Self::Connection { id, .. } => {
-                let face = &saved.connection(*id)?.face;
-                format!("{}, {}", face.name, EnvironmentTag(face.environment).word()).into()
-            }
+            Self::Connection { id, .. } => saved.connection(*id)?.face.in_words(),
             Self::Object { object, .. } => match &object.estimated_rows {
                 Some(rows) => format!("{}, about {rows} rows", object.name).into(),
                 None => object.name.clone(),

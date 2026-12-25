@@ -14,6 +14,8 @@ use super::{Act, SelectNext, SelectPrevious, TICKS_CONTEXT, known::Sight, pointe
 use crate::{saved_tree::SavedTree, search_list::Step, services::KnownConnections};
 
 const ROW_HEIGHT: Pixels = px(38.);
+/// Above the list of them.
+pub const CONNECTIONS: &str = "Connections it can see";
 
 /// The person ticked this connection, or took its tick away. Whoever has the list knows which, and
 /// decides what becomes of it.
@@ -117,7 +119,7 @@ impl Ticks {
         div()
             .id(id.0)
             .role(Role::CheckBox)
-            .aria_label(row.face.name.clone())
+            .aria_label(row.face.in_words())
             .aria_toggled(Toggled::from(sight == Sight::Shown))
             .size_full()
             .px(px(13.))
@@ -143,6 +145,17 @@ impl Ticks {
                     cx.emit(Tick(id));
                 }
             }))
+    }
+}
+
+/// What a screen reader gets above the list of connections, of which only so many are in view.
+pub fn list_of((all, most_in_view): (usize, usize)) -> String {
+    match all > most_in_view {
+        true => format!(
+            "{CONNECTIONS}. There are {all}, and only those in view are read. The arrow \
+             keys go to the others."
+        ),
+        false => CONNECTIONS.to_owned(),
     }
 }
 
@@ -276,6 +289,12 @@ staging
             names(Place::Panel),
             ["prod", "shop (Shop)", "shop (Activity)", "staging"]
         );
+    }
+
+    #[test]
+    fn connections_out_of_view_are_told() {
+        assert_eq!(list_of((5, 5)), CONNECTIONS);
+        assert!(list_of((6, 5)).contains(" 6"));
     }
 
     #[test]

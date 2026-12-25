@@ -4,6 +4,7 @@ mod answers_view;
 mod colors;
 mod earlier;
 mod ending;
+mod out_of_view;
 mod outside;
 mod page;
 mod page_view;

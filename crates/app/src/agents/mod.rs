@@ -46,7 +46,7 @@ pub use self::{
     serving::{Reachable, Serving, serve},
     small_window::show_without_main_window,
     visible::{Drawing, in_order, shortened, visible},
-    words::{name_of, quoted, quoted_in_full},
+    words::{about, name_of, quoted, quoted_in_full},
 };
 use crate::{
     error::AppError,

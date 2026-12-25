@@ -86,11 +86,17 @@ impl ApprovalsPage {
         };
         let known = self.services.known.read(cx);
         let known = known.find(question.request.connection.id);
-        let connection = known.map(|it| ConnectionLabel::new("connection", it.face.clone()));
+        let face = known.map(|it| &it.face);
         let name = SharedString::from(capitalised(&task_of(&question, &self.services)));
+        let agent = agent_of(&question);
+        let words = match face {
+            Some(face) => format!("{name}, {}, {agent}", face.in_words()),
+            None => format!("{name}, {agent}"),
+        };
+        let connection = face.map(|face| ConnectionLabel::new("connection", face.clone()));
         Some(
             self.row((RowKey::Question(id), key_of(&question)), cx)
-                .aria_label(name.clone())
+                .aria_label(words)
                 .py(px(12.))
                 .px(px(20.))
                 .flex()
@@ -109,7 +115,7 @@ impl ApprovalsPage {
                             .max_w(px(120.))
                             .truncate()
                             .text_color(tokens.dim)
-                            .child(agent_of(&question)),
+                            .child(agent),
                     )
                     .text_size(px(12.)),
                 ),

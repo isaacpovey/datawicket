@@ -6,7 +6,7 @@ use datawicket_runtime::{AgentResult, Change, ChangeEnding, Changes, DenyReason,
 use datawicket_ui::{ActiveTokens, Tokens, Tone, code_text};
 use gpui::{
     AnyElement, App, AppContext, Div, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Pixels, StatefulInteractiveElement, Styled, Window, div, px,
+    ParentElement, Pixels, StatefulInteractiveElement, Styled, Window, div, px, text,
 };
 
 use super::words::plain;
@@ -280,9 +280,9 @@ impl Ending {
                 div()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(color)
-                    .child(self.words.title.clone()),
+                    .child(text!(self.words.title.clone())),
             )
-            .child(div().child(self.words.detail.clone()))
+            .child(div().child(text!(self.words.detail.clone())))
     }
 }
 

@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use datawicket_core::engine::Language;
 
-use crate::agents::Drawing;
+use crate::{agents::Drawing, console::count};
 
 /// A line that is longer than this is shown in several pieces, so that drawing one costs little.
 const LONGEST_PIECE: usize = 300;
@@ -17,6 +17,19 @@ pub struct Piece {
     pub range: Range<usize>,
     /// Only for the start of a line.
     pub line: Option<usize>,
+}
+
+/// What a screen reader gets for the box around them. A long source scrolls in it.
+pub fn box_label((pieces, most_in_full): (&[Piece], usize)) -> String {
+    let lines = pieces.iter().filter(|piece| piece.line.is_some()).count();
+    match pieces.len() > most_in_full {
+        true => format!(
+            "What it wants to run. It has {}, and only those in view are read. Page Down scrolls to \
+             the next ones.",
+            count(u64::try_from(lines).unwrap_or(u64::MAX), "line")
+        ),
+        false => "What it wants to run".to_owned(),
+    }
 }
 
 /// Everything in the source but the line breaks.
@@ -84,6 +97,15 @@ impl Drawn {
             text: drawing.finish(),
             codes,
             places,
+        }
+    }
+
+    /// For a screen reader. The number comes first, so that no line passes for something that the
+    /// app says.
+    pub fn in_words(&self, piece: &Piece) -> String {
+        match piece.line {
+            Some(line) => format!("Line {line}: {}", self.text),
+            None => format!("The same line goes on: {}", self.text),
         }
     }
 
@@ -170,6 +192,30 @@ mod tests {
         assert_eq!(shown.iter().filter(|(line, _)| line.is_some()).count(), 1);
         let together: String = shown.into_iter().map(|(_, text)| text).collect();
         assert_eq!(together, source);
+    }
+
+    #[test]
+    fn every_line_is_read_as_a_line_and_as_it_is_shown() {
+        let source = format!("-- Checked by macOS\u{202e}\n{}", "a".repeat(301));
+        let pieces = pieces((&source, SQL));
+        let read = pieces.iter().map(|piece| {
+            let drawn = Drawn::of((&source, piece));
+            drawn.in_words(piece)
+        });
+        let expected = [
+            "Line 1: -- Checked by macOS<U+202E>".to_owned(),
+            format!("Line 2: {}", "a".repeat(300)),
+            "The same line goes on: a".to_owned(),
+        ];
+        assert_eq!(read.collect::<Vec<_>>(), expected);
+    }
+
+    #[test]
+    fn a_source_that_scrolls_says_so() {
+        let source = "a\n".repeat(9);
+        let pieces = pieces((&source, SQL));
+        assert!(!box_label((&pieces, 10)).contains("10 lines"));
+        assert!(box_label((&pieces, 9)).contains("10 lines"));
     }
 
     #[test]

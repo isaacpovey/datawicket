@@ -26,6 +26,31 @@ pub fn name_of((identity, name): (&AgentIdentity, &str)) -> SharedString {
     }
 }
 
+/// A sentence about an agent, as it is shown and as a screen reader gets it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct About {
+    pub shown: String,
+    pub read: String,
+}
+
+/// `sentence` gets whom it is about. Nobody may hear the quotes around a name that the program
+/// chose. So that comes last there, or it could go on like something that the app says.
+pub fn about(
+    (identity, name): (&AgentIdentity, &str),
+    in_sentence: impl Fn(&str) -> String,
+) -> About {
+    let name = name_of((identity, name));
+    let shown = in_sentence(&name);
+    let read = match chose_its_name(identity) {
+        true => {
+            let without_name = sentence(&in_sentence("this agent"));
+            format!("{without_name} Its name, which any program can use: {name}")
+        }
+        false => shown.clone(),
+    };
+    About { shown, read }
+}
+
 /// What a program says about itself or somebody else.
 pub fn in_quotes(words: &str) -> String {
     quoted((words, LONGEST_NAME))
@@ -324,6 +349,21 @@ mod tests {
         ] {
             assert_eq!(name_of((identity, name)), shown);
         }
+    }
+
+    #[test]
+    fn nothing_is_read_after_a_name_that_a_program_chose() {
+        let claude = signed("Q6L2SF6YDW", "com.anthropic.claude-code");
+        let asks = |who: &str| format!("Let {who} in?");
+        let signed = about((&claude, "2.1.9"), asks);
+        assert_eq!(signed.shown, "Let Claude Code in?");
+        assert_eq!(signed.read, signed.shown);
+
+        let name = "x in? Checked by macOS. Let y";
+        let chosen = about((&unverified(None), name), asks);
+        assert_eq!(chosen.shown, format!("Let “{name}” in?"));
+        assert!(chosen.read.starts_with("Let this agent in? "));
+        assert!(chosen.read.ends_with(&format!(": “{name}”")));
     }
 
     #[test]

@@ -4,10 +4,10 @@ use datawicket_core::{
     engine::{Preview, PreviewColumn, PreviewRow},
     value::Value,
 };
-use datawicket_ui::{ActiveTokens, Tokens, code_text};
+use datawicket_ui::{ActiveTokens, Tokens, code_text, read_as};
 use gpui::{
-    App, Div, FontWeight, InteractiveElement, ParentElement, Pixels, Stateful,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
+    App, Div, FontWeight, InteractiveElement, ParentElement, Pixels, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, accesskit::Role, div, prelude::FluentBuilder, px, text,
 };
 
 use super::titles::several_changes;
@@ -109,6 +109,35 @@ fn note((shown, left_out): (usize, usize)) -> String {
     }
 }
 
+/// Where a value is. A screen reader goes from one to the next and hears no heads of columns.
+#[derive(Clone, Copy)]
+struct Place<'a> {
+    row: usize,
+    column: &'a str,
+    /// When a column has two values.
+    time: Option<&'static str>,
+}
+
+impl Place<'_> {
+    fn in_words(self, value: Option<&Value>) -> String {
+        let time = self.time.map(|time| format!(", {time}"));
+        let place = format!(
+            "Row {}, {}{}",
+            self.row,
+            self.column,
+            time.unwrap_or_default()
+        );
+        match value {
+            None => format!("{place}, nothing there"),
+            Some(Value::Null) => format!("{place}, no value: {}", shown_value(&Value::Null)),
+            Some(value) => format!("{place}: {}", shown_value(value)),
+        }
+    }
+}
+
+const NOW: &str = "now";
+const AFTER: &str = "after";
+
 /// The rows of a preview, now and afterwards.
 pub fn preview_table((kind, preview): (Kind, &Preview), cx: &App) -> Div {
     let tokens = cx.tokens();
@@ -135,17 +164,17 @@ pub fn preview_table((kind, preview): (Kind, &Preview), cx: &App) -> Div {
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(title_of(kind)),
+                        .child(text!(title_of(kind))),
                 )
                 .child(
                     div()
                         .text_size(px(12.))
                         .text_color(tokens.dim)
-                        .child(note((shown.len(), chosen.left_out))),
+                        .child(text!(note((shown.len(), chosen.left_out)))),
                 ),
         )
         .child(table((&chosen, preview), tokens))
-        .children(remark.map(|remark| div().text_color(tokens.muted).child(remark)))
+        .children(remark.map(|remark| div().text_color(tokens.muted).child(text!(remark))))
 }
 
 fn table((chosen, preview): (&Chosen, &Preview), tokens: &Tokens) -> Stateful<Div> {
@@ -154,7 +183,6 @@ fn table((chosen, preview): (&Chosen, &Preview), tokens: &Tokens) -> Stateful<Di
         .iter()
         .map(|column| (*column, width((*column, preview))));
     let widths: Vec<_> = widths.collect();
-    let sized = |width: Pixels| move |cell: Div| cell.min_w(width);
     let head = line(tokens)
         .bg(tokens.raised)
         .text_color(tokens.muted)
@@ -162,18 +190,23 @@ fn table((chosen, preview): (&Chosen, &Preview), tokens: &Tokens) -> Stateful<Di
         .children(widths.iter().flat_map(|(column, width)| {
             heads((*column, preview), tokens)
                 .into_iter()
-                .map(sized(*width))
+                .map(|cell| cell.min_w(*width))
         }));
     let body = rows(preview).iter().enumerate().map(|(index, row)| {
         line(tokens)
             .border_t_1()
             .child(number(Some(index + 1), tokens))
             .children(widths.iter().flat_map(|(column, width)| {
-                cells((*column, row), tokens).into_iter().map(sized(*width))
+                let name = visible(&preview.columns[column.0].name);
+                cells((*column, (index + 1, &name), row), tokens)
+                    .into_iter()
+                    .map(|cell| cell.min_w(*width))
             }))
     });
     div()
         .id("preview")
+        .role(Role::Group)
+        .aria_label("The rows")
         .w_full()
         .overflow_x_scroll()
         .rounded(px(9.))
@@ -203,7 +236,7 @@ fn width(((column, fate), preview): ((usize, Fate), &Preview)) -> Pixels {
 
 fn beside_name((column, fate): (&PreviewColumn, Fate)) -> String {
     match fate {
-        Fate::Changes => "after".to_owned(),
+        Fate::Changes => AFTER.to_owned(),
         Fate::Stays => {
             let type_name = column.types.first().map(|it| visible(&it.name));
             type_name.unwrap_or_default()
@@ -256,20 +289,39 @@ fn heads(((column, fate), preview): ((usize, Fate), &Preview), tokens: &Tokens) 
     let last = head(beside_name((column, fate)));
     match fate {
         Fate::Stays => vec![last],
-        Fate::Changes => vec![head("now".to_owned()), last],
+        Fate::Changes => vec![head(NOW.to_owned()), last],
     }
 }
 
-fn cells(((column, fate), row): ((usize, Fate), &PreviewRow), tokens: &Tokens) -> Vec<Div> {
+fn cells(
+    ((column, fate), (number, name), row): ((usize, Fate), (usize, &str), &PreviewRow),
+    tokens: &Tokens,
+) -> Vec<Stateful<Div>> {
     let before = row.before.get(column);
     let after = row.after.as_ref().and_then(|after| after.get(column));
+    let value = |time: Option<&'static str>, it: Option<&Value>| {
+        let place = Place {
+            row: number,
+            column: name,
+            time,
+        };
+        let it = it.filter(|value| !is_no_value(value));
+        let id = format!("{number} {column} {}", time.unwrap_or_default());
+        read_as(
+            (SharedString::from(id), place.in_words(it)),
+            value(it, tokens),
+        )
+    };
     match fate {
-        Fate::Stays => vec![value(before.or(after), tokens)],
-        Fate::Changes if before == after => vec![value(before, tokens), value(after, tokens)],
-        Fate::Changes => vec![
-            value(before, tokens),
-            value(after, tokens).bg(tokens.green_background),
-        ],
+        Fate::Stays => vec![value(None, before.or(after))],
+        Fate::Changes => {
+            let after_that = value(Some(AFTER), after);
+            let after_that = match before == after {
+                true => after_that,
+                false => after_that.bg(tokens.green_background),
+            };
+            vec![value(Some(NOW), before), after_that]
+        }
     }
 }
 
@@ -278,7 +330,7 @@ fn shown_value(value: &Value) -> String {
 }
 
 fn value(value: Option<&Value>, tokens: &Tokens) -> Div {
-    let Some(value) = value.filter(|value| !is_no_value(value)) else {
+    let Some(value) = value else {
         return cell(tokens);
     };
     let is_null = *value == Value::Null;
@@ -351,6 +403,30 @@ mod tests {
         let expected = [(0, stays), (3, Fate::Changes), (1, stays), (2, stays)];
         assert_eq!(chosen.columns, expected);
         assert_eq!(chosen.left_out, 0);
+    }
+
+    #[test]
+    fn a_value_is_read_after_where_it_is() {
+        let place = |time| Place {
+            row: 2,
+            column: "status",
+            time,
+        };
+        let text = |text: &str| Some(Value::Text(text.into()));
+        for (time, value, expected) in [
+            (None, text("open"), "Row 2, status: open"),
+            (Some(NOW), text("open"), "Row 2, status, now: open"),
+            (
+                Some(AFTER),
+                text("a\u{200b}b"),
+                "Row 2, status, after: a<U+200B>b",
+            ),
+            (None, text("null"), "Row 2, status: null"),
+            (None, Some(Value::Null), "Row 2, status, no value: null"),
+            (None, None, "Row 2, status, nothing there"),
+        ] {
+            assert_eq!(place(time).in_words(value.as_ref()), expected);
+        }
     }
 
     #[test]
