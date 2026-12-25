@@ -414,6 +414,7 @@ change hidden_effects | public.spread_wide | select * from spread_wide
 read | public.copied | select * from copied
 read | public.signalled | select * from signalled
 change hidden_effects | public.filled | explain insert into filled (id) values (1)
+change hidden_effects | public.filled_by_type | explain insert into filled_by_type (id) values (1)
 change hidden_effects | public.filled | explain update filled set amount = default
 change hidden_effects | public.computed | explain update computed set id = 1
 change hidden_effects | public.copied | explain insert into copied values (1)

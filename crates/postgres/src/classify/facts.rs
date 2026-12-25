@@ -46,7 +46,7 @@ pub(crate) struct Settings {
 /// name stands for. Functions, operators and types are everything of that name.
 #[derive(Clone)]
 pub(crate) struct Reached {
-    /// The index of that name. `None` for a cast that can apply to any statement.
+    /// The index of that name. `None` for what can run in any statement.
     pub place: Option<usize>,
     pub thing: Thing,
     /// Of a statement that reaches this.

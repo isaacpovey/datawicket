@@ -63,6 +63,22 @@ resolved_relation as (
     where candidate.kind operator(pg_catalog.=) any (array['relation', 'shadowed', 'target', 'object'])
     order by candidate.place, candidate.rank
 ),
+-- Casts that apply by themselves, and those to `json`. Functions such as `row_to_json` look for
+-- the latter while they run, and the planner calls those functions.
+unwritten_cast as (
+    select pg_cast.castsource as source, target.kind, target.oid, is_json
+    from pg_catalog.pg_cast
+    cross join lateral (values
+        ('function', 'f', pg_cast.castfunc),
+        ('coerced_type', 'i', pg_cast.casttarget)
+    ) as target (kind, method, oid)
+    cross join lateral (
+        select pg_cast.casttarget operator(pg_catalog.=) any (array[114, 3802]::pg_catalog.oid[])
+    ) as looked_for (is_json)
+    where pg_cast.oid operator(pg_catalog.>=) 16384::pg_catalog.oid
+        and pg_cast.castmethod operator(pg_catalog.=) target.method::pg_catalog."char"
+        and (pg_cast.castcontext operator(pg_catalog.<>) 'e' or is_json)
+),
 reached (place, kind, oid, is_planned, is_sure) as (
     (
         select place, 'relation', oid, false, true from resolved_relation
@@ -90,22 +106,40 @@ reached (place, kind, oid, is_planned, is_sure) as (
             and pg_operator.oprnamespace operator(pg_catalog.=) candidate.namespace
         where candidate.kind operator(pg_catalog.=) 'operator'
             -- No operator made by `initdb` is volatile, or can get another commutator or negator.
-            and pg_operator.oid operator(pg_catalog.>=) 16384::pg_catalog.oid
-        union all
-        -- A cast that applies by itself may be anywhere, so it belongs to no name. Functions
-        -- such as `row_to_json` look for a cast to `json` themselves.
-        select null, target.kind, target.oid, false, false
-        from pg_catalog.pg_cast
-        cross join lateral (values
-            ('function', 'f', pg_cast.castfunc),
-            ('coerced_type', 'i', pg_cast.casttarget)
-        ) as target (kind, method, oid)
-        where pg_cast.oid operator(pg_catalog.>=) 16384::pg_catalog.oid
-            and pg_cast.castmethod operator(pg_catalog.=) target.method::pg_catalog."char"
+            -- But `||` may use a cast.
             and (
-                pg_cast.castcontext operator(pg_catalog.<>) 'e'
-                or pg_cast.casttarget operator(pg_catalog.=) any (array[114, 3802]::pg_catalog.oid[])
+                pg_operator.oid operator(pg_catalog.>=) 16384::pg_catalog.oid
+                or pg_operator.oprname operator(pg_catalog.=) '||'
             )
+        union all
+        -- These belong to no name. A value of one of the server's own types may be anywhere, and
+        -- nothing says which types a function gets that turns any value into `json`.
+        select null, kind, oid, is_json, false
+        from unwritten_cast
+        where is_json or source operator(pg_catalog.<) 16384::pg_catalog.oid
+        union all
+        -- Sorting, an index and the choice of a partition compare values with functions that no
+        -- statement names. The planner does so too.
+        select null, 'function', pg_proc.oid, true, false
+        from (
+            select amproc::pg_catalog.oid from pg_catalog.pg_amproc
+            where oid operator(pg_catalog.>=) 16384::pg_catalog.oid
+            union all
+            select pg_operator.oprcode::pg_catalog.oid
+            from pg_catalog.pg_amop
+            join pg_catalog.pg_operator on pg_operator.oid operator(pg_catalog.=) pg_amop.amopopr
+            where pg_amop.oid operator(pg_catalog.>=) 16384::pg_catalog.oid
+                and pg_operator.oid operator(pg_catalog.>=) 16384::pg_catalog.oid
+        ) as compares (oid)
+        join pg_catalog.pg_proc on pg_proc.oid operator(pg_catalog.=) compares.oid
+        where (
+                pg_proc.provolatile operator(pg_catalog.=) 'v'
+                or pg_proc.prosqlbody is not null
+                or pg_proc.oid operator(pg_catalog.<) 16384::pg_catalog.oid
+            )
+            -- Only C can have an argument of type `internal`. Extensions such as PostGIS have
+            -- many of those that are volatile only because nobody marked them.
+            and not 2281::pg_catalog.oid operator(pg_catalog.=) any (pg_proc.proargtypes::pg_catalog.oid[])
         union all
         -- `price(3)` is a cast when there is a type `price` and no such function. So is
         -- `o.price`, but that never calls the function of a cast.
@@ -176,6 +210,13 @@ reached (place, kind, oid, is_planned, is_sure) as (
             where reached.kind operator(pg_catalog.=) any (array['type', 'coerced_type'])
                 and pg_constraint.contypid operator(pg_catalog.=) reached.oid
             union all
+            -- The default of a domain, for a column that gets no value.
+            select typdefaultbin::pg_catalog.text, false, false, 'do_not_count'
+            from pg_catalog.pg_type
+            where reached.kind operator(pg_catalog.=) any (array['type', 'coerced_type'])
+                and pg_type.oid operator(pg_catalog.=) reached.oid
+                and typdefaultbin is not null
+            union all
             -- The planner looks at all of these for a `select` too, and runs what is not volatile.
             select stored.expression::pg_catalog.text, false, false, stored.volatile_functions
             from (
@@ -207,10 +248,9 @@ reached (place, kind, oid, is_planned, is_sure) as (
             ('operator', ':opno ([0-9]{5,})'),
             ('row_lock', ':hasForUpdate (true)'),
             ('changing', '[{](SQLVALUEFUNCTION|TABLESAMPLECLAUSE) '),
-            -- What a function returns, and what `json_value` and `json_table` do.
-            ('coerced_type', ':(?:funcresulttype|typid) ([0-9]+)'),
-            -- The end tells a cast from reading a field, which has a `:resulttype` too.
-            ('coerced_type', ':resulttype ([0-9]+)(?: :resulttypmod -?[0-9]+)?(?: :resultcollid [0-9]+)? :(?:coerce|coercion)format'),
+            -- Every type that is mentioned: of a constant, a cast, a row, or what a function
+            -- returns. A short number is a basic type, or a kind such as `:jointype 1`.
+            ('coerced_type', ':[a-z_]*(?:type|typeid|typeId|typid) ([0-9]{5,})'),
             -- `json_to_record(…) as (a price)`
             ('coerced_type', ':funccoltypes [(]o ([0-9 ]+)[)]'),
             -- `xmltable`. The end tells it from the columns of a `with` query.
@@ -284,25 +324,64 @@ reached (place, kind, oid, is_planned, is_sure) as (
         where reached.kind operator(pg_catalog.=) any (array['type', 'coerced_type'])
             and pg_type.oid operator(pg_catalog.=) reached.oid
         union all
-        select 'function', rngsubdiff::pg_catalog.oid, true, false
+        select 'function', called::pg_catalog.oid, true, false
         from pg_catalog.pg_range
+        cross join lateral (values (rngsubdiff), (rngcanonical)) as functions (called)
         where reached.kind operator(pg_catalog.=) any (array['type', 'coerced_type'])
-            and pg_range.rngtypid operator(pg_catalog.=) reached.oid
+            and reached.oid operator(pg_catalog.=) any (array[rngtypid, rngmultitypid])
+        union all
+        -- It reads the `3` in `price(3)`, before anything is planned.
+        select 'function', typmodin::pg_catalog.oid, true, false
+        from pg_catalog.pg_type
+        where reached.kind operator(pg_catalog.=) 'type'
+            and pg_type.oid operator(pg_catalog.=) reached.oid
         union all
         -- Text next to a column becomes its type, and next to a whole row the types of all.
-        select 'coerced_type', pg_attribute.atttypid, false, false
-        from pg_catalog.pg_attribute
+        select 'coerced_type', reltype, false, false
+        from pg_catalog.pg_class
         where reached.kind operator(pg_catalog.=) 'relation'
             and reached.oid operator(pg_catalog.>=) 16384::pg_catalog.oid
-            and pg_attribute.attrelid operator(pg_catalog.=) reached.oid
-            and pg_attribute.attnum operator(pg_catalog.>) 0
-            and pg_attribute.atttypid operator(pg_catalog.>=) 16384::pg_catalog.oid
+            and pg_class.oid operator(pg_catalog.=) reached.oid
+        union all
+        -- What functions such as `array_agg`, `range_agg` and `unnest` make out of a value.
+        select 'coerced_type', made, false, false
+        from (
+            select oid, typarray from pg_catalog.pg_type
+            union all
+            select rngtypid, rngmultitypid from pg_catalog.pg_range
+            union all
+            select rngmultitypid, rngtypid from pg_catalog.pg_range
+        ) as related (source, made)
+        where reached.kind operator(pg_catalog.=) any (array['type', 'coerced_type'])
+            and reached.oid operator(pg_catalog.>=) 16384::pg_catalog.oid
+            and related.source operator(pg_catalog.=) reached.oid
+        union all
+        -- The parser applies these, and it knows the type of every value.
+        select unwritten_cast.kind, unwritten_cast.oid, false, false
+        from unwritten_cast
+        where reached.kind operator(pg_catalog.=) any (array['type', 'coerced_type'])
+            and unwritten_cast.source operator(pg_catalog.=) reached.oid
+            and unwritten_cast.source operator(pg_catalog.>=) 16384::pg_catalog.oid
+            and not is_json
         union all
         select 'function', pg_cast.castfunc, false, true
-        from pg_catalog.pg_cast
+        from pg_catalog.pg_type
+        -- The name of `text[]` is `text`.
+        join pg_catalog.pg_cast on pg_cast.casttarget operator(pg_catalog.=) any (
+            array[pg_type.oid, pg_type.typarray]
+        )
         where reached.kind operator(pg_catalog.=) 'type'
+            and pg_type.oid operator(pg_catalog.=) reached.oid
             and pg_cast.oid operator(pg_catalog.>=) 16384::pg_catalog.oid
-            and pg_cast.casttarget operator(pg_catalog.=) reached.oid
+        union all
+        -- `quote_literal`, `quote_nullable` and `||` turn any value into text themselves, and
+        -- the planner calls all three.
+        select 'function', pg_cast.castfunc, true, false
+        from pg_catalog.pg_cast
+        where reached.kind operator(pg_catalog.=) 'function'
+            and reached.oid operator(pg_catalog.=) any (array[1285, 1290, 2003, 2004]::pg_catalog.oid[])
+            and pg_cast.oid operator(pg_catalog.>=) 16384::pg_catalog.oid
+            and pg_cast.casttarget operator(pg_catalog.=) 25::pg_catalog.oid
     ) as next
     where next.oid operator(pg_catalog.<>) 0::pg_catalog.oid
 )
