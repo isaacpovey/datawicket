@@ -426,7 +426,15 @@ impl TableDelegate for Rows {
             return Some(self.marks.row_number(row).into());
         };
         let value = self.rows.get(row)?.get(column).unwrap_or(&Value::Null);
-        Some(nested_text(value, self.nested))
+        Some(match value_look(value) {
+            Look::Null => "no value".into(),
+            Look::Plain => nested_text(value, self.nested),
+        })
+    }
+
+    /// The default joins every column, also those out of view, on each frame.
+    fn row_label(&self, row: usize, _: &App) -> Option<SharedString> {
+        Some(format!("Row {}", self.marks.row_number(row)).into())
     }
 }
 

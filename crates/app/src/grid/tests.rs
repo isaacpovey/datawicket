@@ -377,13 +377,15 @@ fn the_rows_go_with_the_window(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_screen_reader_gets_what_a_cell_shows(cx: &mut TestAppContext) {
-    let it = open_empty(columns(2), cx);
-    let row = vec![Value::Null, Value::Text("two\nlines".into())];
+    let it = open_empty(columns(3), cx);
+    let texts = ["null", "two\nlines"].map(|text| Value::Text(text.into()));
+    let row = [vec![Value::Null], texts.to_vec()].concat();
     it.grid.update(it.cx, |grid, cx| {
         grid.push(vec![row], cx);
         let table = grid.table.read(cx);
-        let labels = [0, 1, 2].map(|column| table.delegate().cell_label(0, column, cx));
-        let expected = ["1", "null", "two↵lines"].map(|text| Some(text.into()));
+        let labels = [0, 1, 2, 3].map(|column| table.delegate().cell_label(0, column, cx));
+        let expected = ["1", "no value", "null", "two↵lines"].map(|text| Some(text.into()));
         assert_eq!(labels, expected);
+        assert_eq!(table.delegate().row_label(0, cx), Some("Row 1".into()));
     });
 }
