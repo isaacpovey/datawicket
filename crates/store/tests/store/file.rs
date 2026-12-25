@@ -10,12 +10,16 @@ use datawicket_core::{
     operation::Risk,
 };
 use datawicket_store::{
-    AccessLevels, Agent, Agents, Checked, ConnectionTree, Connections, NewGrant, StoreError,
+    AccessLevels, Agent, Agents, Checked, ConnectionTree, Connections, History, HistoryEntry,
+    NewGrant, SavedQueries, SavedQuery, StoreError,
 };
 use tempfile::TempDir;
 
-use crate::support::{
-    NOW, TestStore, agent, agent_id, connection, connection_id, folder, folder_id, open,
+use crate::{
+    records::{entry, query},
+    support::{
+        NOW, TestStore, agent, agent_id, connection, connection_id, folder, folder_id, open,
+    },
 };
 
 fn mode(path: &Path) -> u32 {
@@ -126,4 +130,36 @@ async fn a_file_made_by_migration_1_still_loads() {
             ..agent(1, &[connection_id(1)])
         })]
     );
+}
+
+#[tokio::test]
+async fn runs_and_queries_from_before_databases_were_kept_have_none() {
+    let directory = TempDir::new().unwrap();
+    let path = directory.path().join("datawicket.db");
+    fs::write(&path, include_bytes!("../fixtures/migration_1.db")).unwrap();
+    let connection = connection_id(1);
+    let (run, saved) = (entry("db.carts.find()"), query(Some(connection)));
+    let id = connection.0;
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(&format!(
+            "delete from history;
+             delete from saved_queries;
+             insert into history values
+                 (1, '{id}', null, '{}', 0, 42, 10, 'succeeded');
+             insert into saved_queries values ('{}', '{id}', '{}', '{}', 0);",
+            run.source, saved.id.0, saved.name, saved.source
+        ))
+        .unwrap();
+    let store = open(&path).await.unwrap();
+    let expected = HistoryEntry {
+        database: None,
+        ..run
+    };
+    assert!(History::new(store.clone()).load().await.unwrap() == [expected]);
+    let expected = SavedQuery {
+        database: None,
+        ..saved
+    };
+    assert!(SavedQueries::new(store).load().await.unwrap() == [expected]);
 }

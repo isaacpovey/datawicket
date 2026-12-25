@@ -73,6 +73,7 @@ pub fn query_on(connection: Option<ConnectionId>) -> SavedQuery {
     SavedQuery {
         id: SavedQueryId::generate(),
         connection,
+        database: None,
         name: "Revenue by month".to_owned(),
         source: "select month, sum(total) from orders".to_owned(),
         updated_at: OffsetDateTime::UNIX_EPOCH,
@@ -406,9 +407,18 @@ fn the_selection_stays_on_a_query_that_gets_another_name(cx: &mut TestAppContext
 
 impl Opened<'_> {
     pub fn record_run(&mut self, (connection, source): (ConnectionId, &str)) {
+        self.record_run_in(None, (connection, source));
+    }
+
+    pub fn record_run_in(
+        &mut self,
+        database: Option<&str>,
+        (connection, source): (ConnectionId, &str),
+    ) {
         let entry = HistoryEntry {
             connection,
             agent: None,
+            database: database.map(str::to_owned),
             source: source.to_owned(),
             started_at: OffsetDateTime::now_utc(),
             took: std::time::Duration::from_millis(42),

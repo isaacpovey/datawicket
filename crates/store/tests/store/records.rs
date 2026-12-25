@@ -4,10 +4,10 @@ use datawicket_core::{
     operation::Risk,
 };
 use datawicket_store::{
-    Agents, Approval, ApprovalDecision, Catalog, Catalogs, Connections, History, HistoryEntry,
-    HistoryFilter, QueryName, RanBy, RanByFilter, RunOutcome, SavedField, SavedObject,
-    SavedQueries, SavedQuery, SavedQueryId, Setting, SettingKey, Settings, StoreError, Tab,
-    TabChange, TabKind, Tabs,
+    Agents, Approval, ApprovalDecision, Catalog, Catalogs, Connections, EditedQuery, History,
+    HistoryEntry, HistoryFilter, QueryName, RanBy, RanByFilter, RunOutcome, SavedField,
+    SavedObject, SavedQueries, SavedQuery, SavedQueryId, Setting, SettingKey, Settings, StoreError,
+    Tab, TabChange, TabKind, Tabs,
 };
 use time::{Duration, OffsetDateTime, UtcOffset};
 use uuid::Uuid;
@@ -18,6 +18,7 @@ pub fn entry(source: &str) -> HistoryEntry {
     HistoryEntry {
         connection: connection_id(1),
         agent: None,
+        database: Some("activity".into()),
         source: source.into(),
         started_at: NOW,
         took: std::time::Duration::from_millis(42),
@@ -42,6 +43,7 @@ pub fn query(connection: Option<ConnectionId>) -> SavedQuery {
     SavedQuery {
         id: SavedQueryId(Uuid::from_u128(1)),
         connection,
+        database: Some("activity".into()),
         name: "Revenue".into(),
         source: "select sum(total) from orders".into(),
         updated_at: NOW,
@@ -85,7 +87,7 @@ fn fill(test: &TestStore, (table, owner, count): (&str, &str, u32)) {
     let columns = match table {
         "history" => {
             "null, connection_id, agent_id, source, started_at, took_ms, rows, outcome,
-             may_have_changed"
+             may_have_changed, database"
         }
         _ => {
             "printf('00000000-0000-0000-0001-%012d', n), agent_id, connection_id, source, reason,
@@ -504,23 +506,28 @@ async fn a_query_keeps_what_was_not_changed() {
     assert!(queries.load().await.unwrap() == [renamed.clone()]);
 
     let later = NOW + Duration::hours(1);
-    let source = "select 2".to_owned();
-    queries
-        .save_source(id, (source.clone(), later))
-        .await
-        .unwrap();
+    let edited = |number| EditedQuery {
+        source: "select 2".to_owned(),
+        connection: Some(connection_id(number)),
+        database: Some(format!("shop_{number}")),
+        updated_at: later,
+    };
     let saved = SavedQuery {
-        source: source.clone(),
+        source: "select 2".to_owned(),
+        database: Some("shop_1".to_owned()),
         updated_at: later,
         ..renamed
     };
-    assert!(queries.load().await.unwrap() == [saved]);
+    for on in [1, 2] {
+        queries.save_source(id, edited(on)).await.unwrap();
+        assert!(queries.load().await.unwrap() == [saved.clone()], "{on}");
+    }
 
     queries.delete(id).await.unwrap();
     assert!(queries.load().await.unwrap().is_empty());
     let changes = [
         queries.rename(id, name).await,
-        queries.save_source(id, (source, later)).await,
+        queries.save_source(id, edited(1)).await,
     ];
     assert!(
         changes

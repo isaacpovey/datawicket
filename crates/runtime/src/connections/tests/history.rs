@@ -95,6 +95,21 @@ async fn the_entry_says_who_ran_it() {
     assert_eq!(owners, [agent.owner, Owner::Person]);
 }
 
+#[tokio::test]
+async fn the_entry_says_in_which_database_it_started() {
+    let world = World::new().await;
+    let key = world.save(direct()).await;
+    let session = world.open(key).await.unwrap();
+    for database in [None, Some("activity".to_owned())] {
+        let request = RunRequest {
+            database: database.clone(),
+            ..request("read")
+        };
+        finish(&session, request).await.unwrap();
+        assert_eq!(entries(&world).await[0].database, database);
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_entry_says_when_and_how_long() {
     let world = World::new().await;

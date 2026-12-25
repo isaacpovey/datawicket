@@ -99,6 +99,7 @@ impl Run {
                 Owner::Person => None,
                 Owner::Agent(agent) => Some(agent),
             },
+            database: request.database.clone(),
             source: request.source.clone(),
             started_at: self.log.clock.now(),
             took: Duration::ZERO,

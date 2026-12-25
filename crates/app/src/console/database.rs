@@ -4,10 +4,11 @@ use datawicket_core::{
     catalog::{CatalogObject, ObjectKind},
     engine::DatabaseChoice,
 };
-use datawicket_runtime::{ConnectionError, Connections, SessionKey};
+use datawicket_runtime::{ConnectionError, ConnectionState, Connections, SessionKey};
 use datawicket_ui::PickerChip;
 use gpui::{
-    App, Context, IntoElement, ParentElement, SharedString, Styled, WeakEntity, Window, div, px,
+    App, Context, IntoElement, ParentElement, SharedString, Styled, Task, WeakEntity, Window, div,
+    px,
 };
 use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 
@@ -141,6 +142,43 @@ fn refresh(
 }
 
 impl Console {
+    /// The one that a tab was opened with can be gone by now, and then the default is better.
+    pub(super) fn look_for_database(
+        &self,
+        (key, name): (SessionKey, String),
+        cx: &Context<Self>,
+    ) -> Task<()> {
+        let connections = self.services.connections.clone();
+        let names = self.services.bridge.run(names_once_open(connections, key));
+        cx.spawn(async move |console, cx| {
+            // Without an answer the tab stays where it is, and a run says what is wrong.
+            let Ok(Ok(Some(names))) = names.await else {
+                return;
+            };
+            if names.contains(&name) {
+                return;
+            }
+            // The tab was closed.
+            console
+                .update(cx, |console, cx| console.leave_database(&name, cx))
+                .unwrap_or(());
+        })
+    }
+
+    /// Not once something was sent there, because that may have made it.
+    fn leave_database(&mut self, name: &str, cx: &mut Context<Self>) {
+        if self.work.is_some() || self.shown.is_some() {
+            return;
+        }
+        if let Some(link) = &mut self.link
+            && link.database.take_if(|chosen| chosen == name).is_some()
+        {
+            self.suggest_in_database(cx);
+            cx.emit(ContentChanged);
+            cx.notify();
+        }
+    }
+
     fn remember_databases(&mut self, key: SessionKey, names: &[String]) {
         if let Some(link) = &mut self.link
             && session_key(&link.connection) == key
@@ -153,6 +191,23 @@ impl Console {
 async fn names(connections: Connections, key: SessionKey) -> Result<Vec<String>, ConnectionError> {
     let catalog = connections.open(key).await?.catalog().await;
     Ok(databases(&catalog.map_err(ConnectionError::from)?))
+}
+
+/// Never opens the connection, because looking at a script should not make anybody sign in. `None`
+/// when it was closed again at once.
+async fn names_once_open(
+    connections: Connections,
+    key: SessionKey,
+) -> Result<Option<Vec<String>>, ConnectionError> {
+    let mut state = connections.state(key);
+    let is_open = |state: &ConnectionState| matches!(state, ConnectionState::Open);
+    // Fails only when the app quits, and then no session is open either.
+    state.wait_for(is_open).await.map(drop).unwrap_or(());
+    let Some(session) = connections.already_open(key).await? else {
+        return Ok(None);
+    };
+    let catalog = session.catalog().await.map_err(ConnectionError::from)?;
+    Ok(Some(databases(&catalog)))
 }
 
 fn databases(catalog: &[CatalogObject]) -> Vec<String> {

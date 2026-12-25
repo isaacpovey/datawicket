@@ -17,6 +17,7 @@ fn runs(world: &World) -> [HistoryEntry; 4] {
     let run = |(number, source): (i64, &str)| HistoryEntry {
         connection: world.connections[0].id,
         agent: None,
+        database: None,
         source: source.to_owned(),
         started_at: OffsetDateTime::UNIX_EPOCH + time::Duration::minutes(number),
         took: Duration::from_millis(42),

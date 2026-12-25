@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
 use datawicket_core::{
-    catalog::{Field, MixedTypes, ObjectDetail, ObjectKind, ObjectRef},
+    catalog::{CatalogObject, Field, MixedTypes, ObjectDetail, ObjectKind, ObjectRef},
     connection::{ConnectionId, Environment},
 };
-use datawicket_store::{Catalog, Catalogs, SavedObject};
+use datawicket_store::{Catalog, Catalogs, SavedObject, SavedQueries, SavedQuery};
 use time::OffsetDateTime;
 
 use super::{
@@ -105,6 +105,99 @@ fn past_scripts_and_saved_ones_open_on_their_connection(cx: &mut TestAppContext)
     it.cx.simulate_keystrokes("enter");
     it.wait_for(Opened::consoles, &vec![run, (query.source, Some(shop))]);
     assert_eq!(it.database.sources(), [""; 0]);
+}
+
+impl Opened<'_> {
+    /// Where the console of each tab starts a run, in order.
+    fn databases(&mut self) -> Vec<Option<String>> {
+        let layout = self.layout.borrow();
+        layout.tabs.iter().map(|tab| tab.database.clone()).collect()
+    }
+
+    /// Opens what is found first for the words, in one more tab.
+    fn open_found_for(&mut self, words: &str, found: &str) {
+        let before = self.consoles().len();
+        self.search(words);
+        self.wait_for_found(&[found]);
+        self.cx.simulate_keystrokes("enter");
+        self.wait_for(|it| it.consoles().len(), &(before + 1));
+    }
+}
+
+fn named(name: &str) -> Option<String> {
+    Some(name.to_owned())
+}
+
+#[gpui::test]
+fn past_scripts_and_saved_ones_open_on_their_database(cx: &mut TestAppContext) {
+    let (mut it, shop) = open_with_scripts(cx);
+    it.record_run_in(Some("archive"), (shop, "db.users.find()"));
+    it.record_run((shop, "db.stock.find()"));
+    let query = SavedQuery {
+        database: named("activity"),
+        ..query_on(Some(shop))
+    };
+    it.save_query(query);
+    it.open_found_for("users", "db.users.find()*");
+    it.open_found_for("stock", "db.stock.find()*");
+    it.open_found_for("revenue", "Revenue by month*");
+    assert_eq!(it.databases(), [named("archive"), None, named("activity")]);
+}
+
+#[gpui::test]
+fn a_query_keeps_the_database_it_was_saved_on(cx: &mut TestAppContext) {
+    let (mut it, _) = open_with_scripts(cx);
+    it.search("carts");
+    it.wait_for_found(&["carts*"]);
+    it.cx.simulate_keystrokes("cmd-enter");
+    it.cx.simulate_input("find carts");
+    it.save_as("Carts");
+    let saved = |it: &mut Opened<'_>| {
+        let queries = SavedQueries::new(it.store.clone());
+        let saved = it.runtime.block_on(queries.load()).unwrap();
+        saved
+            .into_iter()
+            .map(|it| (it.source, it.database))
+            .collect::<Vec<_>>()
+    };
+    it.wait_for(saved, &vec![("find carts".to_owned(), named("archive"))]);
+    it.cx.simulate_input(" again");
+    it.cx.simulate_keystrokes("cmd-s");
+    let again = "find carts again".to_owned();
+    it.wait_for(saved, &vec![(again, named("archive"))]);
+}
+
+#[gpui::test]
+fn a_script_whose_database_is_gone_opens_on_the_default(cx: &mut TestAppContext) {
+    let (mut it, shop) = open_with_scripts(cx);
+    *it.database.catalog.lock().unwrap() = vec![CatalogObject {
+        object: ObjectRef {
+            kind: ObjectKind::Database,
+            path: vec!["archive".to_owned()],
+        },
+        estimated_rows: None,
+        size_bytes: None,
+    }];
+    it.record_run_in(Some("archive"), (shop, "find users"));
+    it.record_run_in(Some("dropped"), (shop, "find stock"));
+    it.open_found_for("users", "find users*");
+    it.open_found_for("stock", "find stock*");
+    // Nobody is asked to sign in just to look at a script.
+    assert_eq!(*it.database.connects.lock().unwrap(), 0);
+    it.open_session(shop);
+    it.wait_for(Opened::databases, &vec![named("archive"), None]);
+}
+
+#[gpui::test]
+fn a_run_stays_on_the_database_that_the_picker_showed(cx: &mut TestAppContext) {
+    let (mut it, shop) = open_with_scripts(cx);
+    it.record_run_in(Some("dropped"), (shop, "find stock"));
+    it.open_found_for("stock", "find stock*");
+    it.cx.simulate_keystrokes("cmd-enter");
+    let asked = |it: &mut Opened<'_>| it.database.databases.lock().unwrap().clone();
+    it.wait_for(asked, &vec![named("dropped")]);
+    it.cx.run_until_parked();
+    assert_eq!(it.databases(), [named("dropped")]);
 }
 
 #[gpui::test]
