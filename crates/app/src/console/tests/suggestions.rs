@@ -4,11 +4,13 @@ mod late;
 
 use std::sync::{Arc, Mutex};
 
+use datawicket_core::catalog::ObjectRef;
 use datawicket_postgres::PostgresEngine;
 use gpui::{App, Modifiers, Pixels, Point, point, px};
 use tokio::runtime::Runtime;
 
-use super::{super::OpenQuery, *};
+use super::*;
+use crate::palette::{OpenFound, Target};
 use crate::{
     complete::{Known, sql::tests::shop, typing::Reason},
     test_world::{FakeDatabase, connection, script_connection, with_postgres::Server},
@@ -265,18 +267,27 @@ fn the_card_asks_the_server_for_indexes_once(cx: &mut TestAppContext) {
     assert_eq!(described, [shop::table("public.orders")]);
 }
 
+type OpenedTables = Arc<Mutex<Vec<(ConnectionId, ObjectRef)>>>;
+
+fn opened_tables(open: &mut Open<'_>) -> (OpenedTables, gpui::Subscription) {
+    let opened = OpenedTables::default();
+    let subscription = open.cx.update(|_, cx| {
+        let opened = Arc::clone(&opened);
+        cx.subscribe(&open.console, move |_, found: &OpenFound, _| {
+            if let Target::Object(connection, table) = &found.target {
+                opened.lock().unwrap().push((*connection, table.clone()));
+            }
+        })
+    });
+    (opened, subscription)
+}
+
 #[gpui::test]
 fn a_click_with_the_command_key_opens_the_table(cx: &mut TestAppContext) {
     let world = with_shop(Environment::Development);
     let mut open = open(&world, "", cx);
     open.connect();
-    let opened = Arc::new(Mutex::new(vec![]));
-    let _subscription = open.cx.update(|_, cx| {
-        let opened = Arc::clone(&opened);
-        cx.subscribe(&open.console, move |_, query: &OpenQuery, _| {
-            opened.lock().unwrap().push(query.text.clone());
-        })
-    });
+    let (opened, _subscription) = opened_tables(&mut open);
     open.write("select status from orders");
     let ran = open.ran().len();
     let status = open.position_of("select st".len());
@@ -284,7 +295,7 @@ fn a_click_with_the_command_key_opens_the_table(cx: &mut TestAppContext) {
     wait_until(open.cx, |_| !opened.lock().unwrap().is_empty());
     assert_eq!(
         *opened.lock().unwrap(),
-        ["select * from shop.public.orders"]
+        [(world.connections[0].id, shop::table("public.orders"))]
     );
     assert_eq!(open.ran().len(), ran);
 }

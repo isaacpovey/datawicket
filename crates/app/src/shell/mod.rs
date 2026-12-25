@@ -1,4 +1,5 @@
 mod layout;
+mod leaving;
 mod opening;
 mod pages;
 mod tabs;
@@ -7,10 +8,7 @@ mod tests;
 mod title_bar;
 mod view;
 
-use datawicket_core::{
-    catalog::ObjectRef,
-    connection::{ConnectionId, TabId},
-};
+use datawicket_core::connection::TabId;
 use datawicket_ui::{ActiveTokens, Button, ButtonKind, EmptyState, window_surface};
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement,
@@ -24,6 +22,7 @@ use gpui_component::{
 use tokio::sync::watch;
 
 pub use layout::{Panel, SavedLayout, SavedTab, TabKind, Visibility};
+pub use leaving::Leaving;
 pub use pages::Page;
 pub use title_bar::{HEIGHT as TITLE_BAR_HEIGHT, drag_area};
 pub use view::{Content, View};
@@ -36,8 +35,9 @@ use self::{
 use crate::{
     actions::{NewConnection, NewQuery, button_for},
     connection_form::Subject,
+    data::ObjectTab,
     services::Services,
-    sidebar::Sidebar,
+    sidebar::{InFront, Sidebar},
 };
 
 /// What a tab is for.
@@ -50,7 +50,7 @@ enum Purpose {
     /// Gone after a restart too, because it only shows what is saved elsewhere.
     Page(Page),
     /// Gone after a restart too, because only the server knows what is in it.
-    Structure(ConnectionId, ObjectRef),
+    Object(Entity<ObjectTab>),
 }
 
 struct OpenTab {
@@ -147,6 +147,14 @@ impl Shell {
             });
         })
         .detach();
+        let shell = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            let can_leave = |shell: &mut Self, cx: &mut Context<Self>| {
+                shell.can_leave(Leaving::Window, (window, cx))
+            };
+            // Without a shell there is nothing to lose.
+            shell.update(cx, can_leave).unwrap_or(true)
+        });
         let tabs = saved
             .tabs
             .into_iter()
@@ -202,12 +210,16 @@ impl Shell {
 
     fn show_active_tab(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.tab_scroll.scroll_to_item(self.tabs.active_position());
-        let page = match self.tabs.active().map(|tab| &tab.purpose) {
-            Some(Purpose::Page(page)) => Some(*page),
-            Some(Purpose::Work(_) | Purpose::Form(_) | Purpose::Structure(..)) | None => None,
+        let in_front = match self.tabs.active().map(|tab| &tab.purpose) {
+            Some(Purpose::Page(page)) => Some(InFront::Page(*page)),
+            Some(Purpose::Object(tab)) => {
+                let (connection, object) = tab.read(cx).subject();
+                Some(InFront::Object(connection, object.clone()))
+            }
+            Some(Purpose::Work(_) | Purpose::Form(_)) | None => None,
         };
         self.connections
-            .update(cx, |sidebar, cx| sidebar.mark_page(page, cx));
+            .update(cx, |sidebar, cx| sidebar.mark(in_front, cx));
         self.focus_active_tab(window, cx);
         self.save(window, cx);
         cx.notify();
@@ -237,7 +249,7 @@ impl Shell {
     /// With no tab left to close, closes the window instead.
     fn close_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.tabs.active() {
-            None => window.remove_window(),
+            None => self.close_window(window, cx),
             Some(tab) => match tab.view.lost_on_close(cx) {
                 Some(lost) => ask_before_closing(lost, (window, cx)),
                 None => self.close_active_tab(window, cx),
@@ -325,7 +337,7 @@ fn ask_before_closing(lost: SharedString, (window, cx): (&mut Window, &mut Conte
             .title("Close this tab?")
             .description(lost.clone())
             .show_cancel(true)
-            .ok_text("Close and delete")
+            .ok_text("Discard and close")
             .on_ok(move |_, window, cx| {
                 shell.update(cx, |shell, cx| shell.close_active_tab(window, cx));
                 true

@@ -95,6 +95,7 @@ impl<'a> Portal<'a> {
         Ok(Page {
             content: PageContent::Rows { columns, rows },
             next,
+            order_at_first: None,
         })
     }
 

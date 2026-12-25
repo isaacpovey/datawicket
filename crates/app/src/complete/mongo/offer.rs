@@ -378,7 +378,7 @@ fn can_be_member(collection: &str, object: ScriptObject) -> bool {
         && names.all(|name| !ScriptObject::Collection.has(name))
 }
 
-fn quoted(text: &str) -> String {
+pub fn quoted(text: &str) -> String {
     format!("\"{}\"", escaped(text, '"'))
 }
 

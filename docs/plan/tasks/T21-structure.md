@@ -18,7 +18,7 @@
 - When the connection leads to another server or database, everything from the one before goes away, with a "Reconnect" button. Nothing is asked again on its own.
 
 **Where the mock-ups do not hold**
-- The segments "Data" and "Documents", and the button that opens the documents with the rarer type, come with T20.
+- The segments "Data" and "Documents", and what the button that finds the rarer type opens, are in `crates/app/src/data/` (T20).
 - Types, defaults and checks read as Postgres prints them: `bigint`, `'EUR'::text`.
 - A box shows only the columns that link it. Tables that need this one go wherever there is room, and every line stays between the two columns of boxes, so that none runs behind a box. The line from a key to the tables that need it crosses the lines of the keys below it: it leaves the box above them and comes back to the same side further down, so no lane avoids that.
 - "Based on 1,000 documents" does not say "random", because some servers only give the first ones.

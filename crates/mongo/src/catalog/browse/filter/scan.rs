@@ -32,9 +32,20 @@ impl<'a> Scanner<'a> {
             return self.fail(Problem::NotADocument);
         }
         let document = self.document()?;
+        self.ends()?;
+        Ok(document)
+    }
+
+    pub(super) fn only_value(mut self) -> Scanned<Bson> {
+        let value = self.value()?;
+        self.ends()?;
+        Ok(value)
+    }
+
+    fn ends(&mut self) -> Scanned<()> {
         self.skip_blanks()?;
         match self.peek() {
-            None => Ok(document),
+            None => Ok(()),
             Some(_) => self.fail(Problem::Unexpected),
         }
     }

@@ -1,4 +1,5 @@
 use datawicket_core::{
+    browse::{Condition, Test},
     catalog::{Field, Index, IndexKey, MixedTypes, ObjectDetail, ObjectKind, ObjectRef, PathKind},
     value::Value,
 };
@@ -95,8 +96,18 @@ fn a_query_cannot_name_what_stands_for_many_names() {
 
 #[test]
 fn a_warning_knows_which_types_are_missed() {
-    let warning = warning(mixed(&["total"]));
-    assert_eq!(Some(warning.mixed), mixed(&["total"]).mixed);
+    let missed = Condition {
+        path: vec!["order".to_owned(), "total".to_owned()],
+        test: Test::HasType(vec!["string".to_owned(), "symbol".to_owned()]),
+    };
+    assert_eq!(warning(mixed(&["order", "total"])).missed, Some(missed));
+    // No query can name these.
+    assert_eq!(warning(mixed(&["$total"])).missed, None);
+    let merged = Field {
+        path_kind: PathKind::MergedNames,
+        ..mixed(&["by_id", "*"])
+    };
+    assert_eq!(warning(merged).missed, None);
     let clean = collection(vec![field("total", &[("double", 0.5), ("int", 0.5)])]);
     assert_eq!(schema_fields(&clean)[0].warning, None);
 }

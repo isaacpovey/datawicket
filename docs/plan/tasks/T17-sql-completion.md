@@ -22,7 +22,7 @@ Suggestions good enough that you stop checking the schema. The popup is in `01-s
 - Runs off the main thread. Results for old text are dropped.
 - The list opens after a letter, a dot, or where the answer is a table, a join condition or an enum label. `⌃Space` asks for it anywhere. `↵` or `⇥` accepts, `esc` closes.
 - Names load once per connection, when it is open. `KnownNames` of the search (T22) asks the server, and both use its answer. Typing never opens a connection. They load again after a reconnect, and after any run that changes the schema or whose effects are unknown. Nothing polls, so changes made outside the app show up at the next of these.
-- Hover on a table or column shows the same panel. `⌘`-click opens the table: as a query that has not run yet, until T20 brings the table view.
+- Hover on a table or column shows the same panel. `⌘`-click opens the table.
 
 ## Done when
 

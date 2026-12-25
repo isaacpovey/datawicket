@@ -15,6 +15,8 @@ pub(crate) use tag::DOUBLE;
 use datawicket_core::value::Value;
 use mongodb::bson::{Bson, RawBson, RawBsonRef};
 
+use crate::catalog::only_value;
+
 /// The server refuses anything nested deeper than this.
 const MAX_DEPTH: usize = 200;
 
@@ -36,12 +38,21 @@ pub enum ValueError {
     NoShellDate,
     #[error("mongosh would change the order of the fields")]
     NoShellOrder,
+    #[error("a value cannot have what is at character {0}")]
+    NotAValue(usize),
 }
 
 /// Reads the bytes the server sent. `Bson` has already lost repeated field names, and building
 /// one follows nesting as deep as a hostile server cares to go.
 pub fn to_value(bson: RawBsonRef<'_>) -> Result<Value, ValueError> {
     Depth(0).decode(bson)
+}
+
+/// Reads what [`to_shell_text`] writes, and JSON. Nothing runs it.
+pub fn from_shell_text(typed: &str) -> Result<Value, ValueError> {
+    let bson =
+        only_value(typed).map_err(|at| ValueError::NotAValue(typed[..at].chars().count() + 1))?;
+    sent_value(&bson)
 }
 
 /// For what did not come from the server, but was made here to be sent there.

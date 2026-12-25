@@ -1,7 +1,10 @@
 use datawicket_core::engine::EngineError;
 use datawicket_runtime::ConnectionError;
-use datawicket_ui::Severity;
-use gpui::SharedString;
+use datawicket_ui::{Button, ErrorState, Severity};
+use gpui::{
+    AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px,
+};
 
 use crate::console::sentence;
 
@@ -116,4 +119,30 @@ impl Trouble {
             | EngineError::Driver(_) => failed(title),
         }
     }
+}
+
+pub fn trouble_view(
+    (id, trouble): (&'static str, &Trouble),
+    put_right: impl Fn(&Remedy, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let Trouble {
+        title,
+        message,
+        severity,
+        remedy,
+    } = trouble.clone();
+    let state = ErrorState::new(title, message).severity(severity);
+    let state = match remedy {
+        Some(remedy) => {
+            let button = Button::new(remedy.label());
+            state.action(button.on_click(move |_, window, cx| put_right(&remedy, window, cx)))
+        }
+        None => state,
+    };
+    let place = div().id(id).flex_none().max_h(px(200.));
+    place
+        .overflow_y_scroll()
+        .p(px(12.))
+        .child(state)
+        .into_any_element()
 }

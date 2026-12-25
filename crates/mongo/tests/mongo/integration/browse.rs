@@ -290,6 +290,7 @@ async fn views_have_one_page(version: &str) {
         let page = session.browse(&request).await.unwrap();
         assert_eq!(documents(&page).len(), 4);
         assert_eq!(page.next, Some(PageKey(vec![])));
+        assert_eq!(page.order_at_first, None);
         let after = page.next;
         let refused = session.browse(&BrowseRequest { after, ..request }).await;
         assert!(matches!(refused, Err(EngineError::Unsupported(_))));
@@ -307,6 +308,7 @@ async fn odd_documents(version: &str) {
     let session = ready(direct(target(vec![server.address().await])), None).await;
     let odd = session.browse(&request("a.b c", 4)).await.unwrap();
     assert_eq!((documents(&odd).len(), odd.next), (1, None));
+    assert_eq!(odd.order_at_first, Some(descending(&["_id"])));
 
     // Two of these fit in a page
     let session = &*session;

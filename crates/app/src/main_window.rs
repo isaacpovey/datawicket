@@ -2,8 +2,8 @@ use std::rc::Rc;
 
 use datawicket_core::APP_NAME;
 use gpui::{
-    ActivationPolicy, App, AppContext, Bounds, Global, Pixels, PlatformDisplay, Size,
-    TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, point, px, size,
+    ActivationPolicy, AnyWindowHandle, App, AppContext, Bounds, Global, Pixels, PlatformDisplay,
+    Size, TitlebarOptions, WeakEntity, WindowBounds, WindowHandle, WindowOptions, point, px, size,
 };
 use gpui_component::Root;
 use tokio::sync::watch;
@@ -12,7 +12,7 @@ use crate::{
     alert::{self, Afterwards},
     error::AppError,
     services::Services,
-    shell::{SavedLayout, Shell, TITLE_BAR_HEIGHT},
+    shell::{Leaving, SavedLayout, Shell, TITLE_BAR_HEIGHT},
 };
 
 enum MainWindow {
@@ -25,6 +25,8 @@ struct MainWindowState {
     window: MainWindow,
     layout: watch::Sender<SavedLayout>,
     services: Services,
+    /// Of the last window.
+    shell: Option<WeakEntity<Shell>>,
 }
 
 impl Global for MainWindowState {}
@@ -35,6 +37,7 @@ pub fn init(layout: watch::Sender<SavedLayout>, services: Services, cx: &mut App
         window: MainWindow::Closed,
         layout,
         services,
+        shell: None,
     });
     cx.set_activation_policy(activation_policy(0));
     cx.on_window_closed(|cx, closed| {
@@ -68,6 +71,35 @@ pub fn open(cx: &mut App) {
     }
 }
 
+/// Asks first when something would be lost. Comes after everything that is going on in the
+/// window now, such as the shortcut that asked for it.
+pub fn quit(cx: &mut App) {
+    cx.defer(|cx| {
+        if can_quit(cx) {
+            cx.quit();
+        }
+    });
+}
+
+fn can_quit(cx: &mut App) -> bool {
+    let Some(state) = cx.try_global::<MainWindowState>() else {
+        return true;
+    };
+    let (MainWindow::Open(window), Some(shell)) = (&state.window, &state.shell) else {
+        return true;
+    };
+    let (window, shell) = (*window, shell.clone());
+    let can_leave = AnyWindowHandle::from(window).update(cx, |_, window, cx| {
+        shell.update(cx, |shell, cx| shell.can_leave(Leaving::App, (window, cx)))
+    });
+    // A window that is gone has nothing to lose.
+    let can_leave = can_leave.and_then(|can_leave| can_leave).unwrap_or(true);
+    if !can_leave {
+        bring_to_front(window, cx);
+    }
+    can_leave
+}
+
 fn bring_to_front(window: WindowHandle<Root>, cx: &mut App) {
     cx.activate(true);
     if let Err(error) = window.update(cx, |_, window, _| window.activate_window()) {
@@ -85,6 +117,7 @@ fn open_new(cx: &mut App) {
     let options = window_options(&layout.borrow(), cx);
     let opening = cx.open_window(options, move |window, cx| {
         let shell = cx.new(|cx| Shell::new((layout, services), window, cx));
+        cx.global_mut::<MainWindowState>().shell = Some(shell.downgrade());
         datawicket_ui::window_root(shell, window, cx)
     });
     cx.spawn(async move |cx| {

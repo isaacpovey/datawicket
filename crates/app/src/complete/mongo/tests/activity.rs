@@ -52,6 +52,11 @@ const COLLECTIONS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "activity",
+        r#"the "5%" \ list"#,
+        &["_id objectId 1", "greeting string 1"],
+    ),
+    (
+        "activity",
         "odd names",
         &[
             "_id objectId 1",

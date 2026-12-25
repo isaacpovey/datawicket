@@ -5,7 +5,6 @@ mod database;
 mod export;
 mod file_text;
 mod insert;
-mod open_table;
 mod pages;
 mod problem;
 mod question;
@@ -46,18 +45,8 @@ use tokio::sync::watch;
 
 #[cfg(test)]
 pub use self::run::Scope;
-pub use self::{
-    access::is_same_place,
-    open_table::OpenQuery,
-    problem::sentence,
-    statement::SEARCHED_BYTES,
-    view::line_numbers,
-    words::{count, grouped, one_line, short_count, size, time_since, time_taken},
-    work::SHOWN_AFTER,
-    workers::Workers,
-};
 use self::{
-    access::{Access, Writes},
+    access::Writes,
     insert::SqlInsert,
     problem::Problem,
     results::Results,
@@ -65,10 +54,20 @@ use self::{
     underline::Failed,
     work::Work,
 };
+pub use self::{
+    access::{Access, is_same_place},
+    problem::sentence,
+    statement::SEARCHED_BYTES,
+    view::line_numbers,
+    words::{count, grouped, one_line, short_count, size, time_since, time_taken},
+    work::SHOWN_AFTER,
+    workers::Workers,
+};
 use crate::{
     complete::{Completion, HintsChanged, Names, OpenTable, Stale},
     error::AppError,
     grid::{Csv, Formats, Grid, Json, Layout, TabSeparated},
+    palette::{OpenAs, OpenFound, Target},
     playground::{Layout as DocumentsAs, Script},
     saved::{KnownQueries, Reason, ask_for_name},
     services::{KnownConnection, KnownConnections, Services},
@@ -77,6 +76,8 @@ use crate::{
 
 /// For copying and for files.
 const FORMATS: Formats = &[&TabSeparated, &Csv, &Json, &SqlInsert];
+
+impl EventEmitter<OpenFound> for Console {}
 
 pub struct Console {
     services: Services,
@@ -184,7 +185,12 @@ impl Console {
         let completion = cx.new(|cx| Completion::new(editor.clone(), cx));
         let suggestions = cx.observe(&completion, |_, _, cx| cx.notify());
         let tables = cx.subscribe(&completion, |console, _, OpenTable(table), cx| {
-            console.open_table(table.clone(), cx);
+            if let Some(link) = &console.link {
+                cx.emit(OpenFound {
+                    target: Target::Object(link.connection.id, table.clone()),
+                    open_as: OpenAs::Usual,
+                });
+            }
         });
         let hints = cx.subscribe(&completion, |console, _, _: &HintsChanged, cx| {
             console.underline(cx);

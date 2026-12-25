@@ -32,7 +32,7 @@ Work out a schema for data that does not declare one.
 - Sorting by a field other than `_id` uses no index, so each page sorts every document that the filter finds.
 - Sorting by `a.0` finds a field named `0`, but not the first item of an array, unlike `sort()` in a script.
 - MongoDB 6 refuses to sort by a field inside the `_id` when an `_id` is larger than about 12 MB.
-- `browse_source()` cannot ask the server, so for a time series it gives a script that sorts by `_id`, as for any collection. The page itself is not sorted.
+- `browse_source()` cannot ask the server, so it does not know a time series from any other collection. Without a sort it gives a script without one. A page says what it is sorted by at first, and "Open as query" passes that on.
 - Someone can replace a collection or view between the check for JavaScript and the read.
 - The driver takes the largest message it reads from what the server says about itself. So a hostile server can make it read more than 48 MB, 300 MB for example, before our own limits apply.
 - A document is decoded without a pause. One of 16 MB can take over a second.

@@ -331,6 +331,11 @@ fn sorts_by_a_column_that_has_an_order() {
 }
 
 #[test]
+fn a_page_says_what_it_is_sorted_by_at_first() {
+    assert_eq!(table().order_at_first(), Some(descending("id")));
+}
+
+#[test]
 fn a_key_that_may_not_be_read_or_ordered_is_not_used() {
     for key in ["missing", "kind"] {
         let table = Table {
@@ -339,6 +344,7 @@ fn a_key_that_may_not_be_read_or_ordered_is_not_used() {
         };
         let names = table.order(None).unwrap().terms;
         assert_eq!(names[0].name, "ctid");
+        assert_eq!(table.order_at_first(), None);
     }
 }
 

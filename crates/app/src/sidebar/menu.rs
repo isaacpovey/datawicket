@@ -5,7 +5,7 @@ use gpui_component::menu::{PopupMenu, PopupMenuItem};
 
 use super::{
     Sidebar,
-    keys::{Delete, Duplicate, EditConnection, Rename},
+    keys::{Delete, Duplicate, EditConnection, OpenSelected, Rename},
     landing::moved_into,
     rows::RowKey,
 };
@@ -45,7 +45,9 @@ pub fn context_menu(
                 .item(delete)
         }
         Some(RowKey::ChangedOutside(_)) => menu.item(delete),
-        Some(RowKey::Object(..)) => menu.item(act("Open structure", Box::new(OpenStructure))),
+        Some(RowKey::Object(..)) => menu
+            .item(act("Open", Box::new(OpenSelected)))
+            .item(act("Open structure", Box::new(OpenStructure))),
         Some(RowKey::Note(_)) | None => add(menu),
     }
 }

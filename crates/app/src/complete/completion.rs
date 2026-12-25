@@ -30,6 +30,8 @@ const NEAR: Pixels = px(8.);
 /// The suggestions in one editor, and what it says about the name under the pointer.
 pub struct Completion {
     pub(super) editor: Entity<EditorState>,
+    /// What the text goes on from, when it is only a part of a statement.
+    lead: String,
     names: Option<Entity<Names>>,
     /// The one that a run starts in. Empty where a connection has only one.
     pub(super) database: String,
@@ -87,6 +89,7 @@ impl Completion {
         Self {
             seen: seen(&editor, cx),
             editor,
+            lead: String::new(),
             names: None,
             database: String::new(),
             list: None,
@@ -99,6 +102,11 @@ impl Completion {
             _editor_changes: [edits, moves],
             _names_changes: None,
         }
+    }
+
+    /// For an editor that holds the end of a statement. Nothing is suggested without its start.
+    pub fn complete_after(&mut self, lead: Option<String>) {
+        self.lead = lead.unwrap_or_default();
     }
 
     /// Without names there are only keywords, and what the text itself names.
@@ -208,17 +216,20 @@ impl Completion {
         let usage = self.names.as_ref().map(|names| &names.read(cx).usage);
         let usage = usage.map(Arc::clone).unwrap_or_default();
         let (known, database) = (self.known(cx), self.database.clone());
+        let lead = self.lead.clone();
         let answer = cx.background_spawn(async move {
-            let text = text.to_string();
+            let text = format!("{lead}{text}");
             let cursor = Cursor {
                 text: &text,
-                offset,
+                offset: lead.len() + offset,
                 database: &database,
             };
             let mut answer = known.complete(cursor, &usage);
             if !shows(reason, &answer.suggestions, &text) {
                 answer.suggestions.clear();
             }
+            let found = answer.suggestions.into_iter();
+            answer.suggestions = found.filter_map(|it| after_lead(it, &lead)).collect();
             answer
         });
         let work = cx.spawn(async move |completion, cx| {
@@ -424,12 +435,15 @@ impl Completion {
         if text.len() > SEARCHED_BYTES {
             return Task::ready(None);
         }
+        let lead = self.lead.clone();
         cx.background_executor().spawn(async move {
-            named_at(NameRequest {
-                text: &text.to_string(),
-                offset,
+            let named = named_at(NameRequest {
+                text: &format!("{lead}{text}"),
+                offset: lead.len() + offset,
                 catalog: &catalog,
-            })
+            })?;
+            let range = moved_back(&named.range, lead.len())?;
+            Some(Named { range, ..named })
         })
     }
 
@@ -463,6 +477,23 @@ async fn rest_at(
     let named = completion.update(cx, |it, cx| it.find_name(offset, cx))?;
     let named = named.await;
     completion.update(cx, |completion, cx| completion.show_card(named, cx))
+}
+
+/// As it is in the text without its lead. `None` for what would change the lead.
+fn after_lead(suggestion: Suggestion, lead: &str) -> Option<Suggestion> {
+    let replaces = moved_back(&suggestion.inserts.replaces, lead.len())?;
+    let inserts = Insertion {
+        replaces,
+        ..suggestion.inserts
+    };
+    Some(Suggestion {
+        inserts,
+        ..suggestion
+    })
+}
+
+fn moved_back(range: &Range<usize>, by: usize) -> Option<Range<usize>> {
+    Some(range.start.checked_sub(by)?..range.end.checked_sub(by)?)
 }
 
 fn holds(range: &Range<usize>, offset: usize) -> bool {

@@ -107,7 +107,7 @@ People and agents take the same path with different gates:
   | Exact counts | With the first count | One count at a time |
   | Previews and edits | With the first of them | One at a time |
 
-  So labels wait for none of the others, the catalog does not wait for a slow page, and nothing but another count waits for a count. A preview may wait for an edit, and that counts towards its 3 seconds.
+  So labels wait for none of the others, the catalog does not wait for a slow page and neither does an edit, and nothing but another count waits for a count. A preview may wait for an edit, and that counts towards its 3 seconds.
 - Dropping a call on one of the last four cancels its statement and closes its connection, because a late cancel could stop whatever ran there next. So does running out of time or memory, and any failed preview or edit. Closing the session does the same, once the call is polled again. The next call opens a new connection once the old one is closed, or after 15 seconds. A call that is dropped while its connection opens can leave a sixth one for a moment.
 - Catalog calls, pages and counts read in read-only transactions. Each call has 30 seconds, and a page or a count waits for its turn within them. Each transaction has 64 MiB. A lookup for a label has 10 seconds, on the server too, so one that was dropped does not hold up the next.
 - `Session::browse` and `Session::count` are given no gate, and both can run functions that a read-only transaction does not stop, such as `pg_terminate_backend`. So each is labelled in the transaction it runs in, and only a `Read` is sent. Views that call a function which may change data, and tables with a column whose type does, cannot be opened. The error says why, and that a query in a tab still can.

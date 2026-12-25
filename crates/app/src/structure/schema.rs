@@ -1,6 +1,7 @@
 use std::ops::Range;
 
 use datawicket_core::{
+    browse::{Condition, Test},
     catalog::{Field, Index, IndexKey, MixedTypes, ObjectDetail, ObjectRef, PathKind, TypeShare},
     value::Value,
 };
@@ -36,7 +37,9 @@ pub struct Warning {
     pub message: SharedString,
     /// Where the message has code in it.
     pub condition: Range<usize>,
-    pub mixed: MixedTypes,
+    /// The documents that a search for the usual type misses. `None` when no query can name the
+    /// field.
+    pub missed: Option<Condition>,
 }
 
 /// How far an index helps to find documents by one field.
@@ -82,10 +85,13 @@ fn schema_field(field: &Field, detail: &ObjectDetail) -> SchemaField {
         types: types(&field.types).into(),
         warning: field.mixed.as_ref().map(|mixed| {
             let name = match field.path_kind {
-                PathKind::OneField => in_query.as_deref().and_then(shell_name),
+                PathKind::OneField => in_query.as_deref(),
                 PathKind::MergedNames => None,
             };
-            warning(mixed, (field, name))
+            Warning {
+                missed: name.map(|_| of_types(&mixed.others, &field.path)),
+                ..warning(mixed, (field, name.and_then(shell_name)))
+            }
         }),
         presence: field.presence,
         examples: examples(field).into(),
@@ -160,7 +166,19 @@ fn warning(mixed: &MixedTypes, (field, name): (&Field, Option<SharedString>)) ->
         title: title.into(),
         message: format!("{before}{condition} skips them.").into(),
         condition: code,
-        mixed: mixed.clone(),
+        missed: None,
+    }
+}
+
+fn of_types(types: &[String], path: &[String]) -> Condition {
+    let types = types.iter().flat_map(|name| match name.as_str() {
+        // It stands for both.
+        "string" => vec!["string".to_owned(), "symbol".to_owned()],
+        _ => vec![name.clone()],
+    });
+    Condition {
+        path: path.to_vec(),
+        test: Test::HasType(types.collect()),
     }
 }
 

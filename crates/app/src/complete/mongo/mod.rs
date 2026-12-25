@@ -23,7 +23,16 @@ mod word;
 
 use std::cell::RefCell;
 
-use self::{catalog::World, offer::best, reader::Reader, shape::Origin, tree::Tree, word::Word};
+use datawicket_core::catalog::ObjectRef;
+
+use self::{
+    catalog::World,
+    offer::{best, quoted},
+    reader::Reader,
+    shape::Origin,
+    tree::Tree,
+    word::Word,
+};
 pub use self::{
     catalog::{Catalog, Samples},
     hints::{Hint, HintRequest, Hints, find_hints},
@@ -80,6 +89,13 @@ pub fn complete(request: CompleteRequest<'_>) -> Answer {
         suggestions: best(offers.list, (word, text), usage),
         unsampled: world.unsampled.into_inner().into_iter().collect(),
     }
+}
+
+/// What comes before a filter for this collection, to look for what fits in the filter. It is never
+/// sent.
+pub fn filter_lead(collection: &ObjectRef) -> Option<String> {
+    let name = quoted(collection.path.last()?);
+    Some(format!("db.getCollection({name}).find("))
 }
 
 fn note(origin: &Origin) -> String {

@@ -5,7 +5,7 @@ mod table;
 
 use std::time::{Duration, Instant};
 
-use datawicket_core::catalog::{CompletionData, CompletionObject};
+use datawicket_core::catalog::{CompletionData, CompletionObject, ObjectKind, ObjectRef};
 
 use super::*;
 use crate::complete::{
@@ -74,6 +74,20 @@ fn among_tables_of_other_schemas_the_shortest_name_goes_first() {
     });
     let labels: Vec<_> = found.iter().map(|it| &*it.label).collect();
     assert_eq!(labels, ["sales_long.a", "sales.orders"]);
+}
+
+#[test]
+fn a_condition_is_completed_with_the_columns_of_its_table() {
+    let of = |path: &[&str]| {
+        condition_lead(&ObjectRef {
+            kind: ObjectKind::Table,
+            path: path.iter().map(|it| (*it).to_owned()).collect(),
+        })
+    };
+    let lead = of(&["shop", "public", "orders"]).unwrap();
+    assert_eq!(labels(&format!("{lead}st‸"))[..2], ["status", "store_id"]);
+    let quoted = of(&["shop", "public", "Order Lines"]).unwrap();
+    assert!(quoted.contains(r#"public."Order Lines""#));
 }
 
 #[test]

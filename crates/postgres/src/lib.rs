@@ -6,6 +6,7 @@ mod edits;
 mod encode;
 mod engine;
 mod error;
+mod json;
 mod outbox;
 mod preview;
 mod reader;
@@ -26,4 +27,5 @@ mod url;
 mod integration;
 
 pub use engine::PostgresEngine;
+pub use json::{NotJson, check_json};
 pub use tree::{written_name, written_text};

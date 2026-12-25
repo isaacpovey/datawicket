@@ -1,18 +1,16 @@
 use datawicket_core::{connection::Environment, engine::Language};
 use datawicket_ui::{
-    ActiveTokens, Availability, Button, ButtonKind, EmptyState, ErrorState, Icon, IconName,
-    SegmentedControl,
+    ActiveTokens, Availability, Button, ButtonKind, EmptyState, Icon, IconName, SegmentedControl,
 };
 use gpui::{
     AnyElement, App, Context, Div, Entity, FontFeatures, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder, px, relative,
+    ParentElement, Render, SharedString, Styled, Window, div, prelude::FluentBuilder, px, relative,
 };
 use gpui_component::input::Editor;
 
 use super::{
-    Copying, SearchBox, Structure, WaitsFor, content::Page, keys::LIST, listing::Listing,
-    trouble::Trouble,
+    Copying, Page, Remedy, SearchBox, Segment, ShowRows, Structure, WaitsFor, keys::LIST, pages,
+    segments, trouble_view,
 };
 use crate::{
     actions::{CopyAsSql, Find, Refresh, with_shortcut},
@@ -81,7 +79,7 @@ impl Structure {
             .px(px(16.))
             .border_b_1()
             .border_color(tokens.line)
-            .children(self.page_control(cx))
+            .children(self.segments(cx))
             .child(quiet().flex_1().children(size))
             .children(self.search_field(cx))
             .children(self.note().map(|note| quiet().child(note)))
@@ -89,21 +87,18 @@ impl Structure {
             .child(self.load_button(window, cx))
     }
 
-    /// Only when there is something to choose between.
-    fn page_control(&self, cx: &mut Context<Self>) -> Option<SegmentedControl<Page>> {
-        let Listing { content, page, .. } = self.shown.as_ref()?;
-        if content.pages.len() < 2 {
-            return None;
-        }
-        let control = SegmentedControl::new("pages", *page);
-        let control = content.pages.iter().fold(control, |control, page| {
-            control.segment(*page, page.label())
+    fn segments(&self, cx: &mut Context<Self>) -> Option<SegmentedControl<Segment>> {
+        let kind = self.object.kind;
+        let (known, page) = match &self.shown {
+            Some(shown) => (shown.content.pages.clone(), Some(shown.page)),
+            None => (pages(kind, None), self.wanted),
+        };
+        let selected = Segment::Page(page.or_else(|| known.first().copied())?);
+        let turn = cx.listener(|view, segment: &Segment, window, cx| match segment {
+            Segment::Rows => cx.emit(ShowRows(Vec::new())),
+            Segment::Page(page) => view.turn_to(*page, (window, cx)),
         });
-        Some(
-            control.on_select(cx.listener(|view, page: &Page, window, cx| {
-                view.turn_to(*page, (window, cx));
-            })),
-        )
+        segments((kind, &known, selected), turn)
     }
 
     fn search_field(&self, cx: &App) -> Option<Div> {
@@ -168,35 +163,6 @@ impl Structure {
             .on_click(cx.listener(|view, _, window, cx| view.load((window, cx))))
     }
 
-    fn trouble(
-        &self,
-        (id, trouble): (&'static str, &Trouble),
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let Trouble {
-            title,
-            message,
-            severity,
-            remedy,
-        } = trouble.clone();
-        let state = ErrorState::new(title, message).severity(severity);
-        let state = match remedy {
-            Some(remedy) => {
-                let button = Button::new(remedy.label());
-                state.action(button.on_click(cx.listener(move |view, _, window, cx| {
-                    view.put_right(&remedy, (window, cx));
-                })))
-            }
-            None => state,
-        };
-        let place = div().id(id).flex_none().max_h(px(200.));
-        place
-            .overflow_y_scroll()
-            .p(px(12.))
-            .child(state)
-            .into_any_element()
-    }
-
     fn body(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(shown) = &self.shown else {
             let words = self.visible_wait().map(words_for);
@@ -242,7 +208,12 @@ impl Render for Structure {
         let troubles = [("trouble", &self.trouble), ("not-copied", &self.not_copied)];
         let troubles: Vec<_> = troubles
             .into_iter()
-            .filter_map(|(id, trouble)| Some(self.trouble((id, trouble.as_ref()?), cx)))
+            .filter_map(|(id, trouble)| {
+                let put_right = cx.listener(|view, remedy: &Remedy, window, cx| {
+                    view.put_right(remedy, (window, cx));
+                });
+                Some(trouble_view((id, trouble.as_ref()?), put_right))
+            })
             .collect();
         div()
             .on_action(cx.listener(|view, _: &SelectPrevious, _, cx| {

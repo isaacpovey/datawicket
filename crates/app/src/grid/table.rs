@@ -1,17 +1,18 @@
 use std::{mem, sync::Arc};
 
 use datawicket_core::{engine::Column, value::Value};
-use datawicket_ui::{ActiveTokens, code_text};
+use datawicket_ui::{ActiveTokens, Tokens, code_text};
 use gpui::{
-    AnyElement, App, BackgroundExecutor, Context, Div, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Stateful, Styled, Window,
-    div, prelude::FluentBuilder, px, transparent_black,
+    AnyElement, AnyView, App, BackgroundExecutor, Context, Div, EventEmitter, FontWeight,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement,
+    Pixels, Stateful, Styled, Window, div, prelude::FluentBuilder, px, transparent_black,
 };
 use gpui_component::table::{Column as TableColumn, TableDelegate, TableState};
 
 use super::{
-    Nested,
+    GridEvent, HeaderClick, Nested,
     format::{Cells, Row},
+    marks::{Marks, Paint},
     selection::{CellAt, GridSize, Reach, Selection, Span},
     text::{Alignment, alignment, nested_text, one_line},
     widths::{CELL_PADDING, NARROWEST, fitted_widths, has_enough_rows, row_number_width},
@@ -25,6 +26,10 @@ pub struct Rows {
     pub columns: Arc<Vec<Column>>,
     pub rows: Arc<Vec<Row>>,
     pub selection: Option<Selection>,
+    pub marks: Marks,
+    /// Stands in the place of a cell.
+    pub editor: Option<(CellAt, AnyView)>,
+    pub header_click: HeaderClick,
     nested: Nested,
     widths: Vec<Pixels>,
     /// `None` until a column has a value that is not null.
@@ -62,6 +67,9 @@ impl Rows {
             columns: Arc::new(columns),
             rows: Arc::default(),
             selection: None,
+            marks: Marks::default(),
+            editor: None,
+            header_click: HeaderClick::Selects,
             sizing: Sizing::FollowsRows,
             pointer: Pointer::Idle,
             background,
@@ -90,6 +98,14 @@ impl Rows {
             Sizing::Settled if numbers == row_number_width(self.rows.len()) => Widths::Same,
             Sizing::Settled => Widths::Changed,
         }
+    }
+
+    /// The widths stay. What was selected starts at `selected` now, or is selected no more.
+    pub fn change(&mut self, (change, selected): (impl FnOnce(&mut Vec<Row>), Option<usize>)) {
+        change(Arc::make_mut(&mut self.rows));
+        let size = self.size();
+        let moved = self.selection.zip(selected);
+        self.selection = moved.and_then(|(it, row)| it.moved_to(row).within(size));
     }
 
     /// Keeps the widths somebody chose, also when more rows come.
@@ -151,6 +167,29 @@ impl Rows {
             .is_some_and(|selection| selection.block(self.size()).contains(cell))
     }
 
+    /// The cell with its value, in the colours of what happened to it.
+    fn painted(&self, cell: CellAt, (place, tokens): (Div, &Tokens)) -> Div {
+        let value = self.rows[cell.row].get(cell.column).unwrap_or(&Value::Null);
+        let paint = self.marks.paint(cell);
+        let text = code_text(nested_text(value, self.nested)).truncate();
+        let text = match (value_look(value), paint.colors(tokens)) {
+            (Look::Null, None) => text.italic().text_color(tokens.dim),
+            (Look::Null, Some((color, _))) => text.italic().text_color(color),
+            (Look::Plain, Some((color, _))) => text.text_color(color),
+            (Look::Plain, None) if self.marks.links.contains(&cell.column) => {
+                text.text_color(tokens.accent)
+            }
+            (Look::Plain, None) => text,
+        };
+        let background = match self.is_selected(cell) {
+            true => Some(tokens.accent_background),
+            false => paint.colors(tokens).map(|(_, background)| background),
+        };
+        place
+            .when_some(background, Styled::bg)
+            .child(text.when(paint == Paint::Deleted, Styled::line_through))
+    }
+
     fn row_number(&self, row: usize, cx: &mut Context<TableState<Self>>) -> AnyElement {
         let tokens = cx.tokens();
         let block = self.selection.map(|selection| selection.block(self.size()));
@@ -164,10 +203,12 @@ impl Rows {
                 tokens.dim
             })
             .bg(tokens.background)
-            .child(code_text((row + 1).to_string()).text_size(px(11.5)))
+            .child(code_text(self.marks.row_number(row)).text_size(px(11.5)))
             .into_any_element()
     }
 }
+
+impl EventEmitter<GridEvent> for TableState<Rows> {}
 
 /// Freeing millions of values takes longer than a frame.
 impl Drop for Rows {
@@ -177,9 +218,21 @@ impl Drop for Rows {
     }
 }
 
-/// Fills its place, and takes part in selecting with the mouse.
+/// Fills its place.
+fn cell_box(tokens: &Tokens) -> Div {
+    div()
+        .size_full()
+        .px(CELL_PADDING)
+        .border_r_1()
+        .border_b_1()
+        .border_color(tokens.line)
+        .flex_none()
+        .truncate()
+        .line_height(px(28.))
+}
+
+/// Takes part in selecting with the mouse.
 fn selectable_cell(pressed: Selection, cx: &mut Context<TableState<Rows>>) -> Div {
-    let line = cx.tokens().line;
     let on_press = cx.listener(move |table, event: &MouseDownEvent, _, cx| {
         let reach = if event.modifiers.shift {
             Reach::Extend
@@ -198,20 +251,21 @@ fn selectable_cell(pressed: Selection, cx: &mut Context<TableState<Rows>>) -> Di
             cx.notify();
         }
     });
-    div()
-        .size_full()
-        .px(CELL_PADDING)
-        .border_r_1()
-        .border_b_1()
-        .border_color(line)
-        .flex_none()
-        .truncate()
-        .line_height(px(28.))
+    cell_box(cx.tokens())
         .on_mouse_down(MouseButton::Left, on_press)
         .on_mouse_move(on_drag)
 }
 
 impl TableDelegate for Rows {
+    fn has_more(&self, _: &App) -> bool {
+        true
+    }
+
+    /// Whoever listens knows whether there is more.
+    fn load_more(&mut self, _: &mut Window, cx: &mut Context<TableState<Self>>) {
+        cx.emit(GridEvent::NearEnd);
+    }
+
     fn columns_count(&self, _: &App) -> usize {
         self.columns.len() + ROW_NUMBERS
     }
@@ -252,7 +306,15 @@ impl TableDelegate for Rows {
         };
         let Column { name, type_name } = &self.columns[column];
         let cell = CellAt { row: 0, column };
-        selectable_cell(Selection::new(Span::Columns, cell), cx)
+        let place = match self.header_click {
+            HeaderClick::Selects => selectable_cell(Selection::new(Span::Columns, cell), cx),
+            HeaderClick::Sorts => cell_box(tokens).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |_, _, _, cx| cx.emit(GridEvent::SortBy(column))),
+            ),
+        };
+        let sorted = self.marks.sorted.filter(|sorted| sorted.column == column);
+        place
             // The table keeps room for a sort icon beside this, which would move the line.
             .absolute()
             .inset_0()
@@ -270,12 +332,17 @@ impl TableDelegate for Rows {
                     .font_weight(FontWeight::MEDIUM)
                     .child(one_line(name)),
             )
-            .child(
-                code_text(type_name.clone())
+            // The arrow takes the room of the type, so that the name stays whole.
+            .child(match sorted {
+                Some(sorted) => div()
+                    .flex_none()
+                    .text_color(tokens.muted)
+                    .child(sorted.direction.arrow()),
+                None => code_text(type_name.clone())
                     .flex_none()
                     .text_size(px(11.5))
                     .text_color(tokens.dim),
-            )
+            })
             .into_any_element()
     }
 
@@ -315,21 +382,28 @@ impl TableDelegate for Rows {
         let Some(column) = position.checked_sub(ROW_NUMBERS) else {
             return self.row_number(row, cx);
         };
-        let tokens = cx.tokens();
         let cell = CellAt { row, column };
-        let value = self.rows[row].get(column).unwrap_or(&Value::Null);
-        let text = code_text(nested_text(value, self.nested));
-        let text = match value_look(value) {
-            Look::Null => text.italic().text_color(tokens.dim),
-            Look::Plain => text,
-        };
+        if let Some((_, editor)) = self.editor.as_ref().filter(|(at, _)| *at == cell) {
+            return cell_box(cx.tokens())
+                .px_0()
+                .child(editor.clone())
+                .into_any_element();
+        }
         selectable_cell(Selection::new(Span::Cells, cell), cx)
-            .when(self.is_selected(cell), |place| {
-                place.bg(tokens.accent_background)
-            })
             .when(self.alignment(column) == Alignment::End, |place| {
                 place.text_right()
             })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |table, event: &MouseDownEvent, _, cx| {
+                    let leads = table.delegate().marks.links.contains(&column);
+                    match event.click_count {
+                        1 if leads && event.modifiers.platform => cx.emit(GridEvent::Follow(cell)),
+                        2 => cx.emit(GridEvent::Edit),
+                        _ => {}
+                    }
+                }),
+            )
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |table, _, _, cx| {
@@ -337,7 +411,7 @@ impl TableDelegate for Rows {
                     cx.notify();
                 }),
             )
-            .child(text.truncate())
+            .map(|place| self.painted(cell, (place, cx.tokens())))
             .into_any_element()
     }
 }

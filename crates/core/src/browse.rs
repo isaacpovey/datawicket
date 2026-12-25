@@ -28,6 +28,9 @@ pub struct PageKey(pub Vec<Value>);
 pub struct Page {
     pub content: PageContent,
     pub next: Option<PageKey>,
+    /// What rows are sorted by when a request says nothing about it. Of a key with several parts
+    /// only the first. `None` when they come in no order.
+    pub order_at_first: Option<Sort>,
 }
 
 #[derive(Debug, Clone)]

@@ -86,6 +86,34 @@ impl Selection {
         Self { head, ..self }
     }
 
+    /// As large as before, with its first row here.
+    pub fn moved_to(self, row: usize) -> Self {
+        let first = self.anchor.row.min(self.head.row);
+        let moved = |cell: CellAt| CellAt {
+            row: cell.row - first + row,
+            ..cell
+        };
+        Self {
+            anchor: moved(self.anchor),
+            head: moved(self.head),
+            ..self
+        }
+    }
+
+    /// `None` when nothing is left to select.
+    pub fn within(self, size: GridSize) -> Option<Self> {
+        let last = last_cell(size);
+        let fitted = |cell: CellAt| CellAt {
+            row: cell.row.min(last.row),
+            column: cell.column.min(last.column),
+        };
+        (size.rows > 0 && size.columns > 0).then(|| Self {
+            span: self.span,
+            anchor: fitted(self.anchor),
+            head: fitted(self.head),
+        })
+    }
+
     /// The cell the keyboard acts on, and whose row the details panel shows.
     pub fn head(self) -> CellAt {
         self.head
@@ -207,5 +235,15 @@ mod tests {
         assert_eq!(extended.block(SIZE), block(10..12, 1..3));
         let moved = extended.stepped((Step::Down, Reach::Move), SIZE);
         assert_eq!(moved, Selection::new(Span::Cells, at(12, 1)));
+    }
+
+    #[test]
+    fn a_selection_is_cut_to_the_rows_that_are_left() {
+        let at = |row, column| CellAt { row, column };
+        let selection = Selection::new(Span::Cells, at(2, 1)).extended_to(at(9, 3));
+        let size = |rows| GridSize { rows, columns: 3 };
+        let fitted = selection.within(size(5)).unwrap();
+        assert_eq!((fitted.anchor, fitted.head), (at(2, 1), at(4, 2)));
+        assert_eq!(selection.within(size(0)), None);
     }
 }

@@ -1,7 +1,7 @@
 use datawicket_core::{
     catalog::{
-        CatalogObject, CompletionData, ObjectDetail, ObjectKind, ObjectRef, Relation,
-        RelationSource,
+        CatalogObject, CompletionData, Field, ObjectDetail, ObjectKind, ObjectRef, PathKind,
+        Relation, RelationSource,
     },
     connection::{Connection, EngineId},
 };
@@ -28,9 +28,9 @@ fn function() -> CatalogObject {
 impl Opened<'_> {
     /// The objects that have a tab, and which tab is in front.
     fn structures(&mut self) -> (Vec<String>, usize) {
-        self.shell.read_with(self.cx, |shell, _| {
+        self.shell.read_with(self.cx, |shell, cx| {
             let names = shell.tabs.iter().filter_map(|tab| match &tab.purpose {
-                Purpose::Structure(_, object) => object.path.last().cloned(),
+                Purpose::Object(tab) => tab.read(cx).subject().1.path.last().cloned(),
                 Purpose::Work(_) | Purpose::Form(_) | Purpose::Page(_) => None,
             });
             (names.collect(), shell.tabs.active_position())
@@ -38,7 +38,7 @@ impl Opened<'_> {
     }
 
     #[track_caller]
-    fn wait_for_structures(&mut self, expected: (&[&str], usize)) {
+    pub fn wait_for_structures(&mut self, expected: (&[&str], usize)) {
         let names = expected.0.iter().map(|it| (*it).to_owned()).collect();
         self.wait_for(Self::structures, &(names, expected.1));
     }
@@ -125,7 +125,7 @@ fn a_view_opens_from_the_menu_of_its_row(cx: &mut TestAppContext) {
     *it.database.details.lock().unwrap() = vec![detail(totals.object, vec![])];
     it.cx.simulate_keystrokes("down enter");
     it.wait_for_rows(&["shop*", "- order_totals"]);
-    for keys in ["down", "shift-f10", "down", "enter"] {
+    for keys in ["down", "shift-f10", "down", "down", "enter"] {
         it.cx.simulate_keystrokes(keys);
         it.cx.run_until_parked();
     }
@@ -135,8 +135,10 @@ fn a_view_opens_from_the_menu_of_its_row(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_click_on_a_linked_table_opens_it(cx: &mut TestAppContext) {
     let mut it = open_shop(cx);
-    *it.database.details.lock().unwrap() =
-        vec![detail(table("orders").object, vec![to_customers()])];
+    *it.database.details.lock().unwrap() = vec![detail(
+        table("orders").object,
+        vec![to_customers("customer_id")],
+    )];
     it.cx.simulate_keystrokes("down down alt-enter");
     it.wait_for_structures((&["orders"], 0));
     let is_described = |it: &mut Opened<'_>| it.database.described.lock().unwrap().len();
@@ -155,12 +157,12 @@ fn a_click_on_a_linked_table_opens_it(cx: &mut TestAppContext) {
     );
 }
 
-fn to_customers() -> Relation {
+pub(super) fn to_customers(field: &str) -> Relation {
     Relation {
         name: "orders_customer_id_fkey".to_owned(),
         source: RelationSource::Declared,
         from: table("orders").object,
-        from_fields: vec!["customer_id".to_owned()],
+        from_fields: vec![field.to_owned()],
         to: table("customers").object,
         to_fields: vec!["id".to_owned()],
     }
@@ -177,6 +179,28 @@ fn detail(object: ObjectRef, relations: Vec<Relation>) -> ObjectDetail {
         relations,
         constraints: vec![],
         sampled_documents: None,
+    }
+}
+
+/// Of rows that can be changed.
+pub(super) fn with_key(object: ObjectRef) -> ObjectDetail {
+    let field = |name: &str| Field {
+        path: vec![name.to_owned()],
+        types: vec![],
+        nullable: true,
+        default: None,
+        in_primary_key: name == "id",
+        presence: 1.,
+        path_kind: PathKind::OneField,
+        mixed: None,
+        examples: vec![],
+        range: None,
+        allowed_values: vec![],
+        comment: None,
+    };
+    ObjectDetail {
+        fields: ["id", "note"].map(field).to_vec(),
+        ..detail(object, vec![])
     }
 }
 

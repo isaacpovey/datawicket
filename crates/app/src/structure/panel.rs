@@ -1,6 +1,6 @@
 //! What stands beside the list, in the details panel of the window.
 
-use datawicket_core::catalog::ObjectRef;
+use datawicket_core::{browse::Test, catalog::ObjectRef};
 use datawicket_ui::{
     ActiveTokens, Button, ButtonKind, EmptyState, KeyValueList, Tokens, code_text,
 };
@@ -13,7 +13,7 @@ use gpui::{
 use gpui_component::ActiveTheme;
 
 use super::{
-    Structure,
+    ShowRows, Structure,
     content::{ConstraintFacts, Fields, Page},
     diagram_view::drawn,
     facts::{IndexFacts, UseCount, never_used},
@@ -30,7 +30,7 @@ pub fn rows(constraints: usize) -> usize {
 }
 
 impl Structure {
-    pub(super) fn details(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub fn details(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let shown = self.shown.as_ref()?;
         match shown.page {
             Page::Structure => Some(self.relations(cx)),
@@ -75,6 +75,8 @@ impl Structure {
         };
         let (field, tokens) = (fields.get(at)?, cx.tokens());
         let linked = field.points_to.as_ref().map(|to| self.link(to, cx));
+        let warned = field.warning.as_ref();
+        let warned = warned.map(|it| warning(it, (tokens, cx.theme().mono_font_family.clone())));
         let indexes = shown.content.indexes();
         let no_index = match shown.content.indexes {
             Some(_) => "None",
@@ -92,11 +94,8 @@ impl Structure {
                         .flex_col()
                         .gap(px(6.))
                         .child(code_text(field.full_name.clone()).font_weight(FontWeight::SEMIBOLD))
-                        .children(
-                            field.warning.as_ref().map(|it| {
-                                warning(it, (tokens, cx.theme().mono_font_family.clone()))
-                            }),
-                        ),
+                        .children(warned)
+                        .children(find_button(field, cx)),
                 )
                 .child(
                     div()
@@ -128,6 +127,24 @@ impl Structure {
         ))
         .kind(ButtonKind::Plain)
         .on_click(cx.listener(move |view, _, _, cx| view.open(object.clone(), cx)))
+    }
+}
+
+/// Shows the documents that the warning is about.
+fn find_button(field: &SchemaField, cx: &Context<Structure>) -> Option<Div> {
+    let missed = field.warning.as_ref()?.missed.clone()?;
+    let find = Button::new(find_label(&missed.test)).on_click(cx.listener(move |_, _, _, cx| {
+        cx.emit(ShowRows(vec![missed.clone()]));
+    }));
+    Some(div().flex().pt(px(6.)).child(find))
+}
+
+/// Names a type only when nothing else is found.
+fn find_label(test: &Test) -> &'static str {
+    let is_text = |name: &String| matches!(name.as_str(), "string" | "symbol");
+    match test {
+        Test::HasType(types) if types.iter().all(is_text) => "Find the string values",
+        Test::HasType(_) | Test::Is(_) | Test::IsNot(_) => "Find these values",
     }
 }
 
@@ -239,4 +256,21 @@ fn warning(warning: &Warning, (tokens, code_font): (&Tokens, SharedString)) -> D
         .text_color(tokens.muted)
         .line_height(px(20.))
         .child(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_button_names_what_it_finds() {
+        for (types, expected) in [
+            (&["string", "symbol"][..], "Find the string values"),
+            (&["string", "symbol", "bool"], "Find these values"),
+            (&["bool"], "Find these values"),
+        ] {
+            let types = types.iter().map(|it| (*it).to_owned()).collect();
+            assert_eq!(find_label(&Test::HasType(types)), expected);
+        }
+    }
 }

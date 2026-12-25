@@ -5,6 +5,7 @@ mod format;
 mod json;
 mod json_view;
 mod keys;
+mod marks;
 mod selection;
 mod table;
 #[cfg(test)]
@@ -12,29 +13,33 @@ mod tests;
 mod text;
 mod widths;
 
+use std::rc::Rc;
+
 use datawicket_core::{engine::Column, value::Value};
 use datawicket_ui::ActiveTokens;
 use gpui::{
-    AnyElement, App, AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, Global,
-    InteractiveElement, IntoElement, ParentElement, Render, ScrollStrategy, Styled, Subscription,
-    Task, UniformListScrollHandle, Window, div, px,
+    AnyElement, AnyView, App, AppContext, ClipboardItem, Context, Entity, EventEmitter,
+    FocusHandle, Focusable, Global, InteractiveElement, IntoElement, ParentElement, Render,
+    ScrollStrategy, Styled, Subscription, Task, UniformListScrollHandle, Window, div, px,
 };
 use gpui_component::{
     FocusableExt, Sizable, Size,
-    menu::{ContextMenuExt, ShowContextMenu},
+    menu::{ContextMenuExt, PopupMenu, ShowContextMenu},
     table::{DataTable, TableEvent, TableState},
 };
 
 pub use self::{
     details::{Details, field},
-    format::{Csv, Formats, Json, RowFormat, RowOf, TabSeparated, is_no_value, no_value},
+    format::{Csv, Formats, Json, Row, RowFormat, RowOf, TabSeparated, is_no_value, no_value},
     keys::{SelectEverything, shortcuts},
-    text::{cell_text, one_line, visible},
+    marks::{Direction, Marks, Paint, RowMark, Sorted},
+    selection::{Block, CellAt},
+    text::{cell_text, full_text, one_line, visible},
 };
 use self::{
     format::Cells,
     keys::{CopyIn, StepSelection, copy_menu},
-    selection::{CellAt, Selection, Span},
+    selection::{Selection, Span},
     table::{ROW_NUMBERS, Rows, Widths},
 };
 use crate::actions::{CopyCells, CopyCellsAs, OpenRow, ShowDetails};
@@ -52,6 +57,30 @@ pub struct LatestCopy {
 
 impl Global for LatestCopy {}
 
+/// What a click on the name of a column does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeaderClick {
+    Selects,
+    Sorts,
+}
+
+/// For whoever owns the grid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GridEvent {
+    /// The last rows are about to come into view.
+    NearEnd,
+    SortBy(usize),
+    /// Goes where the value of this cell leads.
+    Follow(CellAt),
+    /// Changes the cell with the keyboard.
+    Edit,
+}
+
+impl EventEmitter<GridEvent> for Grid {}
+
+/// Adds the owner's own entries to the menu of the cells.
+pub type MoreInMenu = Rc<dyn Fn(PopupMenu, &App) -> PopupMenu>;
+
 pub struct Grid {
     table: Entity<TableState<Rows>>,
     formats: Formats,
@@ -60,7 +89,8 @@ pub struct Grid {
     json_scroll: UniformListScrollHandle,
     json_focus: FocusHandle,
     details: Details,
-    _dragged: Subscription,
+    more_in_menu: Option<MoreInMenu>,
+    _table_events: [Subscription; 2],
 }
 
 pub struct GridSetup {
@@ -98,6 +128,7 @@ impl Grid {
                 table.update(cx, |table, _| table.delegate_mut().keep_widths(widths));
             }
         });
+        let told = cx.subscribe(&table, |_, _, event: &GridEvent, cx| cx.emit(*event));
         Self {
             table,
             formats: setup.formats,
@@ -106,8 +137,81 @@ impl Grid {
             json_scroll: UniformListScrollHandle::new(),
             json_focus: cx.focus_handle().tab_stop(true),
             details: Details::default(),
-            _dragged: dragged,
+            more_in_menu: None,
+            _table_events: [dragged, told],
         }
+    }
+
+    pub fn sorting_by_header(self, cx: &mut Context<Self>) -> Self {
+        self.table.update(cx, |table, _| {
+            table.delegate_mut().header_click = HeaderClick::Sorts;
+        });
+        self
+    }
+
+    pub fn add_to_menu(&mut self, more: MoreInMenu) {
+        self.more_in_menu = Some(more);
+    }
+
+    pub fn mark(&mut self, marks: Marks, cx: &mut Context<Self>) {
+        self.update_rows(cx, |rows| rows.marks = marks);
+    }
+
+    /// Puts something in the place of a cell, or takes it away again.
+    pub fn edit_in(&mut self, editor: Option<(CellAt, AnyView)>, cx: &mut Context<Self>) {
+        self.update_rows(cx, |rows| rows.editor = editor);
+    }
+
+    /// Whoever changes them says at which row what is selected starts now, if it is still there.
+    pub fn change_rows(
+        &mut self,
+        change: (impl FnOnce(&mut Vec<Row>), Option<usize>),
+        cx: &mut Context<Self>,
+    ) {
+        self.update_rows(cx, |rows| rows.change(change));
+    }
+
+    fn update_rows(&self, cx: &mut Context<Self>, update: impl FnOnce(&mut Rows)) {
+        self.table.update(cx, |table, cx| {
+            update(table.delegate_mut());
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub fn row<'a>(&self, position: usize, cx: &'a App) -> Option<&'a Row> {
+        self.rows(cx).rows.get(position)
+    }
+
+    pub fn columns<'a>(&self, cx: &'a App) -> &'a [Column] {
+        &self.rows(cx).columns
+    }
+
+    /// What is selected, and the cell in it that the keyboard acts on.
+    pub fn selected(&self, cx: &App) -> Option<(Block, CellAt)> {
+        let rows = self.rows(cx);
+        let selection = rows.selection?;
+        Some((selection.block(rows.size()), selection.head()))
+    }
+
+    /// With nothing selected.
+    pub fn go_to_top(&mut self, cx: &mut Context<Self>) {
+        self.update_rows(cx, |rows| rows.selection = None);
+        let scroll = &self.table.read(cx).vertical_scroll_handle;
+        scroll.scroll_to_item(0, ScrollStrategy::Top);
+    }
+
+    pub fn select(&mut self, cell: CellAt, cx: &mut Context<Self>) {
+        self.table.update(cx, |table, cx| {
+            let rows = table.delegate_mut();
+            rows.selection = Selection::new(Span::Cells, cell).within(rows.size());
+            table
+                .vertical_scroll_handle
+                .scroll_to_item(cell.row, ScrollStrategy::Nearest);
+            table.scroll_to_col(cell.column + ROW_NUMBERS, cx);
+            cx.notify();
+        });
+        cx.notify();
     }
 
     /// What is on screen stays where it is.
@@ -211,15 +315,21 @@ impl Focusable for Grid {
 }
 
 impl Render for Grid {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // What is typed in an editor must not act on cells.
+        let is_typing = self.rows(cx).editor.is_some() && !self.focus_handle(cx).is_focused(window);
         let formats = self.formats;
+        let more = self.more_in_menu.clone();
         let release = cx.listener(|grid, _, _, cx| {
             grid.table
                 .update(cx, |table, _| table.delegate_mut().release());
         });
         div()
             .size_full()
-            .key_context("Grid")
+            .key_context(match is_typing {
+                true => "GridWithEditor",
+                false => "Grid",
+            })
             .bg(cx.tokens().background)
             .on_action(cx.listener(|grid, action: &StepSelection, _, cx| grid.step(action, cx)))
             .on_action(cx.listener(|grid, _: &SelectEverything, _, cx| grid.select_everything(cx)))
@@ -237,7 +347,13 @@ impl Render for Grid {
                     .id("grid")
                     .size_full()
                     .child(self.content(cx))
-                    .context_menu(move |menu, _, _| copy_menu(menu, formats)),
+                    .context_menu(move |menu, _, cx| {
+                        let menu = copy_menu(menu, formats);
+                        match &more {
+                            Some(more) => more(menu, cx),
+                            None => menu,
+                        }
+                    }),
             )
     }
 }
