@@ -15,6 +15,7 @@ use super::{
     Csv, Grid, GridSetup, Json, Layout, RowFormat, TabSeparated,
     format::Cells,
     keys::StepSelection,
+    marks::{Marks, RowMark},
     selection::{Reach, Step},
     table::{ROW_NUMBERS, Rows},
 };
@@ -387,5 +388,23 @@ fn a_screen_reader_gets_what_a_cell_shows(cx: &mut TestAppContext) {
         let expected = ["1", "no value", "null", "two↵lines"].map(|text| Some(text.into()));
         assert_eq!(labels, expected);
         assert_eq!(table.delegate().row_label(0, cx), Some("Row 1".into()));
+    });
+}
+
+#[gpui::test]
+fn a_screen_reader_gets_what_happened_to_a_cell(cx: &mut TestAppContext) {
+    let it = open_empty(columns(1), cx);
+    it.grid.update(it.cx, |grid, cx| {
+        grid.push(vec![vec![Value::Int32(1)]; 4], cx);
+        let changed = RowMark::Changed(vec![vec![0]]);
+        let marks = Marks {
+            rows: [(0, RowMark::New), (1, changed), (2, RowMark::Deleted)].into(),
+            ..Marks::default()
+        };
+        grid.mark(marks, cx);
+        let table = grid.table.read(cx);
+        let labels = [0, 1, 2, 3].map(|row| table.delegate().cell_label(row, 1, cx));
+        let expected = ["new: 1", "changed: 1", "deleted: 1", "1"];
+        assert_eq!(labels, expected.map(|text| Some(text.into())));
     });
 }
