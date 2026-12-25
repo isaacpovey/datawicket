@@ -4,7 +4,7 @@ use datawicket_core::connection::{HostPort, Route};
 use tempfile::TempDir;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpListener,
+    net::{TcpListener, TcpSocket},
     time::timeout,
 };
 
@@ -72,11 +72,11 @@ async fn gives_up_on_a_server_that_says_nothing() {
 
 #[tokio::test]
 async fn reports_a_host_that_cannot_be_reached() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+    // Bound but not listening, so that no other test can get the port.
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
 
-    let failed = open(port).await;
+    let failed = open(socket.local_addr().unwrap().port()).await;
 
     assert!(matches!(failed, Err(TunnelError::Unreachable { .. })));
 }
