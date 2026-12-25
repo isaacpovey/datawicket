@@ -2,26 +2,114 @@
 
 # DataWicket
 
-A fast macOS database client for Postgres and MongoDB, with safe access for AI agents. Written in Rust with [GPUI](https://www.gpui.rs).
+A macOS client for Postgres and MongoDB. AI agents such as Claude Code, Codex and Cursor can use your databases through it, and you decide what they may run. Written in Rust with [GPUI](https://www.gpui.rs).
 
-> **Status: not usable yet.** The design is done and building is about to start. Follow along in the [issues](https://github.com/isaacpovey/datawicket/issues).
+There is no release yet. You can [build it from source](#build-it) today.
 
-![SQL console design](docs/plan/mockups/01-sql-console.webp)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/sql-console-dark.png">
+  <img src="docs/images/sql-console-light.png" alt="A SQL query on a production connection that is read only, with its ten result rows in a table below">
+</picture>
 
-## What it will do
+The MongoDB playground runs JavaScript and lists every operation that reached the server:
 
-- SQL console for Postgres, and a real JavaScript playground for MongoDB, both with completion from your own schema
-- Table, collection and schema views, with edits you review before saving
-- Password or AWS IAM sign-in, directly or through SSH and AWS SSM
-- Let agents such as Claude Code and Codex query your databases over MCP. You choose which connections each agent can see, and whether reads, changes and high-risk operations are allowed, need approval or are denied
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/playground-dark.png">
+  <img src="docs/images/playground-light.png" alt="A script that finds open carts and loops over them, the documents as a tree, and a list of 51 reads">
+</picture>
 
-![Approval design](docs/plan/mockups/06-approvals.webp)
+An agent asks to change data, and you see the statement, the number of rows and the values before and after:
 
-## Contributing
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/approval-dark.png">
+  <img src="docs/images/approval-light.png" alt="Claude Code wants to update 1,284 rows in orders. Buttons to reject it, to allow reads and changes for one hour, and to run it once on production">
+</picture>
 
-- [Plan](docs/plan/README.md): product, architecture, security and tasks
-- [AGENTS.md](AGENTS.md): the rules for all code here, whoever or whatever writes it
+## Install
+
+Needs macOS 13 or later, on Apple Silicon or Intel.
+
+Once there is a release, it will be on the [releases page](https://github.com/isaacpovey/datawicket/releases) as a disk image: open it and drag DataWicket to Applications. There will be a Homebrew cask too, and this section will say how to install it.
+
+DataWicket does not update itself. It asks GitHub at most once a day whether there is a newer version, and shows a line in the sidebar if there is. GitHub sees your IP address, the name DataWicket and its version, and nothing else is sent.
+
+## Start
+
+1. Press Command-N and paste a Postgres or MongoDB URL, or fill in the fields. Give the connection a name.
+2. Choose Development, Staging or Production. Production connections open read only, and agents get fewer rights there.
+3. Press **Test**, then **Save and open**. If the test fails, it names the step that did.
+4. Click a table in the sidebar to browse it, or press Command-T for a query. Command-Return runs the statement under the cursor, or the whole script in MongoDB.
+5. Command-K finds tables, connections, saved queries and commands.
+
+To let an agent in, see [Connecting agents](docs/connecting-agents.md).
+
+## What it does
+
+**Connect**
+- Postgres and MongoDB, sorted into folders.
+- Sign in with a password, kept in the Keychain, or with AWS IAM: RDS and Aurora for Postgres, `MONGODB-AWS` for Atlas. It uses the profiles in `~/.aws` and can start `aws sso login` for you.
+- An RDS Proxy works, with two limits of its own: a query cannot be cancelled, and a connection with a `search_path` is refused.
+- Reach Postgres directly, over SSH or through AWS SSM. Reach MongoDB directly, or over SSH when it is a single host without TLS.
+- AWS IAM needs TLS with a checked certificate, and does not work over SSH.
+
+**Query**
+- A SQL console with completion from your schema. Rows appear as they arrive, and a query can be cancelled.
+- A MongoDB playground that runs JavaScript as in `mongosh`, with variables, loops and cursors. Fields for completion come from a sample of your documents.
+- History and saved queries.
+
+**Browse and edit**
+- Tables and collections with filters, sorting and links along foreign keys.
+- Edits collect in a bar that shows the exact statements before you save. A save fails if someone else changed the row in the meantime.
+- The structure of a table, a diagram of its relations, and a schema for a collection worked out from a sample.
+
+**Agents**
+- Any agent that can start an MCP server as a command. Each one sees only the connections you tick.
+- For each connection you set reading, changing data and high risk changes to allow, ask or deny. [How that works](docs/connecting-agents.md), and [what it does not protect you from](docs/security.md).
+
+**Not in version 1**
+- Windows, Linux and other databases.
+- Password managers, sync between computers, teams and plugins.
+- Charts, dashboards, schema migrations and import.
+- A chat inside the app, and agents on another computer.
+
+## Build it
+
+You need:
+
+- [rustup](https://rustup.rs). It reads the Rust version from `rust-toolchain.toml`. The `cargo` from Homebrew does not.
+- Xcode, not only its command line tools, because the build compiles Metal shaders.
+
+```sh
+git clone https://github.com/isaacpovey/datawicket.git
+cd datawicket
+cargo build -p datawicket -p datawicket-mcp -p datawicket-js
+DATAWICKET_DEV_SECRETS=1 cargo run -p datawicket
+```
+
+The first build takes several minutes. The first command builds three programs: the app, the one that agents start, and the one that runs MongoDB scripts. `cargo run` alone builds only the app.
+
+`DATAWICKET_DEV_SECRETS=1` keeps passwords in memory instead of in your Keychain, and uses a data file of its own. You type the passwords again after each start. This is a build for development. It lacks some of the protection of a signed release, see [Security](docs/security.md#builds-from-source).
+
+Two sample databases to try it with, if you have Docker:
+
+```sh
+docker compose -f docker/compose.yaml up --wait postgres-18 mongo-8
+```
+
+| | URL |
+|---|---|
+| Postgres 18 | `postgres://shop:shop@localhost:54318/shop` |
+| MongoDB 8 | `mongodb://localhost:27608/activity?directConnection=true` |
+
+`docker compose -f docker/compose.yaml down --volumes` removes them.
+
+## More
+
+- [Connecting agents](docs/connecting-agents.md)
+- [Security](docs/security.md), and [how to report a hole](SECURITY.md)
+- [Contributing](CONTRIBUTING.md), and [how to add a database type](docs/new-database.md)
+- [The plan](docs/plan/README.md): product, architecture and tasks
 
 ## Licence
 
-[GPL-3.0-or-later](LICENSE). You can use DataWicket for anything, including commercial work. If you distribute it or a modified version, you must make the source available under the same licence. Parts will be adapted from other projects; see [NOTICE](NOTICE).
+[GPL-3.0-or-later](LICENSE). You may use DataWicket for anything, including commercial work. If you pass it on, changed or not, you must offer the source under the same licence. [NOTICE](NOTICE) lists the code that came from other projects.
