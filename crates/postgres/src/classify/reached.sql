@@ -64,9 +64,9 @@ resolved_relation as (
     order by candidate.place, candidate.rank
 ),
 -- Casts that apply by themselves, and those to `json`. Functions such as `row_to_json` look for
--- the latter, and the planner calls those functions.
+-- the latter while they run, and the planner calls those functions.
 unwritten_cast as (
-    select pg_cast.castsource as source, target.kind, target.oid, is_json as is_planned
+    select pg_cast.castsource as source, target.kind, target.oid, is_json
     from pg_catalog.pg_cast
     cross join lateral (values
         ('function', 'f', pg_cast.castfunc),
@@ -112,10 +112,11 @@ reached (place, kind, oid, is_planned, is_sure) as (
                 or pg_operator.oprname operator(pg_catalog.=) '||'
             )
         union all
-        -- A value of one of the server's own types may be anywhere, so this belongs to no name.
-        select null, kind, oid, is_planned, false
+        -- These belong to no name. A value of one of the server's own types may be anywhere, and
+        -- nothing says which types a function gets that turns any value into `json`.
+        select null, kind, oid, is_json, false
         from unwritten_cast
-        where source operator(pg_catalog.<) 16384::pg_catalog.oid
+        where is_json or source operator(pg_catalog.<) 16384::pg_catalog.oid
         union all
         -- Sorting, an index and the choice of a partition compare values with functions that no
         -- statement names. The planner does so too.
@@ -247,10 +248,9 @@ reached (place, kind, oid, is_planned, is_sure) as (
             ('operator', ':opno ([0-9]{5,})'),
             ('row_lock', ':hasForUpdate (true)'),
             ('changing', '[{](SQLVALUEFUNCTION|TABLESAMPLECLAUSE) '),
-            -- What a function returns, and what `json_value` and `json_table` do.
-            ('coerced_type', ':(?:funcresulttype|typid) ([0-9]+)'),
-            -- The end tells a cast from reading a field, which has a `:resulttype` too.
-            ('coerced_type', ':resulttype ([0-9]+)(?: :resulttypmod -?[0-9]+)?(?: :resultcollid [0-9]+)? :(?:coerce|coercion)format'),
+            -- Every type that is mentioned: of a constant, a cast, a row, or what a function
+            -- returns. A short number is a basic type, or a kind such as `:jointype 1`.
+            ('coerced_type', ':[a-z_]*(?:type|typeid|typeId|typid) ([0-9]{5,})'),
             -- `json_to_record(…) as (a price)`
             ('coerced_type', ':funccoltypes [(]o ([0-9 ]+)[)]'),
             -- `xmltable`. The end tells it from the columns of a `with` query.
@@ -356,17 +356,23 @@ reached (place, kind, oid, is_planned, is_sure) as (
             and reached.oid operator(pg_catalog.>=) 16384::pg_catalog.oid
             and related.source operator(pg_catalog.=) reached.oid
         union all
-        select unwritten_cast.kind, unwritten_cast.oid, unwritten_cast.is_planned, false
+        -- The parser applies these, and it knows the type of every value.
+        select unwritten_cast.kind, unwritten_cast.oid, false, false
         from unwritten_cast
         where reached.kind operator(pg_catalog.=) any (array['type', 'coerced_type'])
-            and reached.oid operator(pg_catalog.>=) 16384::pg_catalog.oid
             and unwritten_cast.source operator(pg_catalog.=) reached.oid
+            and unwritten_cast.source operator(pg_catalog.>=) 16384::pg_catalog.oid
+            and not is_json
         union all
         select 'function', pg_cast.castfunc, false, true
-        from pg_catalog.pg_cast
+        from pg_catalog.pg_type
+        -- The name of `text[]` is `text`.
+        join pg_catalog.pg_cast on pg_cast.casttarget operator(pg_catalog.=) any (
+            array[pg_type.oid, pg_type.typarray]
+        )
         where reached.kind operator(pg_catalog.=) 'type'
+            and pg_type.oid operator(pg_catalog.=) reached.oid
             and pg_cast.oid operator(pg_catalog.>=) 16384::pg_catalog.oid
-            and pg_cast.casttarget operator(pg_catalog.=) reached.oid
         union all
         -- `quote_literal`, `quote_nullable` and `||` turn any value into text themselves, and
         -- the planner calls all three.
