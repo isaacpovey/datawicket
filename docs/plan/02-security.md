@@ -60,6 +60,8 @@ This takes 5 to 30 ms. The first time macOS sees a certificate it also asks Appl
 
 Development builds have no Developer ID. In debug builds only, step 3 compares the bridge's path with the one next to the app binary, and `DATAWICKET_DEV_LINK_FOLDER` moves the socket.
 
+The app has a second socket, `open-window.sock`, on which a second launch asks the first to open its window. Nothing is sent over it. A program running as you that takes it can only make that second launch end without a window. It stays in the data folder, next to the lock that says which copy is the first, so a launch with another data folder never finds it, and macOS does not clean that folder up as it does the temp folder. The price is that the app does not start when the home folder's path is longer than about 47 bytes. It then says so.
+
 ### Approving an agent
 
 - First tool call from an unknown agent opens the connect sheet: name, who signed it, what started it, which connections it may see. Development connections are ticked; staging and production are not.
