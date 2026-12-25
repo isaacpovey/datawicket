@@ -216,6 +216,16 @@ A MongoDB script runs in its own program, `datawicket-script`, and the app treat
 - **Known limit: such a read can change data twice.** When its run then reaches something that needs approval, the broker thinks that nothing has changed, asks, and starts it again from the beginning.
 - **Known limit: an answer tells a little.** Labelling a statement looks its functions up. So whether an agent is denied or told to wait for the person says whether a function exists and how it is labelled, and so does how fast that comes.
 - **Known limit: counts can be old.** Changes made outside the app are not noticed. The screen shows when each count was made.
+- A count is exact only when the filter cannot answer differently later. The count runs in a read-only transaction and the statement does not, so `where id = 5 or current_setting('transaction_read_only') = 'off'` is counted as one row and changes all. The time counts too, because an agent can wait. Such a count is `WhenCounted`: the screen says that the filter can match other rows when it runs, and the title has no number. That is common and mostly harmless, as with `now()`, so it is not a warning. The planner asks for the same things, so its estimate is `Unknown` when they are anywhere in the statement.
+  - **Postgres:** a function that is not marked `immutable`, one that did not come with the server, `current_timestamp`, `current_user` and the like, a table or view of the server itself, `tablesample`, and a text with the word `now`, `today`, `tomorrow` or `yesterday`, except as the pattern of `like`. In a sub-select, a join, a `with` part, a view or a policy as well. All functions of a name count, so `length(…)` does too, because one of them is `stable`. `o.date` counts as a function only when no table in the statement has such a column, and `(…).date` after an expression and `o.sizes[1].date` always do.
+  - **MongoDB:** `$sampleRate`, and in `$expr` also `$$NOW`, `$$CLUSTER_TIME`, `$$USER_ROLES` and any variable of the server that we do not know, `$rand`, `$createObjectId` and `$createUUID`. Outside of `$expr` and in a `$literal`, `"$$NOW"` is only a text. With JavaScript nothing is counted.
+- **Known limit: some filters that can match others are called exact.**
+  - An operator, a cast or `row.name` that calls a `stable` or `immutable` function of someone else, for the reason given under "What a label cannot tell". One that is `volatile` is never counted.
+  - An operator or cast of the server that depends on a setting, such as `placed_at::date`, which depends on the time zone.
+  - A time in a text that the statement puts together, such as `('no' || 'w')::timestamptz`.
+  - `s.current_setting` and `(s.c).current_setting`, when a table in the statement has a column called `current_setting`. We do not know that `s` is something else, such as `unnest(…) s`.
+  - What a foreign table leads to.
+  - Rows that depend on the order in which the server finds them, such as a `limit` without `order by`.
 - **Known limit: an hour that ends during a long statement** does not stop that statement, only the next one.
 - **Known limit: the pause is not sealed.** Someone who can edit the file can end it. The agents, their connections and the levels stay sealed, so that gives nobody more than they had before the pause.
 

@@ -35,6 +35,7 @@ mongosh-style JavaScript that runs real operations, each one labelled and checke
 **Preview**: for `updateOne/Many` and `deleteOne/Many` with literal arguments: `countDocuments` and a sample of 20. "After" is shown for `$set`, `$unset` and `$inc`; otherwise show the update itself.
 - The source is read as data and never run. The two reads run as a read-only script, so they pass the same labels, gate and limits.
 - `Matched::Unknown` for anything else, for a filter that runs JavaScript, for an upsert that matches nothing, for a filter or an option that we do not know or the server refuses, and when the count is not there after 3 seconds. The sample is still shown if it came in time.
+- `Matched::WhenCounted` when the filter can match other documents when it runs, such as one with `$$NOW`. `02-security.md` lists what that is.
 - A field that the server would refuse to change shows the update itself. That includes `_id` and what is in it, unless the value stays the same.
 - The reads are refused when they would run the JavaScript of a view.
 

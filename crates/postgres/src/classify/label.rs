@@ -124,7 +124,7 @@ impl Labelled {
                 Thing::Function(function) => add_function(&mut contents, function),
                 Thing::Relation(relation) => add_relation(&mut contents, (kind, relation)),
                 Thing::RowLock => add_row_lock(&mut contents),
-                Thing::Type => {}
+                Thing::Harmless => {}
             }
         }
         if has_function_without_match(&contents.names, &facts.reached) {
@@ -199,6 +199,7 @@ fn objects(names: &[Name], facts: &Facts) -> Vec<ObjectRef> {
             | Kind::Function
             | Kind::KeywordFunction
             | Kind::Field
+            | Kind::FieldOfValue
             | Kind::Operator
             | Kind::Type => None,
         })
@@ -209,7 +210,7 @@ fn objects(names: &[Name], facts: &Facts) -> Vec<ObjectRef> {
 fn resolved_relation(reached: &Reached) -> Option<(usize, &Relation)> {
     match &reached.thing {
         Thing::Relation(relation) if relation.is_resolved => Some((reached.place?, relation)),
-        Thing::Relation(_) | Thing::Function(_) | Thing::RowLock | Thing::Type => None,
+        Thing::Relation(_) | Thing::Function(_) | Thing::RowLock | Thing::Harmless => None,
     }
 }
 

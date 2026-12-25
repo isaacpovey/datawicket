@@ -18,10 +18,11 @@ Know what a statement will do before running it. This is the most security-sensi
 **Preview** (never changes data, runs in `begin read only`)
 - `update` or `delete` of one table, without `with`, `from`, `using` or `current of`: rewrite the tree into `select count(*)` and a sample of 20 rows, before and after, for the changed columns plus the primary key.
 - Do not work out "after" for an expression that calls a volatile function. Show the expression itself.
-- `insert … values` without `with`, `order by` or `limit`: show the first 20 rows. The count is an estimate with `on conflict`.
-- Any other `select`, `insert`, `update`, `delete` or `merge`: row estimate from `explain`. So is one that sets a part of a column (`sizes[2]`), changes a view or a table with rules, or would call something volatile to compute a sample.
+- `insert … values` without `with`, `order by` or `limit`: show the first 20 rows. The count is an estimate with `on conflict`. When a value calls something that returns a set, such as `unnest(…)`, one written row can become many, so only the planner is asked.
+- Any other `select`, `insert`, `update`, `delete` or `merge`: row estimate from `explain`. So is one that sets a part of a column (`sizes[2]`), changes a view or a table with rules, or would call something volatile through an operator or a cast to compute a sample.
 - Everything else is `Unknown`, and so is a statement labelled `NotUnderstood`, which is not parsed again.
 - `Unknown` too when the planner may call something volatile for the estimate, such as the check of a column's type.
+- `WhenCounted` instead of an exact count when the filter can match other rows when it runs, such as one with `now()`, and `Unknown` instead of an estimate. `02-security.md` lists what that is.
 - Never an exact count when anything the statement reads has row security, also behind a view, because the tab may have another role.
 - 3 seconds for the whole call, connecting included, then `Matched::Unknown`.
 - SQL that is rebuilt from the tree is parsed again and compared before it runs. SQL that is only shown is not.

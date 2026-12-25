@@ -11,6 +11,7 @@
 --   relation, function
 --   operator      the planner may use its commutator or negator instead
 --   row_lock      a view that says `for update`
+--   changing      a view that asks for something such as `current_user`, or for a random part
 --   type          written in the statement, where any cast to it may be meant
 --   coerced_type  a value becomes this type, by a function that is already known if there is one
 --
@@ -18,6 +19,8 @@
 -- what is not volatile. To estimate, it also calls operators, volatile or not.
 -- `is_sure`: false for what only has the right name, or is only called for some values. That
 -- matters when it is volatile, but else it would be a warning on nearly every statement.
+-- `may_differ`: asking again can give another answer, also when nobody changed any data. An author
+-- can mark any function `immutable`, so only those of the server are believed.
 with recursive asked as (
     select place, kind, asked.schema, asked.name::pg_catalog.name as name
     from rows from (
@@ -32,7 +35,10 @@ changed as (
 candidate as (
     select
         asked.place,
-        asked.kind,
+        case
+            when asked.kind operator(pg_catalog.=) 'field_of_value' then 'field'
+            else asked.kind
+        end as kind,
         asked.name,
         pg_namespace.oid as namespace,
         pg_catalog.array_position(pg_catalog.current_schemas(true), pg_namespace.nspname) as rank
@@ -127,7 +133,7 @@ reached (place, kind, oid, is_planned, is_sure) as (
         select
             node.kind,
             case
-                when node.kind operator(pg_catalog.=) 'row_lock' then reached.oid
+                when node.kind operator(pg_catalog.=) any (array['row_lock', 'changing']) then reached.oid
                 else id::pg_catalog.oid
             end as oid,
             expression.is_planned,
@@ -200,6 +206,7 @@ reached (place, kind, oid, is_planned, is_sure) as (
             ('function', ':(?:funcid|opfuncid|aggfnoid|winfnoid) ([0-9]+)'),
             ('operator', ':opno ([0-9]{5,})'),
             ('row_lock', ':hasForUpdate (true)'),
+            ('changing', '[{](SQLVALUEFUNCTION|TABLESAMPLECLAUSE) '),
             -- What a function returns, and what `json_value` and `json_table` do.
             ('coerced_type', ':(?:funcresulttype|typid) ([0-9]+)'),
             -- The end tells a cast from reading a field, which has a `:resulttype` too.
@@ -301,7 +308,8 @@ reached (place, kind, oid, is_planned, is_sure) as (
 )
 select
     reached.place,
-    pg_proc.proname::pg_catalog.text as function,
+    case when label.counts then pg_proc.proname::pg_catalog.text end as function,
+    pg_proc.proretset is true as returns_set,
     case
         when pg_proc.oid operator(pg_catalog.<) 16384::pg_catalog.oid then 'built_in'
         when pg_language.lanpltrusted then 'trusted_language'
@@ -314,6 +322,19 @@ select
     resolved_relation.oid is not null as is_resolved,
     reached.is_planned,
     reached.kind operator(pg_catalog.=) 'row_lock' as locks_rows,
+    (
+        reached.kind operator(pg_catalog.=) 'function'
+        and (reached.is_sure or calls_field.place is not null)
+        and (
+            pg_proc.oid operator(pg_catalog.>=) 16384::pg_catalog.oid
+            or pg_proc.provolatile operator(pg_catalog.<>) 'i'
+        )
+        or reached.kind operator(pg_catalog.=) 'relation'
+        and reached.is_sure
+        and pg_class.oid operator(pg_catalog.<) 16384::pg_catalog.oid
+        or reached.kind operator(pg_catalog.=) 'changing'
+        and reached.is_sure
+    ) as may_differ,
     pg_class.relrowsecurity as has_row_security,
     -- A view, and a table that others inherit from, pass the change on to other tables.
     pg_class.relkind operator(pg_catalog.=) 'v' or exists (
@@ -358,7 +379,22 @@ left join pg_catalog.pg_namespace on pg_namespace.oid operator(pg_catalog.=) pg_
 left join resolved_relation
     on resolved_relation.place operator(pg_catalog.=) reached.place
     and resolved_relation.oid operator(pg_catalog.=) pg_class.oid
-where reached.is_sure
-    or pg_proc.oid is null
-    or pg_proc.oid operator(pg_catalog.<) 16384::pg_catalog.oid
-    or pg_proc.provolatile operator(pg_catalog.=) 'v'
+-- `o.date` is a column when a table in the statement has one, and else it may call `date(o)`.
+left join asked as calls_field
+    on calls_field.place operator(pg_catalog.=) reached.place
+    and (
+        calls_field.kind operator(pg_catalog.=) 'field_of_value'
+        or calls_field.kind operator(pg_catalog.=) 'field'
+        and not exists (
+            select from resolved_relation as read
+            join pg_catalog.pg_attribute on pg_attribute.attrelid operator(pg_catalog.=) read.oid
+            where pg_attribute.attname operator(pg_catalog.=) calls_field.name
+        )
+    )
+cross join lateral (
+    select reached.is_sure
+        or pg_proc.oid is null
+        or pg_proc.oid operator(pg_catalog.<) 16384::pg_catalog.oid
+        or pg_proc.provolatile operator(pg_catalog.=) 'v' as counts
+) as label
+where label.counts or pg_proc.proretset

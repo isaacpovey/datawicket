@@ -41,7 +41,9 @@ use tokio::{
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 pub use label::known_operators;
-pub(crate) use label::{Label, READS_COLLECTION, filter_label, label, only_reads};
+pub(crate) use label::{
+    Label, READS_COLLECTION, filter_label, label, may_match_others, only_reads,
+};
 pub(crate) use perform::{count, write_error};
 pub(crate) use prepare::prepare;
 pub(crate) use run::is_unanswered;

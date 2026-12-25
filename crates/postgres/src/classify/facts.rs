@@ -6,7 +6,7 @@ use tokio_postgres::{
     types::{ToSql, Type},
 };
 
-use super::contents::{Action, Execution, Name};
+use super::contents::{Action, Answer, Execution, Makes, Name};
 use crate::table::RowSecurity;
 
 const REACHED: &str = include_str!("reached.sql");
@@ -49,6 +49,10 @@ pub(crate) struct Reached {
     /// The index of that name. `None` for a cast that can apply to any statement.
     pub place: Option<usize>,
     pub thing: Thing,
+    /// Of a statement that reaches this.
+    pub answer: Answer,
+    /// Of a value that reaches this.
+    pub makes: Makes,
 }
 
 #[derive(Clone)]
@@ -57,7 +61,9 @@ pub(crate) enum Thing {
     Relation(Relation),
     /// A view that says `for update`.
     RowLock,
-    Type,
+    /// A type, a value such as `current_user` in a view, or a function that may not be meant.
+    /// They change no label.
+    Harmless,
 }
 
 #[derive(Debug, Clone)]
@@ -174,6 +180,8 @@ impl Facts {
             Some(Reached {
                 place,
                 thing: reached.thing.clone(),
+                answer: reached.answer,
+                makes: reached.makes,
             })
         });
         Self {
@@ -186,8 +194,20 @@ impl Facts {
     pub(crate) fn may_call_volatile(&self, execution: Execution) -> bool {
         self.reached.iter().any(|reached| match &reached.thing {
             Thing::Function(function) => function.may_run(execution) && function.is_volatile,
-            Thing::Relation(_) | Thing::RowLock | Thing::Type => false,
+            Thing::Relation(_) | Thing::RowLock | Thing::Harmless => false,
         })
+    }
+
+    /// Of a statement with these names.
+    pub(crate) fn answer(&self) -> Answer {
+        let answers = self.reached.iter().map(|reached| reached.answer);
+        answers.max().unwrap_or(Answer::TheSame)
+    }
+
+    /// Of a value with these names.
+    pub(crate) fn makes(&self) -> Makes {
+        let makes = self.reached.iter().map(|reached| reached.makes);
+        makes.max().unwrap_or(Makes::OneRow)
     }
 
     /// Of everything a statement with these names reads, behind views too.
@@ -244,12 +264,20 @@ impl Reached {
                 passes_on: passes_on(row)?,
             }),
             (None, None) if row.try_get("locks_rows")? => Thing::RowLock,
-            (None, None) => Thing::Type,
+            (None, None) => Thing::Harmless,
         };
         Ok(Self {
             // Postgres counts from one.
             place: place.and_then(|place| usize::try_from(place - 1).ok()),
             thing,
+            answer: match row.try_get("may_differ")? {
+                true => Answer::MayDiffer,
+                false => Answer::TheSame,
+            },
+            makes: match row.try_get("returns_set")? {
+                true => Makes::AnyNumber,
+                false => Makes::OneRow,
+            },
         })
     }
 }

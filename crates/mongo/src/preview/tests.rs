@@ -5,14 +5,14 @@ use datawicket_core::{
     operation::{Operation, Risk},
     value::Value,
 };
-use mongodb::bson::{Bson, Document, doc};
+use mongodb::bson::{Bson, DateTime, Document, doc};
 
 use super::{
     change::WrittenChange,
     script,
     shown::{Effect, FieldUpdate, field_updates, sample},
 };
-use crate::script::Reach;
+use crate::script::{Reach, may_match_others};
 
 fn operation(source: &str) -> Operation {
     Operation {
@@ -131,6 +131,54 @@ fn options_that_choose_documents_are_kept() {
     );
     assert_eq!(read("{ let: { a: 1 } }"), None);
     assert_eq!(read("{ unknown: 1 }"), None);
+}
+
+#[test]
+fn a_filter_that_asks_for_more_than_documents_may_match_others() {
+    for (filter, may) in [
+        (doc! { "$expr": { "$lt": ["$due", "$$NOW"] } }, true),
+        (
+            doc! { "$or": [{ "a": 1 }, { "$expr": { "$gt": ["$$CLUSTER_TIME", 1] } }] },
+            true,
+        ),
+        (
+            doc! { "$expr": { "$in": ["clerk", "$$USER_ROLES.role"] } },
+            true,
+        ),
+        (doc! { "a": 1, "$sampleRate": 0.5 }, true),
+        (doc! { "$expr": { "$lt": [{ "$rand": {} }, 0.5] } }, true),
+        (
+            doc! { "$expr": { "$let": { "vars": { "at": "$$NOW" }, "in": { "$gt": ["$$at", "$due"] } } } },
+            true,
+        ),
+        (doc! { "status": "$$NOW" }, false),
+        (
+            doc! { "$or": [{ "status": { "$in": ["$$NOW"] } }, { "a": { "b": "$$CLUSTER_TIME" } }] },
+            false,
+        ),
+        (
+            doc! { "$expr": { "$eq": ["$status", { "$literal": "$$NOW" }] } },
+            false,
+        ),
+        (
+            doc! { "$expr": { "$eq": ["$a", { "$const": { "$rand": {} } }] } },
+            false,
+        ),
+        (
+            doc! { "a": { "$in": ["now", "$$"] }, "b": DateTime::MIN },
+            false,
+        ),
+        (
+            doc! { "$expr": { "$eq": ["$$ROOT.a", { "$toLower": "$$CURRENT.b" }] } },
+            false,
+        ),
+        (
+            doc! { "$expr": { "$filter": { "input": "$a", "cond": "$$this.NOW" } } },
+            false,
+        ),
+    ] {
+        assert_eq!(may_match_others(&filter), may, "{filter}");
+    }
 }
 
 fn row(update: Document, document: Value) -> Vec<Value> {

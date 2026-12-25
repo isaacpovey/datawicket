@@ -19,9 +19,10 @@ pub(crate) enum Kind {
     Function,
     /// Syntax in Postgres 18 that is an ordinary function name in older versions.
     KeywordFunction,
-    /// The last part of `o.total`, which calls `total(o)` when `o` has no such column. That
-    /// works for `(1).total` too.
+    /// The last part of `o.total`, which calls `total(o)` when `o` has no such column.
     Field,
+    /// The same after an expression, as in `(1).total`. No table has a column that this could be.
+    FieldOfValue,
     Operator,
     Type,
     Schema,
@@ -47,6 +48,7 @@ impl Kind {
             Self::Function => "function",
             Self::KeywordFunction => "keyword_function",
             Self::Field => "field",
+            Self::FieldOfValue => "field_of_value",
             Self::Operator => "operator",
             Self::Type => "type",
             Self::Schema => "schema",
@@ -69,6 +71,22 @@ pub(crate) enum Execution {
     OnlyPlanned,
 }
 
+/// What a statement finds when it is asked once more and nobody changed any data in between.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Answer {
+    TheSame,
+    /// It depends on something else, such as the time, a setting or the transaction.
+    MayDiffer,
+}
+
+/// How many rows a value makes out of one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Makes {
+    OneRow,
+    /// It calls something that returns a set.
+    AnyNumber,
+}
+
 /// What can be said about a statement from its text alone.
 #[derive(Debug)]
 pub(crate) struct Contents {
@@ -76,6 +94,7 @@ pub(crate) struct Contents {
     pub traits: BTreeSet<Trait>,
     pub names: Vec<Name>,
     pub execution: Execution,
+    pub answer: Answer,
     seen: HashSet<Name>,
     /// What it does besides reading, in plain words.
     effects: Vec<String>,
@@ -92,6 +111,7 @@ impl Contents {
             traits: BTreeSet::new(),
             names: vec![],
             execution: Execution::Runs,
+            answer: Answer::TheSame,
             seen: HashSet::new(),
             effects: vec![],
             common_tables: vec![],

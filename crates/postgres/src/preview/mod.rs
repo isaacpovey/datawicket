@@ -19,7 +19,7 @@ use tokio::time::Instant;
 use tokio_postgres::Client;
 
 use crate::{
-    classify,
+    classify::{self, ReadQuery},
     error::{PostgresError, during_own_query},
     table::{RowSecurity, Table, TableKind, TableName},
     time_limit::limit_statements,
@@ -72,7 +72,14 @@ impl RowSecurity {
     fn at_best(self, matched: Matched) -> Matched {
         match (self, matched) {
             (Self::Enabled, Matched::Exact(rows)) => Matched::Estimate(rows),
-            (Self::Enabled | Self::Disabled, _) => matched,
+            (
+                Self::Enabled,
+                Matched::WhenCounted(_)
+                | Matched::Estimate(_)
+                | Matched::Unknown
+                | Matched::DependsOnEarlier,
+            )
+            | (Self::Disabled, _) => matched,
         }
     }
 }
@@ -120,14 +127,13 @@ impl Previewer<'_> {
 
     /// Asks the gate about a query that is sent right after this. `None` when it must not be
     /// sent, because it would run something volatile. A cast to the type of a column does that
-    /// when the type has such a check. Otherwise whether anything it reads has row security.
-    async fn admit(&self, query: &str) -> Result<Option<RowSecurity>, PostgresError> {
-        let Some((operation, row_security)) = classify::label_read(query, self.client).await?
-        else {
+    /// when the type has such a check.
+    async fn admit(&self, query: &str) -> Result<Option<ReadQuery>, PostgresError> {
+        let Some(query) = classify::label_read(query, self.client).await? else {
             return Ok(None);
         };
-        self.gate.admit(&operation).await?;
-        Ok(Some(row_security))
+        self.gate.admit(&query.operation).await?;
+        Ok(Some(query))
     }
 
     /// `None` when reading them would run something volatile.

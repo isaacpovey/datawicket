@@ -102,6 +102,7 @@ sort_nodes! {
         AExpr BoolExpr ColumnRef FuncCall AIndices AIndirection AArrayExpr MultiAssignRef TypeCast
         CollateClause SubLink CaseExpr CaseWhen RowExpr CoalesceExpr MinMaxExpr GroupingFunc
         NamedArgExpr NullTest BooleanTest XmlExpr XmlSerialize CurrentOfExpr MergeSupportFunc
+        AConst SqlvalueFunction
         TypeName ColumnDef DefElem List
         JsonOutput JsonArgument JsonValueExpr JsonBehavior JsonFuncExpr JsonTablePathSpec JsonTable
         JsonTableColumn JsonKeyValue JsonParseExpr JsonScalarExpr JsonSerializeExpr
@@ -129,8 +130,8 @@ sort_nodes! {
         AlterPublicationStmt CreateSubscriptionStmt AlterSubscriptionStmt DropSubscriptionStmt
     }
     harmless {
-        Alias ParamRef AStar AConst Integer Float Boolean String BitString SqlvalueFunction
-        SetToDefault ReturningOption JsonFormat JsonReturning
+        Alias ParamRef AStar Integer Float Boolean String BitString SetToDefault ReturningOption
+        JsonFormat JsonReturning
     }
     // Made by the server, or only found in statements that are not walked into.
     unexpected {
