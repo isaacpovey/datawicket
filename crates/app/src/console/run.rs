@@ -168,7 +168,8 @@ impl Console {
         let link = self.link.as_ref()?;
         Some(Plan {
             engine: Arc::clone(&self.connection(cx)?.engine),
-            database: link.database.clone(),
+            // By name, or a changed connection could start it on another one than is shown.
+            database: self.database(cx),
             wanted: asked.wanted,
             access: link.access,
             question: Question::about((link.access, link.connection.environment)),

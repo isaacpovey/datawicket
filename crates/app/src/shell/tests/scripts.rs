@@ -181,6 +181,18 @@ fn a_script_stays_on_its_database_when_the_server_does_not_list_it(cx: &mut Test
     it.wait_for(asked, &vec![named("admin")]);
 }
 
+/// A connection keeps its past runs when it is changed to another type of database.
+#[gpui::test]
+fn a_past_script_names_no_database_where_a_run_cannot_choose_one(cx: &mut TestAppContext) {
+    let (mut it, _) = open_with_scripts(cx);
+    let activity = it.connection("activity");
+    it.record_run_in(Some("archive"), (activity, "select 1"));
+    it.open_found_for("select", "select 1*");
+    it.cx.simulate_keystrokes("cmd-enter");
+    let asked = |it: &mut Opened<'_>| it.database.databases.lock().unwrap().clone();
+    it.wait_for(asked, &vec![None]);
+}
+
 #[gpui::test]
 fn a_saved_query_can_go_to_a_connection_that_runs_scripts(cx: &mut TestAppContext) {
     let (mut it, _) = open_with_scripts(cx);
