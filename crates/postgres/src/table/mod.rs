@@ -1,6 +1,6 @@
 use tokio_postgres::{
     Client, Row,
-    types::{ToSql, Type},
+    types::{Oid, ToSql, Type},
 };
 
 const RELATION: &str = include_str!("relation.sql");
@@ -8,6 +8,8 @@ const UNIQUE_KEYS: &str = include_str!("unique_keys.sql");
 
 /// What the server says about a relation with columns.
 pub(crate) struct Table {
+    /// Stays the same when its schema gets another name.
+    pub oid: Oid,
     pub database: String,
     pub columns: Vec<TableColumn>,
     pub unique_keys: Vec<UniqueKey>,
@@ -77,6 +79,7 @@ impl Table {
             return Ok(None);
         };
         Ok(Some(Self {
+            oid: relation.try_get("oid")?,
             database: relation.try_get("database")?,
             columns: columns(&relation)?,
             unique_keys: unique_keys

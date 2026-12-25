@@ -26,7 +26,10 @@ pub(crate) enum PostgresError {
     #[error("an answer that large")]
     AnswerTooLarge,
     #[error("the row is not what it was")]
-    Conflict,
+    Conflict {
+        /// Its place in the request.
+        edit: usize,
+    },
     #[error(transparent)]
     Refused(#[from] Refusal),
 }
@@ -74,7 +77,7 @@ impl PostgresError {
             | Self::AnswerTooLarge
             | Self::NotRebuilt
             | Self::NotEditable(_)
-            | Self::Conflict
+            | Self::Conflict { .. }
             | Self::Refused(_) => true,
             Self::Unresponsive | Self::MissingPortal => false,
         }
@@ -94,7 +97,7 @@ impl PostgresError {
             | Self::AnswerTooLarge
             | Self::NotRebuilt
             | Self::NotEditable(_) => EngineError::Unsupported(self.to_string()),
-            Self::Conflict => EngineError::EditConflict,
+            Self::Conflict { edit } => EngineError::EditConflict { edit: *edit },
             Self::Refused(refusal) => EngineError::Refused(refusal.clone()),
             Self::MissingPortal => EngineError::Driver(self.to_string()),
         }

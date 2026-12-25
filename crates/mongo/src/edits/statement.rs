@@ -5,7 +5,7 @@ use datawicket_core::{
     operation::Operation,
     value::Value,
 };
-use mongodb::bson::{Bson, Document, doc};
+use mongodb::bson::{Bson, Document, RawDocumentBuf, doc};
 
 use crate::{
     catalog::{Namespace, type_name},
@@ -104,8 +104,20 @@ impl Call {
                     command: doc! { "update": collection, "updates": [statement] },
                 }
             }
-            RowChange::Delete { key } => {
-                let filter = doc! { ID: { "$eq": id(key)? } };
+            RowChange::Replace { key, before, after } => {
+                let filter = whole(key, before)?;
+                let new = replacement(key, after)?;
+                let statement = doc! {
+                    "q": filter.clone(), "u": new.clone(), "multi": false, "collation": exact(),
+                };
+                Self {
+                    method: "replaceOne",
+                    arguments: vec![filter.into(), new.into(), options()],
+                    command: doc! { "update": collection, "updates": [statement] },
+                }
+            }
+            RowChange::Delete { key, before } => {
+                let filter = whole(key, before)?;
                 let statement = doc! { "q": filter.clone(), "limit": 1, "collation": exact() };
                 Self {
                     method: "deleteOne",
@@ -138,6 +150,30 @@ fn document(fields: &[(String, Value)]) -> Result<Document, EngineError> {
         return unsupported("a new row that is not a document");
     };
     Ok(new)
+}
+
+/// The new document, with its id in front. The server takes one that starts with a `$` for a list
+/// of changes.
+fn replacement(
+    key: &[(String, Value)],
+    after: &[(String, Value)],
+) -> Result<Document, EngineError> {
+    check_id(key, after)?;
+    let (ids, others): (Vec<_>, _) = after.iter().cloned().partition(|(name, _)| name == ID);
+    document(&[ids, others].concat())
+}
+
+/// Compares the bytes: `0.0` equals `-0.0` but is another id, and NaN does not equal itself.
+fn check_id(key: &[(String, Value)], of: &[(String, Value)]) -> Result<(), EngineError> {
+    let ids: Vec<_> = of.iter().filter(|(name, _)| name == ID).cloned().collect();
+    match encoded(&doc! { ID: id(&ids)? })? == encoded(&doc! { ID: id(key)? })? {
+        true => Ok(()),
+        false => unsupported("changing _id"),
+    }
+}
+
+fn encoded(document: &Document) -> Result<RawDocumentBuf, EngineError> {
+    RawDocumentBuf::try_from(document).or_else(|_| unsupported("this document"))
 }
 
 fn new_values(fields: &[FieldChange]) -> Result<Document, EngineError> {
@@ -175,6 +211,26 @@ fn unchanged(id: Bson, fields: &[FieldChange]) -> Result<Document, EngineError> 
         .map(|field| has_value(&field_at(path(&field.path)?), &field.before))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(doc! { ID: { "$eq": id }, "$expr": { "$and": checks } })
+}
+
+/// Finds the document only while all of it is what was shown. `$eq` calls 1 and 1.0 the same, so
+/// this compares the types of the fields too, and for the values inside them the size.
+fn whole(key: &[(String, Value)], before: &[(String, Value)]) -> Result<Document, EngineError> {
+    check_id(key, before)?;
+    let before = document(before)?;
+    let types = before.values().map(|value| type_name(value.element_type()));
+    let types: Vec<_> = types.collect();
+    let bytes = encoded(&before)?.as_bytes().len();
+    let bytes = i32::try_from(bytes).or_else(|_| unsupported("this document"))?;
+    let types_now = doc! { "$map": {
+        "input": { "$objectToArray": DOCUMENT }, "in": { "$type": "$$this.v" },
+    } };
+    let checks = [
+        doc! { "$eq": [DOCUMENT, { "$literal": before }] },
+        doc! { "$eq": [types_now, types] },
+        doc! { "$eq": [{ "$bsonSize": DOCUMENT }, bytes] },
+    ];
+    Ok(doc! { ID: { "$eq": id(key)? }, "$expr": { "$and": checks } })
 }
 
 /// A filter on the field itself would also look inside arrays. This compares the whole value,

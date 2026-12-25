@@ -76,15 +76,15 @@ impl Saving {
     }
 
     fn explain(&self, error: &mongodb::error::Error) -> EngineError {
-        let error = self.connected.failures.explain(error);
-        if let EngineError::Query {
-            code: Some(code), ..
-        } = &error
-            && code == WRITE_CONFLICT
-        {
-            return EngineError::EditConflict;
-        }
-        error
+        self.connected.failures.explain(error)
+    }
+}
+
+/// Another transaction may have changed the document of this edit, and not be done yet.
+fn conflict_or(error: EngineError, edit: usize) -> EngineError {
+    match matches!(&error, EngineError::Query { code: Some(code), .. } if code == WRITE_CONFLICT) {
+        true => EngineError::EditConflict { edit },
+        false => error,
     }
 }
 
@@ -105,9 +105,9 @@ impl Sender<'_> {
         let mut session = self.client.start_session().await.map_err(explain)?;
         session.start_transaction().await.map_err(explain)?;
         self.session = Some(session);
-        for statement in statements {
-            request.gate.admit(&statement.operation).await?;
-            self.save_one(statement).await.map_err(|(_, error)| error)?;
+        for edit in statements.into_iter().enumerate() {
+            request.gate.admit(&edit.1.operation).await?;
+            self.save_one(edit).await.map_err(|(_, error)| error)?;
         }
         let Some(mut session) = self.session.take() else {
             return Ok(());
@@ -121,14 +121,13 @@ impl Sender<'_> {
         request: &EditRequest,
         statements: Vec<Statement>,
     ) -> Result<(), EngineError> {
-        let mut saved = 0;
-        for statement in statements {
+        for (saved, statement) in statements.into_iter().enumerate() {
             let outcome = match request.gate.admit(&statement.operation).await {
-                Ok(()) => self.save_one(statement).await,
+                Ok(()) => self.save_one((saved, statement)).await,
                 Err(refusal) => Err((0, refusal.into())),
             };
             match outcome {
-                Ok(()) => saved += 1,
+                Ok(()) => {}
                 Err((0, error)) if saved == 0 => return Err(error),
                 Err((also_saved, error)) => {
                     return Err(EngineError::PartlySaved {
@@ -142,13 +141,16 @@ impl Sender<'_> {
     }
 
     /// An error comes with how many documents were changed all the same.
-    async fn save_one(&mut self, statement: Statement) -> Result<(), (usize, EngineError)> {
+    async fn save_one(
+        &mut self,
+        (edit, statement): (usize, Statement),
+    ) -> Result<(), (usize, EngineError)> {
         let mut command = statement.command;
         if self.session.is_none() {
             command.extend(self.write_concern().map_err(|error| (0, error))?);
         }
         let answer = self.send(&statement.database, command).await;
-        let answer = answer.map_err(|error| (0, error))?;
+        let answer = answer.map_err(|error| (0, conflict_or(error, edit)))?;
         let changed = usize::from(count(&answer, "n") > 0);
         match (write_error(&answer), changed) {
             (Some(message), changed) => {
@@ -159,7 +161,7 @@ impl Sender<'_> {
                 };
                 Err((changed, error))
             }
-            (None, 0) => Err((0, EngineError::EditConflict)),
+            (None, 0) => Err((0, EngineError::EditConflict { edit })),
             (None, _) => Ok(()),
         }
     }

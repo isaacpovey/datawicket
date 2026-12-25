@@ -18,8 +18,16 @@ pub enum RowChange {
         key: Vec<(String, Value)>,
         fields: Vec<FieldChange>,
     },
+    /// The whole document, which keeps its key. Engines without documents refuse this.
+    Replace {
+        key: Vec<(String, Value)>,
+        before: Vec<(String, Value)>,
+        after: Vec<(String, Value)>,
+    },
+    /// `before` is the whole row as it was shown. Engines refuse one that leaves something out.
     Delete {
         key: Vec<(String, Value)>,
+        before: Vec<(String, Value)>,
     },
 }
 

@@ -27,7 +27,7 @@ mongosh-style JavaScript that runs real operations, each one labelled and checke
 - `Limits::time` sets `maxTimeMS`, with a second to spare. Cancel stops the script and kills the operation on the server by its comment, which is a unique run id. `Finished` comes after that.
 - `Limits::rows` is for each result, and `Limits::bytes` for all results and printed text together. What operations returned has its own limit of 64 MiB for the run. Without `Limits::bytes` it is only counted, because the run is for a file.
 - A script has at most 20 cursors open, with those that its own commands opened, and those are closed before `Finished`. Cursors that nobody read yet hold no more than 64 MiB together, where each counts as its arguments, its source and 4 KiB for the rest. Names longer than the server takes (64 bytes for a database, 255 for a full collection name) are refused.
-- The scripts of a session use at most 3 of its 5 connections.
+- The scripts of a session use at most 3 of its 6 connections.
 - An operation that failed or was stopped has no `OperationDone`, and may have written. The exception is one that is known to have written something, such as the first of an `insertMany`'s commands: it has one, with that number. A cursor that was still open has one before `Finished`, with what was read.
 - A slow reader holds the script back, but not its end. Once a run is cancelled, events that do not fit in the channel are dropped, and `Finished` says `Cancelled`.
 - `insertMany` and `bulkWrite` are one operation, however many commands they take.
@@ -38,7 +38,11 @@ mongosh-style JavaScript that runs real operations, each one labelled and checke
 - A field that the server would refuse to change shows the update itself. That includes `_id` and what is in it, unless the value stays the same.
 - The reads are refused when they would run the JavaScript of a view.
 
-**Edits**: filter on `_id` and the old value and type of each changed field, without the collection's collation. A filter on the field itself would also match inside arrays, so this compares in `$expr`. `null` as the old value also stands for a field that is not there, as long as it could be put there. Known limit: the type of a number inside an object or array is not compared, so `{ n: 1 }` and `{ n: 1.0 }` are the same old value. One transaction on a replica set. Without one, apply in order and stop at the first conflict, saying how many were saved.
+**Edits**: filter on `_id` and the old value and type of each changed field, without the collection's collation. A filter on the field itself would also match inside arrays, so this compares in `$expr`. `null` as the old value also stands for a field that is not there, as long as it could be put there. Known limit: the type of a number inside an object or array is not compared, so `{ n: 1 }` and `{ n: 1.0 }` are the same old value.
+- `Replace` and `Delete` compare the whole document: its values, the types of its top-level fields and its size in bytes. So `1` and `1.0` differ, and so does an added field. Known limit: a change deep inside that keeps the value and the size goes unnoticed, such as `NumberLong(1)` to `1.0`, `0.0` to `-0.0`, or a decimal `1.0` to `1.00`.
+- `Replace` refuses another `_id` before anything is sent, comparing its bytes. The old document goes along with the new one, so the server may refuse two large ones as too large for one command. Nothing is changed then.
+- A field named like an operator that we do not know, such as `$a`, makes the label `High`.
+- A conflict says which edit it was. One transaction on a replica set. Without one, apply in order and stop at the first conflict, saying how many were saved.
 
 ## Known limits
 

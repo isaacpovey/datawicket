@@ -1,4 +1,7 @@
-use std::sync::{Arc, Mutex};
+use std::{
+    slice::from_ref,
+    sync::{Arc, Mutex},
+};
 
 use async_trait::async_trait;
 use datawicket_core::{
@@ -19,7 +22,9 @@ use super::{
 on_each_version!(
     saved_together,
     saved_in_turn,
-    only_the_document_that_was_edited
+    only_the_document_that_was_edited,
+    only_the_document_that_was_shown,
+    documents_nearly_too_large,
 );
 
 const DOCUMENTS: [i32; 3] = [1, 2, 3];
@@ -75,19 +80,42 @@ fn set(id: impl Into<Bson>, (path, before, after): (&str, Bson, Bson)) -> RowEdi
 }
 
 fn insert(document: Document) -> RowEdit {
-    let Value::Document(fields) = value(document) else {
-        unreachable!()
-    };
+    let fields = fields(document);
     edit(RowChange::Insert { fields })
 }
 
-fn delete(id: impl Into<Bson>) -> RowEdit {
-    edit(RowChange::Delete { key: key(id) })
+fn fields(document: Document) -> Vec<(String, Value)> {
+    let Value::Document(fields) = value(document) else {
+        unreachable!()
+    };
+    fields
+}
+
+fn delete(shown: Document) -> RowEdit {
+    edit(RowChange::Delete {
+        key: key(shown.get("_id").unwrap().clone()),
+        before: fields(shown),
+    })
+}
+
+fn replace(shown: Document, after: Document) -> RowEdit {
+    edit(RowChange::Replace {
+        key: key(shown.get("_id").unwrap().clone()),
+        before: fields(shown),
+        after: fields(after),
+    })
+}
+
+fn open(id: i32) -> Document {
+    doc! { "_id": id, "status": "open" }
 }
 
 fn open_carts() -> Vec<Document> {
-    let cart = |id| doc! { "_id": id, "status": "open" };
-    DOCUMENTS.map(cart).to_vec()
+    DOCUMENTS.map(open).to_vec()
+}
+
+fn conflict<T>(edit: usize) -> Result<T, EngineError> {
+    Err(EngineError::EditConflict { edit })
 }
 
 fn close(id: i32) -> RowEdit {
@@ -115,7 +143,11 @@ async fn saved_together(version: &str) {
     let playground = Playground::on(server).await;
     playground.fill(open_carts()).await;
 
-    let edits = vec![close(1), delete(2), insert(doc! { "_id": 4, "n": 1.0 })];
+    let edits = vec![
+        close(1),
+        delete(open(2)),
+        insert(doc! { "_id": 4, "n": 1.0 }),
+    ];
     playground.save(edits).await.unwrap();
     let saved = [
         doc! { "_id": 1, "status": "closed" },
@@ -127,11 +159,11 @@ async fn saved_together(version: &str) {
     // Somebody else was first: nothing is saved
     let conflicts = [
         vec![close(3), close(1)],
-        vec![close(3), delete(2)],
+        vec![close(3), delete(open(2))],
         vec![close(3), close(9)],
     ];
     for edits in conflicts {
-        assert_eq!(playground.save(edits).await, Err(EngineError::EditConflict));
+        assert_eq!(playground.save(edits).await, conflict(1));
         assert_eq!(playground.carts().await, saved);
     }
     let twice = playground
@@ -141,7 +173,7 @@ async fn saved_together(version: &str) {
     assert_eq!(playground.carts().await, saved);
 
     let request = EditRequest {
-        edits: vec![close(3), delete(4)],
+        edits: vec![close(3), delete(doc! { "_id": 4, "n": 1.0 })],
         gate: Arc::<OnlyOne>::default(),
     };
     let refused = playground.session.apply_edits(request).await;
@@ -166,10 +198,10 @@ async fn while_somebody_else_saves(playground: &Playground) {
         .unwrap();
 
     let refused = playground.save(vec![close(3)]).await;
-    assert_eq!(refused, Err(EngineError::EditConflict));
+    assert_eq!(refused, conflict(0));
     other.commit_transaction().await.unwrap();
     let refused = playground.save(vec![close(3)]).await;
-    assert_eq!(refused, Err(EngineError::EditConflict));
+    assert_eq!(refused, conflict(0));
     let paid = doc! { "_id": 3, "status": "paid" };
     assert!(playground.carts().await.contains(&paid));
 }
@@ -178,8 +210,8 @@ async fn saved_in_turn(version: &str) {
     let playground = Playground::start(version).await;
     playground.fill(open_carts()).await;
 
-    let conflict = playground.save(vec![close(9), close(1)]).await;
-    assert_eq!(conflict, Err(EngineError::EditConflict));
+    let refused = playground.save(vec![close(9), close(1)]).await;
+    assert_eq!(refused, conflict(0));
     assert_eq!(playground.carts().await, open_carts());
 
     let partly = |saved, error| {
@@ -188,14 +220,14 @@ async fn saved_in_turn(version: &str) {
             error: Box::new(error),
         })
     };
-    let conflict = playground.save(vec![close(1), close(9), close(2)]).await;
-    assert_eq!(conflict, partly(1, EngineError::EditConflict));
+    let refused = playground.save(vec![close(1), close(9), close(2)]).await;
+    assert_eq!(refused, partly(1, EngineError::EditConflict { edit: 1 }));
     let mut carts = open_carts();
     carts[0].insert("status", "closed");
     assert_eq!(playground.carts().await, carts);
 
     let request = EditRequest {
-        edits: vec![delete(1), close(2)],
+        edits: vec![delete(doc! { "_id": 1, "status": "closed" }), close(2)],
         gate: Arc::<OnlyOne>::default(),
     };
     let refused = playground.session.apply_edits(request).await;
@@ -322,7 +354,7 @@ async fn only_the_document_that_was_edited(version: &str) {
         let refused = playground
             .save(vec![set("id", (path, before, "new".into()))])
             .await;
-        assert_eq!(refused, Err(EngineError::EditConflict), "{path} {now}");
+        assert_eq!(refused, conflict(0), "{path} {now}");
         assert_eq!(playground.carts().await, [now]);
     }
     for (path, before, now, after) in [unchanged(), unchanged_inside()].concat() {
@@ -348,11 +380,114 @@ async fn only_the_document_that_was_edited(version: &str) {
         assert_eq!(found().await, expected, "{path} {now}");
     }
     playground.fill([doc! { "_id": "id" }]).await;
-    for edit in [delete("ID"), set("ID", ("a", Bson::Null, 1.into()))] {
-        assert_eq!(
-            playground.save(vec![edit]).await,
-            Err(EngineError::EditConflict)
-        );
+    for edit in [
+        delete(doc! { "_id": "ID" }),
+        set("ID", ("a", Bson::Null, 1.into())),
+    ] {
+        assert_eq!(playground.save(vec![edit]).await, conflict(0));
     }
     assert_eq!(playground.carts().await, [doc! { "_id": "id" }]);
+}
+
+/// A document as it was shown, and what it is by now.
+fn changed_somewhere() -> Vec<(Document, Document)> {
+    let symbol = |text: &str| Bson::Symbol(text.to_owned());
+    vec![
+        (doc! { "a": 1 }, doc! { "a": 2 }),
+        (doc! { "a": 1 }, doc! { "a": 1.0 }),
+        (doc! { "a": 1_i64 }, doc! { "a": 1.0 }),
+        (doc! { "a": 1 }, doc! { "a": 1, "b": 2 }),
+        (doc! { "a": 1 }, doc! { "a": 1, "b": null }),
+        (doc! { "a": 1, "b": 2 }, doc! { "a": 1 }),
+        (doc! { "a": 1, "b": 2 }, doc! { "b": 2, "a": 1 }),
+        (doc! { "a": null }, doc! {}),
+        (doc! { "a": null }, doc! { "a": Bson::Undefined }),
+        (doc! { "a": "x" }, doc! { "a": "X" }),
+        (doc! { "a": "x" }, doc! { "a": symbol("x") }),
+        (doc! { "a": "$b", "b": 1 }, doc! { "a": 1, "b": 1 }),
+        (doc! { "a": { "b": [1] } }, doc! { "a": { "b": [1.0] } }),
+        (doc! { "a": { "b": [1] } }, doc! { "a": { "b": [1, 1] } }),
+    ]
+}
+
+fn unusual_documents() -> Vec<Document> {
+    let regex = mongodb::bson::Regex {
+        pattern: "a/b".try_into().unwrap(),
+        options: "i".try_into().unwrap(),
+    };
+    let price: mongodb::bson::Decimal128 = "1.50".parse().unwrap();
+    vec![
+        doc! {},
+        doc! { "a": f64::NAN, "b": -0.0, "c": price, "d": regex },
+        doc! { "a.b": 1, "": 2, "c d": { "$gt": [1, "$a"] } },
+        doc! { "a": [[], {}, null, [1, 1.0, 1_i64]], "$gt": "$$ROOT" },
+    ]
+}
+
+async fn only_the_document_that_was_shown(version: &str) {
+    let playground = Playground::start(version).await;
+    let collation = "db.createCollection('carts', { collation: { locale: 'en', strength: 1 } })";
+    playground.run(collation).await.outcome.unwrap();
+    let found = async || {
+        let carts = playground.carts().await;
+        Vec::from_iter(carts.iter().map(ToString::to_string))
+    };
+
+    for (shown, now) in changed_somewhere() {
+        let (shown, now) = (with("id", shown), with("id", now));
+        playground.fill([now.clone()]).await;
+        let new = with("id", doc! { "new": 1 });
+        for edit in [delete(shown.clone()), replace(shown.clone(), new)] {
+            let refused = playground.save(vec![edit]).await;
+            assert_eq!(refused, conflict(0), "{shown} {now}");
+        }
+        assert_eq!(found().await, [now.to_string()]);
+    }
+    for shown in unusual_documents() {
+        let (shown, other) = (with("id", shown.clone()), with("other", shown));
+        let after = with("id", doc! { "a": { "$inc": 1 }, "a.b": [1] });
+        let kept = [after.to_string(), other.to_string()];
+        for (edit, left) in [
+            (replace(shown.clone(), after.clone()), &kept[..]),
+            (delete(shown.clone()), &kept[1..]),
+        ] {
+            let both = [shown.clone(), other.clone()];
+            playground.fill(both.clone()).await;
+            let plan = playground.session.plan_edits(from_ref(&edit)).unwrap();
+            playground.save(vec![edit]).await.unwrap();
+            assert_eq!(found().await, left, "{shown}");
+
+            playground.fill(both).await;
+            playground.run(&plan[0].source).await.outcome.unwrap();
+            assert_eq!(found().await, left, "{shown}");
+        }
+    }
+    // MongoDB takes no such name at the top of a replacement
+    let shown = with("id", doc! {});
+    playground.fill([shown.clone()]).await;
+    let after = with("id", doc! { "$set": { "a": 1 } });
+    let refused = playground.save(vec![replace(shown.clone(), after)]).await;
+    assert!(matches!(refused, Err(EngineError::Query { .. })));
+    assert_eq!(playground.carts().await, [shown]);
+}
+
+/// The old document goes along, and both may be more than the server takes in one command.
+async fn documents_nearly_too_large(version: &str) {
+    let playground = Playground::start(version).await;
+    let text = |megabytes: usize| "x".repeat(megabytes * 1024 * 1024);
+    let cart = |megabytes| doc! { "_id": 1, "text": text(megabytes) };
+    playground.fill([cart(15)]).await;
+    let saved = playground.save(vec![replace(cart(15), cart(14))]).await;
+    let left = match saved {
+        Ok(()) => cart(14),
+        Err(_) => cart(15),
+    };
+    assert!(playground.carts().await == [left.clone()]);
+    playground.save(vec![delete(left)]).await.unwrap();
+    assert!(playground.carts().await.is_empty());
+
+    playground.fill([cart(7)]).await;
+    let edits = vec![replace(cart(7), cart(8))];
+    playground.save(edits).await.unwrap();
+    assert!(playground.carts().await == [cart(8)]);
 }

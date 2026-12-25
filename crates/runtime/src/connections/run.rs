@@ -257,7 +257,7 @@ fn outcome_to_save(outcome: &Outcome) -> RunOutcome {
             | EngineError::Certificate { .. }
             | EngineError::TimedOut(_)
             | EngineError::Query { .. }
-            | EngineError::EditConflict
+            | EngineError::EditConflict { .. }
             | EngineError::PartlySaved { .. }
             | EngineError::Unsupported(_)
             | EngineError::Driver(_),

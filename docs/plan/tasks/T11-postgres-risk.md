@@ -30,8 +30,11 @@ Know what a statement will do before running it. This is the most security-sensi
 
 **Edits**
 - `plan_edits` gives display SQL. `apply_edits` uses bound parameters in one transaction.
-- Every update and delete filters on the key and on the old value of each changed column. Old values are compared as text, with the `=` of `pg_catalog` and nulls apart: the `=` of a type says `1.0` and `1.00` are equal, `json` has none, and the search path may hold another. Key columns are compared with the `=` of their type too, so the index is used.
-- Anything but one matched row means `EditConflict` and everything rolls back.
+- Every update and delete filters on the key and on the old value of each changed column, or of every column for a delete. Old values are compared as text, with the `=` of `pg_catalog` and nulls apart: the `=` of a type says `1.0` and `1.00` are equal, `json` has none, and the search path may hold another. Key columns are compared with the `=` of their type too, so the index is used.
+- A delete whose old row does not name every column of the table is refused, because a change to the others would go unnoticed. The columns are looked up again after the delete, which keeps others from changing the table.
+- Planning a delete does not know the columns, but refuses a row that does not hold the key.
+- Anything but one matched row means `EditConflict`, which says which edit it was, and everything rolls back.
+- `Replace` is for documents and refused here.
 - The SQL that is shown finds the same rows as the SQL that runs.
 - Rows of a table that others inherit from cannot be updated or deleted, because the same key may be in several of them. Partitioned tables can.
 - Dropping a save or a preview cancels its statement on the server.

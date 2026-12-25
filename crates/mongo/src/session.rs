@@ -6,7 +6,7 @@ use std::{
 use async_trait::async_trait;
 use aws_credential_types::provider::SharedCredentialsProvider;
 use datawicket_core::{
-    browse::{BrowseRequest, Page},
+    browse::{BrowseRequest, CountRequest, FilterRequest, Page},
     catalog::{CatalogObject, CompletionData, ObjectDetail, ObjectRef},
     connection::{Route, SignIn, TabId, Target},
     edit::{PlannedEdit, RowEdit},
@@ -33,7 +33,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     aws::AwsKeySource,
-    catalog::{Browsing, Call, Catalog, CatalogError, ReadsOnly, TIME_LIMIT},
+    catalog::{
+        Browsing, Call, Catalog, CatalogError, Counting, ReadsOnly, TIME_LIMIT, filter_source,
+    },
     edits::{Saving, plan},
     error::{Failures, malformed_answer},
     script::{Connected, Scripts, prepare},
@@ -55,6 +57,8 @@ pub(crate) struct MongoSession {
     scripts: Scripts,
     /// Pages may be slow, so they take turns and leave the other connections to the catalog.
     pages: Semaphore,
+    /// So do counts, without holding up the pages.
+    counts: Semaphore,
     closed: CancellationToken,
 }
 
@@ -74,6 +78,7 @@ impl MongoSession {
             scripts: Scripts::on(&default_database),
             catalog: Catalog::of(default_database),
             pages: Semaphore::new(1),
+            counts: Semaphore::new(1),
             closed: CancellationToken::new(),
         };
         let answer = timeout_at(deadline, session.server())
@@ -282,6 +287,23 @@ impl Session for MongoSession {
             .map_err(|error| error.explain(&self.failures))
     }
 
+    async fn count(&self, request: &CountRequest) -> Result<u64, EngineError> {
+        let call = self.call()?;
+        let counting = Counting {
+            request,
+            gate: &ReadsOnly,
+        };
+        let count = async {
+            let _turn = self.counts.acquire().await.or(Err(CatalogError::Closed))?;
+            self.catalog.count(call.reader(), counting).await
+        };
+        self.until_closed(count).await
+    }
+
+    fn filter_source(&self, request: &FilterRequest) -> Result<String, EngineError> {
+        filter_source(request).map_err(|error| error.explain(&self.failures))
+    }
+
     async fn prepare(&self, source: &str) -> Result<Prepared, EngineError> {
         Ok(prepare(source))
     }
@@ -315,6 +337,7 @@ impl Session for MongoSession {
     async fn close(&self) {
         self.closed.cancel();
         self.pages.close();
+        self.counts.close();
         self.catalog.forget_samples();
         let client = self.slot().take();
         if let Some(client) = client {
@@ -375,6 +398,7 @@ mod tests {
             failures: Arc::new(Failures::of("localhost".to_owned())),
             catalog: Catalog::of("activity".to_owned()),
             pages: Semaphore::new(1),
+            counts: Semaphore::new(1),
             scripts: Scripts::on("activity"),
             closed: CancellationToken::new(),
         };

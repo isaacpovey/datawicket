@@ -1,10 +1,10 @@
 use std::slice::from_ref;
 
-use datawicket_core::{edit::RowChange, engine::EngineError, value::Value};
+use datawicket_core::{edit::RowChange, value::Value};
 
 use super::{
     console::Console,
-    edits::{edit, field, id, insert, text},
+    edits::{conflict, delete, edit, field, id, insert, text},
     on_each_version,
     server::Server,
 };
@@ -12,7 +12,7 @@ use super::{
 on_each_version!(every_type_can_be_edited, old_values_are_compared_exactly);
 
 /// The old and the new value of a column, as SQL literals.
-const TYPES: &[(&str, &str, &str)] = &[
+pub const TYPES: &[(&str, &str, &str)] = &[
     ("bool", "true", "false"),
     ("int8", "9007199254740993", "9007199254740992"),
     ("real", "0.1", "1e-30"),
@@ -76,21 +76,25 @@ async fn every_type_can_be_edited(server: Server) {
         let affected = console.run(&copied).await.affected;
         assert_eq!(affected[1], Some(1), "{declared}");
 
-        assert_eq!(
-            console.save(vec![change.clone()]).await,
-            Ok(()),
-            "{declared}"
-        );
+        let saved = console.save(vec![change.clone()]).await;
+        assert_eq!(saved, Ok(()), "{declared}");
         let same = "select a.value::text is not distinct from b.value::text
              from edited a, edited b where a.id = 1 and b.id = 2";
         assert_eq!(console.value(same).await, Value::Bool(true), "{declared}");
         let again = console.save(vec![change]).await;
-        assert_eq!(again, Err(EngineError::EditConflict), "{declared}");
+        assert_eq!(again, conflict(0), "{declared}");
 
         let copy = [("id", Value::Int32(3)), ("value", before.clone())];
         assert_eq!(console.save(vec![insert("edited", &copy)]).await, Ok(()));
         let copied = "select value from edited where id = 3";
         assert_eq!(console.value(copied).await, *before, "{declared}");
+        let shown = |value: &Value| {
+            let row = [id(3), vec![("value".to_owned(), value.clone())]];
+            delete("edited", (id(3), row.concat()))
+        };
+        let stale = console.save(vec![shown(after)]).await;
+        assert_eq!(stale, conflict(0), "{declared}");
+        assert_eq!(console.save(vec![shown(before)]).await, Ok(()));
         console.setup("drop table edited").await;
     }
 }
@@ -123,7 +127,7 @@ async fn old_values_are_compared_exactly(server: Server) {
         let copied = console.run(&planned[0].source).await;
         assert_eq!(copied.affected, [Some(0)], "{declared}");
         let result = console.save(vec![change]).await;
-        assert_eq!(result, Err(EngineError::EditConflict), "{declared}");
+        assert_eq!(result, conflict(0), "{declared}");
         console.setup("drop table edited").await;
     }
 }

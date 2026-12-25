@@ -16,7 +16,7 @@ Connect to MongoDB, and turn BSON into `Value` and back with nothing lost.
   - `AwsSsm`: not supported.
 - For `AwsIam`: set mechanism `MONGODB-AWS` and source `$external` before SRV lookup. Give the driver a credential provider that calls `credentials.aws_keys()` for each sign-in.
 - A URL has no place for an AWS profile, so `MONGODB-AWS` in one gives the profile `default`. That mechanism with any other sign-in is refused, because the driver would use whatever AWS keys it finds on the machine.
-- One client per connection, pool of 5, `appName` set. These beat the options, and so does `retryWrites=false`: a write is approved once, so the driver must not send it twice.
+- One client per connection, pool of 6, `appName` set. These beat the options, and so does `retryWrites=false`: a write is approved once, so the driver must not send it twice.
 - Verified TLS trusts the driver's built-in Mozilla roots or the given CA file, not the macOS Keychain.
 - `server()` from `buildInfo` and `connectionStatus`.
 

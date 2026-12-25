@@ -98,12 +98,7 @@ impl Catalog {
         in_view: JavaScript,
     ) -> Result<Operation, CatalogError> {
         let object = &reading.request.object;
-        let Label { risk, traits, .. } =
-            filter_label(&reading.filter).and(Label::of_reading(in_view));
-        // Often a typing mistake, which a refusal would not explain
-        if traits.contains(&Trait::NotUnderstood) {
-            return Err(CatalogError::UnknownOperator);
-        }
+        let Label { risk, traits, .. } = reading_label(&reading.filter, in_view)?;
         Ok(Operation {
             summary: format!("find {}", Namespace::of(object)?.collection),
             source: self.source(reading)?,
@@ -152,12 +147,21 @@ impl<'a> Reading<'a> {
     }
 }
 
+pub(super) fn reading_label(filter: &Document, in_view: JavaScript) -> Result<Label, CatalogError> {
+    let label = filter_label(filter).and(Label::of_reading(in_view));
+    // Often a typing mistake, which a refusal would not explain
+    match label.traits.contains(&Trait::NotUnderstood) {
+        true => Err(CatalogError::UnknownOperator),
+        false => Ok(label),
+    }
+}
+
 fn filter(request: &BrowseRequest) -> Result<Document, CatalogError> {
     let filter = request.filter.as_deref().map(filter::parse).transpose()?;
     Ok(filter.unwrap_or_default())
 }
 
-fn shell_text(document: &Document) -> Result<String, CatalogError> {
+pub(super) fn shell_text(document: &Document) -> Result<String, CatalogError> {
     let raw = RawDocumentBuf::try_from(document).or(Err(CatalogError::Malformed))?;
     Ok(to_shell_text(&to_value((&*raw).into())?)?)
 }

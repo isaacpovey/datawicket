@@ -7,7 +7,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    browse::{BrowseRequest, Page},
+    browse::{BrowseRequest, CountRequest, FilterRequest, Page},
     catalog::{CatalogObject, CompletionData, ObjectDetail, ObjectRef, TypeShare},
     connection::{Connection, EngineId, RouteKind, SignIn, SignInKind, TabId, Target, Tls},
     edit::{PlannedEdit, RowEdit},
@@ -140,6 +140,14 @@ pub trait Session: Send + Sync {
 
     /// The same query as text, for "Open as query".
     fn browse_source(&self, request: &BrowseRequest) -> Result<String, EngineError>;
+
+    /// An exact count, which can take long. It holds up neither pages nor edits, and dropping it
+    /// stops it on the server.
+    async fn count(&self, request: &CountRequest) -> Result<u64, EngineError>;
+
+    /// Text for a filter, which [`Self::browse`] and [`Self::count`] read back as these
+    /// conditions. Refuses a field that no filter can name and a value that none can hold.
+    fn filter_source(&self, request: &FilterRequest) -> Result<String, EngineError>;
 
     /// What this source will do, as far as can be known without running it.
     async fn prepare(&self, source: &str) -> Result<Prepared, EngineError>;
@@ -423,7 +431,10 @@ pub enum EngineError {
         position: Option<usize>,
     },
     #[error("someone else changed this row")]
-    EditConflict,
+    EditConflict {
+        /// Its place in [`EditRequest::edits`].
+        edit: usize,
+    },
     /// The server has no transactions, so the edits before the one that failed stay.
     #[error("{saved} of the changes were saved, then: {error}")]
     PartlySaved {

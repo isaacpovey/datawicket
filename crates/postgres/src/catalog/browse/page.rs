@@ -48,26 +48,33 @@ impl Gate for ReadsOnly {
 impl Browse<'_> {
     pub(crate) async fn page(&self, request: &BrowseRequest) -> Result<Page, CatalogError> {
         let filter = request.filter.as_deref().map(Filter::parse).transpose()?;
-        self.connection
-            .call(async |connection| {
-                let page = async {
-                    let table = table(connection, &request.object).await?;
-                    let statement = statement(request, (&table, filter.as_ref()))?;
-                    let mut read = ReadOnly::begin(connection, SearchPath::AsConnected).await?;
-                    self.admit(&statement.sql, &mut read).await?;
-                    let portal = Portal::open(read, &statement).await?;
-                    portal.page(request.limit).await
-                };
-                // Each transaction has this limit too, but there are two
-                timeout(TIME_LIMIT, page)
-                    .await
-                    .or(Err(PostgresError::TimedOut))?
-            })
-            .await
+        self.in_time(async |connection| {
+            let table = table(connection, &request.object).await?;
+            let statement = statement(request, (&table, filter.as_ref()))?;
+            let mut read = ReadOnly::begin(connection, SearchPath::AsConnected).await?;
+            self.admit(&statement.sql, &mut read).await?;
+            let portal = Portal::open(read, &statement).await?;
+            portal.page(request.limit).await
+        })
+        .await
     }
 
-    /// Labels the page in the transaction it then runs in.
-    async fn admit(&self, sql: &str, read: &mut ReadOnly<'_>) -> Result<(), CatalogError> {
+    /// Each transaction has this limit too, but there may be two, after waiting for a turn.
+    pub(super) async fn in_time<T>(
+        &self,
+        work: impl AsyncFnOnce(&mut Connection) -> Result<T, CatalogError>,
+    ) -> Result<T, CatalogError> {
+        timeout(TIME_LIMIT, self.connection.call(work))
+            .await
+            .or(Err(PostgresError::TimedOut))?
+    }
+
+    /// Labels the query in the transaction it then runs in.
+    pub(super) async fn admit(
+        &self,
+        sql: &str,
+        read: &mut ReadOnly<'_>,
+    ) -> Result<(), CatalogError> {
         let client = read.answers.transaction.client();
         let operation = read.server.wait(label_one(sql, client)).await?;
         let admitted = self.gate.admit(&operation).await;

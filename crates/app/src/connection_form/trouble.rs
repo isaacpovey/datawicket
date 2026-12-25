@@ -226,7 +226,7 @@ fn of_engine(error: &EngineError) -> Trouble {
         EngineError::Query { .. }
         | EngineError::Refused(_)
         | EngineError::Cancelled
-        | EngineError::EditConflict
+        | EngineError::EditConflict { .. }
         | EngineError::PartlySaved { .. }
         | EngineError::Unsupported(_)
         | EngineError::Lost

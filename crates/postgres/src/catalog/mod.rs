@@ -9,7 +9,7 @@ mod list;
 mod object;
 mod read;
 
-pub(crate) use browse::{Browse, ReadsOnly, browse_source};
+pub(crate) use browse::{Browse, ReadsOnly, browse_source, filter_source};
 pub(crate) use completion::completion_data;
 pub(crate) use definition::definition;
 pub(crate) use describe::describe;
