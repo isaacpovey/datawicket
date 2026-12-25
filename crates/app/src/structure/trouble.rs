@@ -1,6 +1,6 @@
 use datawicket_core::engine::EngineError;
 use datawicket_runtime::ConnectionError;
-use datawicket_ui::{Button, ErrorState, Severity};
+use datawicket_ui::{Button, ErrorState, IconName, Severity};
 use gpui::{
     AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Task, Window, div, px,
@@ -166,12 +166,15 @@ pub fn trouble_view(
     let state = match remedy {
         Some(remedy) => {
             let button = Button::new(remedy.label());
-            let button = match remedy {
-                Remedy::CancelSignIn => with_shortcut(button, &CancelRun, window),
+            let (state, button) = match remedy {
+                Remedy::CancelSignIn => (
+                    state.icon(IconName::Clock),
+                    with_shortcut(button, &CancelRun, window),
+                ),
                 Remedy::LoadAgain
                 | Remedy::CopyAgain
                 | Remedy::Reconnect
-                | Remedy::SignInToAws(_) => button,
+                | Remedy::SignInToAws(_) => (state, button),
             };
             state.action(button.on_click(move |_, window, cx| put_right(&remedy, window, cx)))
         }
