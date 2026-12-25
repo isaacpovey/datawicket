@@ -1,7 +1,14 @@
 use std::{error::Error, io, time::Duration};
 
-use datawicket_core::engine::{EngineError, Refusal};
-use tokio_postgres::error::{DbError, ErrorPosition, Severity, SqlState};
+use datawicket_core::engine::{EngineError, Refusal, Stop};
+use tokio_postgres::{
+    Config,
+    error::{DbError, ErrorPosition, Severity, SqlState},
+};
+
+/// What RDS Proxy says about them does not tell where they come from.
+const REFUSED_OPTIONS: &str = "a search path or other start-up options on this server. \
+                               Paste the connection's URL again without search_path and options";
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum PostgresError {
@@ -13,6 +20,8 @@ pub(crate) enum PostgresError {
     TimedOut,
     #[error("the connection stopped answering")]
     Unresponsive,
+    #[error("the server did not confirm that it stopped")]
+    StopUnconfirmed(Stop),
     #[error("a read-only run while this tab has an open transaction")]
     OpenTransaction,
     #[error("parameters such as $1")]
@@ -65,6 +74,15 @@ pub(crate) struct Attempt<'a> {
     pub time_limit: Duration,
 }
 
+impl From<Stop> for PostgresError {
+    fn from(stop: Stop) -> Self {
+        match stop {
+            Stop::Cancelled => Self::Cancelled,
+            Stop::TimedOut(_) => Self::TimedOut,
+        }
+    }
+}
+
 impl PostgresError {
     /// After a failure that did not come from the server, nobody knows what it will say next.
     pub(crate) fn leaves_connection_usable(&self) -> bool {
@@ -79,7 +97,7 @@ impl PostgresError {
             | Self::NotEditable(_)
             | Self::Conflict { .. }
             | Self::Refused(_) => true,
-            Self::Unresponsive | Self::MissingPortal => false,
+            Self::Unresponsive | Self::StopUnconfirmed(_) | Self::MissingPortal => false,
         }
     }
 
@@ -92,6 +110,7 @@ impl PostgresError {
             Self::Cancelled => EngineError::Cancelled,
             Self::TimedOut => EngineError::TimedOut(attempt.time_limit),
             Self::Unresponsive => EngineError::Lost,
+            Self::StopUnconfirmed(stop) => EngineError::StopUnconfirmed(*stop),
             Self::OpenTransaction
             | Self::Parameters
             | Self::AnswerTooLarge
@@ -143,11 +162,17 @@ fn broken_connection(error: &tokio_postgres::Error) -> EngineError {
     }
 }
 
-pub(crate) fn while_connecting(error: &tokio_postgres::Error, host: &str) -> EngineError {
+pub(crate) fn while_connecting(
+    error: &tokio_postgres::Error,
+    (host, config): (&str, &Config),
+) -> EngineError {
     if let Some(refusal) = error.as_db_error() {
         return match *refusal.code() {
             SqlState::INVALID_PASSWORD | SqlState::INVALID_AUTHORIZATION_SPECIFICATION => {
                 EngineError::SignInRefused
+            }
+            SqlState::FEATURE_NOT_SUPPORTED if config.get_options().is_some() => {
+                EngineError::Unsupported(REFUSED_OPTIONS.to_owned())
             }
             _ => EngineError::Query {
                 message: refusal.message().to_owned(),

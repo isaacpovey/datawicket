@@ -230,6 +230,7 @@ fn of_engine(error: &EngineError) -> Trouble {
         | EngineError::PartlySaved { .. }
         | EngineError::Unsupported(_)
         | EngineError::Lost
+        | EngineError::StopUnconfirmed(_)
         | EngineError::Driver(_) => return Trouble::failed("Could not connect", reason),
     };
     Trouble::failed(title, advice)

@@ -200,7 +200,9 @@ impl InUse {
     pub(super) fn finish<T>(self, outcome: &Result<T, EngineError>) {
         match outcome {
             Ok(_) => self.usage.record().last_answer = self.usage.now(),
-            Err(EngineError::Lost) => self.usage.end(Ending::Lost),
+            Err(EngineError::Lost | EngineError::StopUnconfirmed(_)) => {
+                self.usage.end(Ending::Lost);
+            }
             Err(_) => {}
         }
     }

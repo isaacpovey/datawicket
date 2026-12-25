@@ -1,6 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
-use datawicket_core::engine::EngineError;
+use datawicket_core::engine::{EngineError, Stop};
 use datawicket_store::StoreError;
 
 use super::outcome::DenyReason;
@@ -196,8 +196,12 @@ impl AgentFailure {
                 position,
             },
             EngineError::Unsupported(what) => Self::Unsupported(what),
-            EngineError::TimedOut(limit) => Self::TimedOut(limit),
-            EngineError::Cancelled => Self::Cancelled,
+            EngineError::TimedOut(limit) | EngineError::StopUnconfirmed(Stop::TimedOut(limit)) => {
+                Self::TimedOut(limit)
+            }
+            EngineError::Cancelled | EngineError::StopUnconfirmed(Stop::Cancelled) => {
+                Self::Cancelled
+            }
             EngineError::Lost => Self::Lost,
             EngineError::SignInRefused => Self::CannotSignIn,
             EngineError::AwsSessionExpired { .. } => Self::AwsSessionExpired,

@@ -71,7 +71,10 @@ fn is_uncertain(error: &AskError) -> bool {
         error,
         AskError::NoAnswer
             | AskError::Connection(ConnectionError::Engine(
-                EngineError::Lost | EngineError::TimedOut(_) | EngineError::Cancelled
+                EngineError::Lost
+                    | EngineError::StopUnconfirmed(_)
+                    | EngineError::TimedOut(_)
+                    | EngineError::Cancelled
             ))
     )
 }
@@ -304,6 +307,8 @@ impl DataView {
 
 #[cfg(test)]
 mod tests {
+    use datawicket_core::engine::Stop;
+
     use super::*;
 
     #[test]
@@ -311,6 +316,7 @@ mod tests {
         for (error, expected) in [
             (AskError::NoAnswer, true),
             (EngineError::Lost.into(), true),
+            (EngineError::StopUnconfirmed(Stop::Cancelled).into(), true),
             (EngineError::Cancelled.into(), true),
             (AskError::Moved, false),
             (EngineError::EditConflict { edit: 0 }.into(), false),

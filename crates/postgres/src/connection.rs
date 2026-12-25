@@ -96,7 +96,7 @@ impl Connector {
             .or(Err(EngineError::Unreachable {
                 host: self.host.clone(),
             }))?
-            .map_err(|error| while_connecting(&error, &self.host))
+            .map_err(|error| while_connecting(&error, (&self.host, &config)))
     }
 
     async fn connect(&self, config: &Config) -> Result<Connection, tokio_postgres::Error> {

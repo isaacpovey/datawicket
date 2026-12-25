@@ -89,7 +89,7 @@ People and agents take the same path with different gates:
 - Call `Connections::open(key)` before every use and do not keep the result. It is the only place that reconnects. A session that ended answers `Lost` for good.
 - `open` reads the saved connection each time. Changing its target, sign-in, route or TLS, or deleting it, ends its sessions and cancels what runs in them. They are compared once more after connecting, and a change after that ends the session like any other.
 - A run or an edit that may change data is announced for its connection when it starts to, after each operation and when it ends, whoever started it. The broker marks counts as out of date with that.
-- Every run gets its history entry before `Finished` is sent. A run cut off by a lost connection or by quitting is saved as `Lost`, because the server may have run it. One that the engine never accepted is `Cancelled`. Quitting does not wait for the server, or for a caller whose run is not accepted yet.
+- Every run gets its history entry before `Finished` is sent. A run cut off by a lost connection or by quitting, or that the server did not confirm to have stopped, is saved as `Lost`, because the server may have run it. One that the engine never accepted is `Cancelled`. Quitting does not wait for the server, or for a caller whose run is not accepted yet.
 - An engine cannot say whether a transaction is open. A tab where a `Risk::High` operation ran outside read-only mode counts as having one until the tab closes.
 - `Instant` stands still while the Mac sleeps. The idle limit adds the time slept, and a session that slept for more than ten seconds is checked with `server()` before its next use. Connections survive shorter sleeps, and a dead one gives `Lost` and one reconnect.
 

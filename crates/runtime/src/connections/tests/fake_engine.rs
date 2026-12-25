@@ -19,7 +19,7 @@ use datawicket_core::{
     engine::{
         ConnectRequest, DatabaseChoice, EditRequest, Engine, EngineDescriptor, EngineError,
         IamRegion, Language, ParsedUrl, Prepared, Preview, PreviewRequest, Returns, RunEvent,
-        RunHandle, RunRequest, RunSummary, ServerInfo, Session, SpecError,
+        RunHandle, RunRequest, RunSummary, ServerInfo, Session, SpecError, Stop,
     },
     operation::{Operation, Risk},
     value::Value,
@@ -274,6 +274,10 @@ impl FakeSession {
             "wait" | "change and wait" => {
                 self.stopped(request).await;
                 return Some(Err(EngineError::Cancelled));
+            }
+            "wait and do not confirm" => {
+                self.stopped(request).await;
+                return Some(Err(EngineError::StopUnconfirmed(Stop::Cancelled)));
             }
             "flood" => {
                 tokio::select! {

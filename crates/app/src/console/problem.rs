@@ -1,12 +1,14 @@
-use datawicket_core::engine::{EngineError, Refusal};
+use datawicket_core::engine::{EngineError, Refusal, Stop};
 use datawicket_runtime::ConnectionError;
 use datawicket_ui::Severity;
 use gpui::SharedString;
 
-use super::{export::ExportError, run_error::RunError};
+use super::{export::ExportError, run_error::RunError, words::time_taken};
 
 /// The server writes some of this text, and laying out a lot of it would hold up the window.
 const MESSAGE_CHARACTERS: usize = 2_000;
+const MAY_HAVE_FINISHED: &str =
+    "It is not known whether the database finished this. The next run connects again.";
 
 /// Why there is no result, in words for the person who asked for it.
 #[derive(Debug, Clone, PartialEq)]
@@ -165,10 +167,8 @@ fn of_engine(error: &EngineError) -> Problem {
             Problem::failed("The run failed", cut(message) + &code)
         }
         EngineError::AwsSessionExpired { profile } => Problem::session_expired(profile),
-        EngineError::Lost => Problem::failed(
-            "The connection was lost",
-            "It is not known whether the database finished this. The next run connects again.",
-        ),
+        EngineError::Lost => Problem::failed("The connection was lost", MAY_HAVE_FINISHED),
+        EngineError::StopUnconfirmed(stop) => stop_unconfirmed(*stop),
         EngineError::TimedOut(_) => {
             Problem::failed("The run took too long", sentence(&error.to_string()))
         }
@@ -190,6 +190,23 @@ fn of_engine(error: &EngineError) -> Problem {
         | EngineError::Unsupported(_)
         | EngineError::Driver(_) => Problem::failed("The run failed", sentence(&error.to_string())),
     }
+}
+
+fn stop_unconfirmed(stop: Stop) -> Problem {
+    let (title, reason) = match stop {
+        Stop::Cancelled => (
+            "The run was cancelled",
+            "The server did not confirm that it stopped.".to_owned(),
+        ),
+        Stop::TimedOut(limit) => (
+            "The run took too long",
+            format!(
+                "It reached its time limit of {}, and the server did not confirm that it stopped.",
+                time_taken(limit)
+            ),
+        ),
+    };
+    Problem::failed(title, format!("{reason} {MAY_HAVE_FINISHED}"))
 }
 
 fn cut(text: &str) -> String {
@@ -214,6 +231,8 @@ pub fn with_capital(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     #[test]
@@ -238,6 +257,20 @@ mod tests {
         assert_ne!(partly.title, reason.title);
         assert!(partly.message.contains('7'));
         assert!(partly.message.ends_with(reason.message.as_str()));
+    }
+
+    #[test]
+    fn a_stop_that_was_not_confirmed_says_what_asked_for_it() {
+        let limit = Duration::from_secs(42);
+        let timed_out = of_engine(&EngineError::StopUnconfirmed(Stop::TimedOut(limit)));
+        let cancelled = of_engine(&EngineError::StopUnconfirmed(Stop::Cancelled));
+        let lost = of_engine(&EngineError::Lost);
+        assert!(timed_out.message.contains(&time_taken(limit)));
+        assert_ne!(timed_out.title, cancelled.title);
+        for stopped in [timed_out, cancelled] {
+            assert_ne!(stopped.title, lost.title);
+            assert!(stopped.message.ends_with(lost.message.as_str()));
+        }
     }
 
     #[test]

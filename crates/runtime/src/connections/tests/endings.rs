@@ -1,6 +1,6 @@
 use std::{sync::atomic::Ordering, time::Duration};
 
-use datawicket_core::engine::EngineError;
+use datawicket_core::engine::{EngineError, Stop};
 
 use super::world::{
     World, agent, becomes, direct, finish, outcome, request, run, soon, through_ssh,
@@ -89,6 +89,30 @@ async fn a_loss_before_the_engine_accepts_a_run_ends_the_session() {
     let lost = request("lost before it is accepted");
     assert_eq!(finish(&session, lost).await, Err(EngineError::Lost));
     becomes(world.connections.state(key), is_lost).await;
+}
+
+#[tokio::test]
+async fn a_stop_that_is_not_confirmed_ends_the_session() {
+    let world = World::new().await;
+    let key = world.save(direct()).await;
+    let session = world.open(key).await.unwrap();
+    let ignored = request("wait and do not confirm");
+    ignored.cancel.cancel();
+    assert_eq!(
+        finish(&session, ignored).await,
+        Err(EngineError::StopUnconfirmed(Stop::Cancelled))
+    );
+    becomes(world.connections.state(key), is_lost).await;
+}
+
+#[tokio::test]
+async fn a_stop_that_nobody_asked_for_is_a_loss() {
+    let world = World::new().await;
+    let key = world.save(through_ssh()).await;
+    let session = world.open(key).await.unwrap();
+    let mut events = run(&session, request("wait and do not confirm")).await;
+    world.tunnels.cut();
+    assert_eq!(outcome(&mut events).await, Err(EngineError::Lost));
 }
 
 #[tokio::test]

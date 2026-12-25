@@ -420,6 +420,14 @@ pub enum SpecError {
     ConflictingOption(String),
 }
 
+/// Why a server was asked to stop a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stop {
+    Cancelled,
+    /// After this much time.
+    TimedOut(Duration),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum EngineError {
     #[error("cannot reach {host}")]
@@ -464,6 +472,10 @@ pub enum EngineError {
     Unsupported(String),
     #[error("the connection was lost")]
     Lost,
+    /// The connection was given up, because the server did not confirm that it stopped. As with
+    /// [`Self::Lost`], it may have finished the run.
+    #[error("the server did not confirm that it stopped")]
+    StopUnconfirmed(Stop),
     /// For display only. Give a failure its own variant as soon as any code acts on it.
     #[error("{0}")]
     Driver(String),

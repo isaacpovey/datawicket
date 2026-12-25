@@ -4,7 +4,7 @@ use std::{
 };
 
 use datawicket_core::{
-    engine::{Column, EngineError, RunEvent, RunRequest, RunSummary},
+    engine::{Column, EngineError, RunEvent, RunRequest, RunSummary, Stop},
     operation::Operation,
 };
 use tokio::time::{sleep, timeout};
@@ -69,7 +69,7 @@ enum Portal {
 enum Step<T> {
     Ended(T),
     Notice(String),
-    Interrupted(PostgresError),
+    Interrupted(Stop),
 }
 
 struct Runner<'a> {
@@ -169,7 +169,7 @@ impl Runner<'_> {
         let begin = client.build_transaction().read_only(true).start();
         let transaction = self.wait(begin).await?;
         let outcome = self.execute_in(&transaction, source).await;
-        self.settle(pin!(transaction.rollback())).await?;
+        self.roll_back(transaction).await?;
         outcome
     }
 
@@ -211,7 +211,7 @@ impl Runner<'_> {
         match self.stream(&transaction, &statement).await {
             Ok(()) => self.wait(transaction.commit()).await.map(|()| None),
             Err(error) => {
-                self.settle(pin!(transaction.rollback())).await?;
+                self.roll_back(transaction).await?;
                 Err(error)
             }
         }
@@ -312,10 +312,10 @@ impl Runner<'_> {
             let notice = match self.next_step(work.as_mut()).await {
                 Step::Ended(outcome) => break outcome,
                 Step::Notice(notice) => notice,
-                Step::Interrupted(reason) => return self.interrupt(work, reason).await,
+                Step::Interrupted(stop) => return self.interrupt(work, stop).await,
             };
-            if let Err(reason) = self.pass_on(notice, notices).await {
-                return self.interrupt(work, reason).await;
+            if self.pass_on(notice, notices).await.is_err() {
+                return self.interrupt(work, Stop::Cancelled).await;
             }
         };
         while let Ok(notice) = self.link.notices.try_recv() {
@@ -328,11 +328,12 @@ impl Runner<'_> {
 
     async fn next_step<T>(&mut self, work: Pin<&mut impl Future<Output = T>>) -> Step<T> {
         let asked = Instant::now();
+        let time_limit = self.request.limits.time;
         let step = tokio::select! {
             biased;
-            () = self.reader.stopped() => Step::Interrupted(PostgresError::Cancelled),
+            () = self.reader.stopped() => Step::Interrupted(Stop::Cancelled),
             outcome = work => Step::Ended(outcome),
-            () = sleep(self.time_left) => Step::Interrupted(PostgresError::TimedOut),
+            () = sleep(self.time_left) => Step::Interrupted(Stop::TimedOut(time_limit)),
             Some(notice) = self.link.notices.recv() => Step::Notice(notice),
         };
         self.time_left = self.time_left.saturating_sub(asked.elapsed());
@@ -349,21 +350,31 @@ impl Runner<'_> {
     async fn interrupt<T>(
         &mut self,
         work: Pin<&mut impl Future<Output = Result<T, tokio_postgres::Error>>>,
-        reason: PostgresError,
+        stop: Stop,
     ) -> Result<T, PostgresError> {
-        if let Err(error) = self.link.cancel_statement().await {
+        if self.link.cancel_statement().await.is_err() {
             self.link.cut();
-            return Err(error);
+            return Err(PostgresError::StopUnconfirmed(stop));
         }
         match self.settle(work).await {
             Err(PostgresError::Server(error))
                 if error.code() == Some(&SqlState::QUERY_CANCELED) =>
             {
-                Err(reason)
+                Err(stop.into())
             }
+            // RDS Proxy ignores the cancel.
+            Err(PostgresError::Unresponsive) => Err(PostgresError::StopUnconfirmed(stop)),
             // The statement ended before the cancel arrived.
             outcome => outcome,
         }
+    }
+
+    /// There is nothing to roll back on a connection that was cut.
+    async fn roll_back(&mut self, transaction: Transaction<'_>) -> Result<(), PostgresError> {
+        if self.link.is_cut() {
+            return Ok(());
+        }
+        self.settle(pin!(transaction.rollback())).await
     }
 
     /// Lets work that is already on its way end, whether or not anyone is still reading.
