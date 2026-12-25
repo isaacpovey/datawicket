@@ -36,7 +36,7 @@ impl World {
         world
     }
 
-    fn write(&self, (name, text): (&str, &str)) {
+    pub(crate) fn write(&self, (name, text): (&str, &str)) {
         fs::write(self.folder.path().join(name), text).unwrap();
     }
 
@@ -44,7 +44,7 @@ impl World {
         fs::read_to_string(self.folder.path().join(name)).ok()
     }
 
-    fn add_program(&self, (name, script): (&str, &str)) {
+    pub(crate) fn add_program(&self, (name, script): (&str, &str)) {
         self.write((name, &format!("#!/bin/sh\n{script}\n")));
         let path = self.folder.path().join(name);
         fs::set_permissions(path, Permissions::from_mode(0o755)).unwrap();

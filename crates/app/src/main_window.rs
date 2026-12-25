@@ -2,14 +2,15 @@ use std::rc::Rc;
 
 use datawicket_core::APP_NAME;
 use gpui::{
-    ActivationPolicy, AnyWindowHandle, App, AppContext, Bounds, Global, Pixels, PlatformDisplay,
-    Size, TitlebarOptions, WeakEntity, WindowBounds, WindowHandle, WindowOptions, point, px, size,
+    ActivationPolicy, AnyWindowHandle, App, AppContext, Bounds, Entity, Global, Pixels,
+    PlatformDisplay, Size, TitlebarOptions, WeakEntity, WindowBounds, WindowHandle, WindowOptions,
+    point, px, size,
 };
 use gpui_component::Root;
 use tokio::sync::watch;
 
 use crate::{
-    agents,
+    agents::{self, Guide},
     alert::{self, Afterwards},
     error::AppError,
     menu_bar,
@@ -86,15 +87,27 @@ pub fn open(cx: &mut App) {
 /// everything that is going on in the window now, such as the shortcut that asked for it.
 pub fn quit(cx: &mut App) {
     cx.defer(|cx| {
-        if !can_leave_rows(cx) {
-            return;
-        }
-        let state = cx.try_global::<MainWindowState>();
-        match state.map(|state| state.services.guide.clone()) {
-            Some(guide) => agents::quit(&guide, cx),
-            None => cx.quit(),
+        if has_agreed_to_quit(cx) || can_leave_rows(cx) {
+            quit_after_guide(cx);
         }
     });
+}
+
+/// Without a question about rows.
+pub fn quit_after_guide(cx: &mut App) {
+    match guide(cx) {
+        Some(guide) => agents::quit(&guide, cx),
+        None => cx.quit(),
+    }
+}
+
+fn guide(cx: &App) -> Option<Entity<Guide>> {
+    let state = cx.try_global::<MainWindowState>();
+    state.map(|state| state.services.guide.clone())
+}
+
+fn has_agreed_to_quit(cx: &App) -> bool {
+    guide(cx).is_some_and(|guide| guide.read(cx).is_quitting)
 }
 
 fn can_leave_rows(cx: &mut App) -> bool {

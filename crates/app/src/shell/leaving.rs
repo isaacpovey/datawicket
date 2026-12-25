@@ -4,6 +4,7 @@ use gpui::{App, Context, SharedString, Window};
 use gpui_component::WindowExt;
 
 use super::{Purpose, Shell};
+use crate::{agents::sheet_in, main_window};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Leaving {
@@ -19,10 +20,10 @@ impl Leaving {
         }
     }
 
-    fn leave(self, window: &mut Window, cx: &App) {
+    fn leave(self, window: &mut Window, cx: &mut App) {
         match self {
             Self::Window => window.remove_window(),
-            Self::App => cx.quit(),
+            Self::App => main_window::quit_after_guide(cx),
         }
     }
 }
@@ -41,9 +42,15 @@ impl Shell {
         .collect()
     }
 
+    /// The guide cannot be closed while it has something to lose, so the question goes above it. Not
+    /// above a connect sheet, or a second click on the question could answer that.
+    fn is_behind_the_guide(&self, cx: &App) -> bool {
+        !self.services.guide.read(cx).can_go() && sheet_in((&self.services, cx)).is_none()
+    }
+
     /// Whether nothing would be lost. Otherwise asks, and leaves after a yes.
     pub fn can_leave(
-        &self,
+        &mut self,
         leaving: Leaving,
         (window, cx): (&mut Window, &mut Context<Self>),
     ) -> bool {
@@ -52,12 +59,15 @@ impl Shell {
             return true;
         }
         // It may be this question already.
-        if window.has_active_dialog(cx) {
+        if window.has_active_dialog(cx) && !self.is_behind_the_guide(cx) {
             return false;
+        }
+        if let Some(asked) = self.asked_to_leave.take() {
+            window.close_dialog_by_id(asked, cx);
         }
         let (title, leave) = leaving.words();
         let lost = SharedString::from(lost.join("\n"));
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        let asked = window.open_alert_dialog(cx, move |alert, _, _| {
             alert
                 .title(title)
                 .description(lost.clone())
@@ -68,6 +78,7 @@ impl Shell {
                     true
                 })
         });
+        self.asked_to_leave = Some(asked);
         false
     }
 
@@ -83,7 +94,7 @@ impl Shell {
         });
     }
 
-    pub(super) fn close_window(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.can_leave(Leaving::Window, (window, cx)) {
             window.remove_window();
         }
