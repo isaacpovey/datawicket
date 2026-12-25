@@ -97,6 +97,7 @@ People and agents take the same path with different gates:
 
 - Rows are read as text, with SQL `fetch` from the portal. The driver asks for binary whenever it reads a portal itself, and some types, such as `aclitem`, have no binary form.
 - Each statement of a read-only run has its own read-only transaction. In a shared one, a `commit` would let the statements after it write.
+- Runs in one tab take turns. One that is cancelled while it waits ends at once and is never sent.
 - A session has one connection for each tab that ran something, and five others at most:
 
   | For | Opens | Used by |

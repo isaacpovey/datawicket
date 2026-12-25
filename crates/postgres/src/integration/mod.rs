@@ -20,6 +20,7 @@ mod statement;
 mod tls;
 mod types;
 mod unnamed;
+mod waiting;
 
 macro_rules! on_each_version {
     ($($test:ident),+ $(,)?) => {
