@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, slice};
 
 use datawicket_core::{
     agent::AgentIdentity,
@@ -80,9 +80,7 @@ impl Agents {
     pub async fn let_in(&self, agent: Agent, shown: Vec<Connection>) -> Result<(), StoreError> {
         self.store
             .write(&[Area::Agents], move |scope| {
-                for connection in &shown {
-                    require_as_shown(scope, connection)?;
-                }
+                require_as_shown(scope, &shown)?;
                 let connections = shown.iter().map(|it| it.id).collect();
                 let agent = Agent {
                     connections,
@@ -98,7 +96,7 @@ impl Agents {
     pub async fn show(&self, agent: AgentId, shown: Connection) -> Result<(), StoreError> {
         self.store
             .write(&[Area::Agents], move |scope| {
-                require_as_shown(scope, &shown)?;
+                require_as_shown(scope, slice::from_ref(&shown))?;
                 let mut agent = let_in_agent(scope, agent)?;
                 agent.connections.insert(shown.id);
                 write_agent(scope, &agent)
@@ -219,7 +217,7 @@ fn read_agent(row: &Row<'_>, connections: BTreeSet<ConnectionId>) -> rusqlite::R
 
 pub(crate) fn write_agent(scope: &Scope<'_>, agent: &Agent) -> Result<(), StoreError> {
     let identity = serde_json::to_string(&agent.identity)?;
-    let written = scope.sql.execute(
+    scope.sql.execute(
         "insert into agents (id, name, identity, signer, created_at, last_used_at, blocked, seal)
          values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
          on conflict (id) do update set
@@ -237,8 +235,6 @@ pub(crate) fn write_agent(scope: &Scope<'_>, agent: &Agent) -> Result<(), StoreE
             scope.seal(&content(agent, &identity))?,
         ],
     )?;
-    // A table changed outside the app can make SQLite skip the row without an error.
-    require_row_changed(written)?;
     scope.sql.execute(
         "delete from agent_connections where agent_id = ?1",
         [Text(agent.id)],

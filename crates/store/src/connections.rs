@@ -151,15 +151,19 @@ pub(crate) fn load_connection(
     }
 }
 
-/// Where it is in the sidebar can be different.
-pub(crate) fn require_as_shown(scope: &Scope<'_>, shown: &Connection) -> Result<(), StoreError> {
-    match load_connection(scope, shown.id) {
-        Ok(saved) if saved.is_same_apart_from_its_place(shown) => Ok(()),
-        Ok(_) | Err(StoreError::NotFound | StoreError::Tampered) => {
-            Err(StoreError::ChangedMeanwhile)
-        }
-        Err(error) => Err(error),
-    }
+/// Where they are in the sidebar can be different.
+pub(crate) fn require_as_shown(scope: &Scope<'_>, shown: &[Connection]) -> Result<(), StoreError> {
+    let saved = load_connections(scope)?;
+    let is_as_shown = |shown: &Connection| {
+        saved.iter().any(|row| match row {
+            Checked::Trusted(saved) => saved.is_same_apart_from_its_place(shown),
+            Checked::Tampered(_) => false,
+        })
+    };
+    let are_as_shown = shown.iter().all(is_as_shown);
+    are_as_shown
+        .then_some(())
+        .ok_or(StoreError::ChangedMeanwhile)
 }
 
 fn check_connection(

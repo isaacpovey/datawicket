@@ -102,7 +102,7 @@ async fn a_program_whose_file_was_replaced_while_it_runs_is_refused() {
 #[tokio::test]
 async fn an_interpreter_without_a_script_is_not_let_in_as_a_program() {
     let app = App::start();
-    for name in ["lua5.4", "luajit", "pwsh", "tcsh"] {
+    for name in ["lua5.4", "luajit", "pwsh", "tcsh", "dotnet", "nodejs"] {
         let copy = app.path(name);
         fs::copy(env::current_exe().unwrap(), &copy).unwrap();
         let _running = app.run(&copy, [OsStr::new("--exact"), OsStr::new(STAND_IN)]);

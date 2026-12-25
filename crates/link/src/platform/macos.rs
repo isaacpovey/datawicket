@@ -387,5 +387,8 @@ mod tests {
             .output()
             .unwrap();
         assert!(moved.status.success(), "{moved:?}");
+        // Success alone would also mean that no test has this name.
+        let said = String::from_utf8_lossy(&moved.stdout);
+        assert!(said.contains("1 passed"), "{said}");
     }
 }
