@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use datawicket_core::connection::{Connection, ConnectionId, Environment};
 use datawicket_store::Connections as ConnectionStore;
-use gpui::{AppContext, Entity, Focusable, TestAppContext, VisualTestContext};
+use gpui::{AppContext, Entity, EntityInputHandler, Focusable, TestAppContext, VisualTestContext};
 use gpui_component::{Root, WindowExt};
 
 use super::{Access, Console, Page, export::Subject, results::Ending, run::Scope};
@@ -196,6 +196,23 @@ fn cancelling_before_the_question_leaves_nothing_behind(cx: &mut TestAppContext)
         assert_eq!(console.problem, None);
         assert!(console.shown.is_none());
     });
+}
+
+#[gpui::test]
+fn text_that_gets_shorter_before_its_run_starts_does_not_run(cx: &mut TestAppContext) {
+    let world = World::new(&[Environment::Development]);
+    let mut open = open(&world, "select 123456", cx);
+    open.console.update_in(open.cx, |console, window, cx| {
+        console.run(Scope::Everything, (window, cx));
+        let editor = console.editor.clone();
+        editor.update(cx, |editor, cx| {
+            let everything = 0.."select 123456".len();
+            editor.replace_text_in_range(Some(everything), "x", window, cx);
+        });
+    });
+    open.wait_for_end();
+    assert!(open.has_problem());
+    assert!(open.ran().is_empty());
 }
 
 #[gpui::test]

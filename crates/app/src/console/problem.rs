@@ -69,10 +69,10 @@ impl Problem {
         }
     }
 
-    pub fn nothing_to_go_on_with() -> Self {
+    pub fn nothing_ran_again() -> Self {
         Self::needs_attention(
-            "You are signed in to AWS",
-            "Nothing ran again by itself. Press Run when you are ready.",
+            "Nothing ran again",
+            "You are signed in to AWS. Press Run when you are ready.",
         )
     }
 

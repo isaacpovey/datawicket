@@ -52,17 +52,21 @@ impl Console {
     ) {
         // The browser can finish in the same moment as somebody cancels.
         let was_cancelled = self.work.take().is_some_and(|work| work.is_cancelling());
-        let signed_in = signed_in.filter(|_| !was_cancelled);
-        let failure = self.shown.as_mut().and_then(|it| it.failure.as_mut());
-        if let (Some(_), Some(failure)) = (&signed_in, failure) {
-            failure.expired_profile = None;
-        }
         cx.notify();
-        match (signed_in, self.unstarted.clone()) {
+        match (signed_in.filter(|_| !was_cancelled), self.still_wanted()) {
             (Some(Ok(())), Some(asked)) => self.run_asked(asked, (window, cx)),
-            (Some(Ok(())), None) => self.problem = Some(Problem::nothing_to_go_on_with()),
-            (Some(Err(problem)), _) => self.problem = Some(problem),
+            (Some(Ok(())), None) => self.replace_offer(Problem::nothing_ran_again()),
+            (Some(Err(problem)), _) => self.replace_offer(problem),
             (None, _) => self.problem = offer,
+        }
+    }
+
+    /// The error of a script has a page of its own, below which another one would contradict it.
+    fn replace_offer(&mut self, problem: Problem) {
+        let failure = self.shown.as_mut().and_then(|it| it.failure.as_mut());
+        match failure.filter(|it| it.expired_profile.is_some()) {
+            Some(offer) => *offer = problem,
+            None => self.problem = Some(problem),
         }
     }
 

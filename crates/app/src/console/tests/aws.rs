@@ -18,14 +18,18 @@ fn expired(world: &World) {
 }
 
 impl Open<'_> {
-    /// The profile that the error on screen offers to sign in to.
-    fn offered(&mut self) -> Option<String> {
+    /// The errors on screen, each with the profile that it offers to sign in to.
+    fn offers(&mut self) -> Vec<Option<String>> {
         self.console.read_with(self.cx, |console, _| {
             let shown = console.shown.as_ref();
             let failure = shown.and_then(|shown| shown.failure.as_ref());
-            let problem = console.problem.as_ref().or(failure)?;
-            problem.expired_profile.clone()
+            let problems = console.problem.iter().chain(failure);
+            problems.map(|it| it.expired_profile.clone()).collect()
         })
+    }
+
+    fn offered(&mut self) -> Option<String> {
+        self.offers().into_iter().flatten().next()
     }
 
     #[track_caller]
@@ -110,8 +114,7 @@ fn signing_in_to_aws_runs_nothing_that_was_decided_differently_since(cx: &mut Te
         open.sign_in();
         open.wait_for_end();
         assert!(open.ran().is_empty());
-        assert!(open.has_problem());
-        assert_eq!(open.offered(), None);
+        assert_eq!(open.offers(), [None]);
     }
 }
 
@@ -152,8 +155,7 @@ fn a_sign_in_to_aws_that_is_cancelled_or_fails_runs_nothing(cx: &mut TestAppCont
             Box::pin(async { Err(AwsError::SignInFailed { profile }) })
         }));
         open.wait_for_end();
-        assert!(open.has_problem());
-        assert_eq!(open.offered().as_deref(), Some(PROFILE));
+        assert_eq!(open.offers(), [Some(PROFILE.to_owned())]);
         assert!(open.ran().is_empty());
 
         *world.database.refuses.lock().unwrap() = None;

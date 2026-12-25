@@ -158,6 +158,12 @@ impl Console {
         }
     }
 
+    /// What was asked for and has not started, unless the text is another one by now.
+    pub(super) fn still_wanted(&self) -> Option<Asked> {
+        let asked = self.unstarted.clone()?;
+        (asked.revision == self.revision).then_some(asked)
+    }
+
     fn plan(&self, asked: Asked, cx: &App) -> Option<Plan> {
         let link = self.link.as_ref()?;
         Some(Plan {
