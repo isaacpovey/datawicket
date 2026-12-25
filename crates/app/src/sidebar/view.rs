@@ -19,7 +19,7 @@ use super::{
     navigation,
 };
 use crate::{
-    actions::{NewConnection, NewFolder, OpenStructure, button_for},
+    actions::{CancelRun, NewConnection, NewFolder, OpenStructure, button_for},
     agents, approvals,
     palette::OpenAs,
     shell::{TITLE_BAR_HEIGHT, drag_area},
@@ -170,11 +170,17 @@ impl Render for Sidebar {
             .child(drag_area().h(TITLE_BAR_HEIGHT))
             .child(navigation::top((&self.shell, waiting), self.page()))
             .child(
-                Self::with_actions(connections, cx).when(self.renaming.is_some(), |it| {
-                    it.on_action(cx.listener(|sidebar, _: &Escape, window, cx| {
-                        sidebar.cancel_renaming(window, cx);
-                    }))
-                }),
+                Self::with_actions(connections, cx)
+                    .when(self.renaming.is_some(), |it| {
+                        it.on_action(cx.listener(|sidebar, _: &Escape, window, cx| {
+                            sidebar.cancel_renaming(window, cx);
+                        }))
+                    })
+                    .when_some(self.waits_for_browser(), |it, id| {
+                        it.on_action(cx.listener(move |sidebar, _: &CancelRun, _, cx| {
+                            sidebar.close_up(id, cx);
+                        }))
+                    }),
             )
             .child(self.update.clone())
             .child(self.bottom(cx))

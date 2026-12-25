@@ -10,7 +10,7 @@
 - Folders with collapse, nesting, rename in place, drag to reorder and move.
 - Connection rows use `ConnectionLabel`. Opening one lists tables or collections, with estimated counts, below it.
 - Long lists are virtual. Typing while the sidebar has focus filters them.
-- Row states: closed, opening, needs AWS sign-in (a key on the row, and a line "Sign in to AWS" below it to click), failed (reason on hover), changed outside DataWicket (can only be deleted).
+- Row states: closed, opening, needs AWS sign-in (a key on the row, and a line "Sign in to AWS" below it to click), waiting for the browser (a clock, and a line below it that cancels), failed (reason on hover), changed outside DataWicket (can only be deleted).
 - First run shows one action: add a connection.
 - Panel sizes, window position and the tab in front are saved in the store and restored at launch. The shell already sends every change to a `watch` channel, and T16 saves the open tabs from it.
 

@@ -3,10 +3,13 @@ use datawicket_runtime::ConnectionError;
 use datawicket_ui::{Button, ErrorState, Severity};
 use gpui::{
     AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 
-use crate::console::sentence;
+use crate::{
+    actions::{CancelRun, with_shortcut},
+    console::sentence,
+};
 
 /// Why there is nothing newer to show, and what to do about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +26,29 @@ pub enum Remedy {
     CopyAgain,
     Reconnect,
     SignInToAws(String),
+    CancelSignIn,
+}
+
+/// Signing in to AWS, which happens in the browser. Dropping it ends that.
+pub struct SigningIn {
+    /// Shown in place of the offer to sign in.
+    pub trouble: Trouble,
+    _work: Task<()>,
+}
+
+impl SigningIn {
+    pub fn new(profile: &str, work: Task<()>) -> Self {
+        let trouble = Trouble {
+            title: "Finish signing in to AWS in your browser".into(),
+            message: format!("Signing in to the profile {profile}.").into(),
+            severity: Severity::NeedsAttention,
+            remedy: Some(Remedy::CancelSignIn),
+        };
+        Self {
+            trouble,
+            _work: work,
+        }
+    }
 }
 
 impl Remedy {
@@ -31,6 +57,7 @@ impl Remedy {
             Self::LoadAgain | Self::CopyAgain => "Try again",
             Self::Reconnect => "Reconnect",
             Self::SignInToAws(_) => "Sign in to AWS",
+            Self::CancelSignIn => "Cancel",
         }
     }
 }
@@ -67,7 +94,10 @@ impl Trouble {
     pub fn about_copying(self) -> Self {
         let remedy = self.remedy.map(|remedy| match remedy {
             Remedy::LoadAgain => Remedy::CopyAgain,
-            Remedy::CopyAgain | Remedy::Reconnect | Remedy::SignInToAws(_) => remedy,
+            Remedy::CopyAgain
+            | Remedy::Reconnect
+            | Remedy::SignInToAws(_)
+            | Remedy::CancelSignIn => remedy,
         });
         Self { remedy, ..self }
     }
@@ -124,6 +154,7 @@ impl Trouble {
 pub fn trouble_view(
     (id, trouble): (&'static str, &Trouble),
     put_right: impl Fn(&Remedy, &mut Window, &mut App) + 'static,
+    window: &Window,
 ) -> AnyElement {
     let Trouble {
         title,
@@ -135,6 +166,13 @@ pub fn trouble_view(
     let state = match remedy {
         Some(remedy) => {
             let button = Button::new(remedy.label());
+            let button = match remedy {
+                Remedy::CancelSignIn => with_shortcut(button, &CancelRun, window),
+                Remedy::LoadAgain
+                | Remedy::CopyAgain
+                | Remedy::Reconnect
+                | Remedy::SignInToAws(_) => button,
+            };
             state.action(button.on_click(move |_, window, cx| put_right(&remedy, window, cx)))
         }
         None => state,

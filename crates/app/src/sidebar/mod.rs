@@ -1,5 +1,6 @@
 //! Folders, connections, and what is in the connections that are open.
 
+mod aws;
 mod changes;
 mod drag;
 mod filter;
@@ -222,40 +223,6 @@ impl Sidebar {
         self.state_changed(cx);
     }
 
-    /// In the browser. Opens the connection afterwards.
-    fn sign_in_to_aws(&mut self, (id, profile): (ConnectionId, String), cx: &mut Context<Self>) {
-        let Some(link) = self.links.get_mut(&id) else {
-            return;
-        };
-        link.sign_in = SignIn::Waiting;
-        let signing_in = self
-            .services
-            .bridge
-            .run((self.services.sign_in_to_aws)(profile));
-        link.work = Some(cx.spawn(async move |sidebar, cx| {
-            let reason = match signing_in.await {
-                Ok(Ok(())) => {
-                    return sidebar
-                        .update(cx, |sidebar, cx| sidebar.open(id, cx))
-                        .unwrap_or(());
-                }
-                Ok(Err(error)) => error.to_string(),
-                Err(panic) => panic.to_string(),
-            };
-            sidebar
-                .update(cx, |sidebar, cx| sidebar.sign_in_failed((id, &reason), cx))
-                .unwrap_or(());
-        }));
-        self.state_changed(cx);
-    }
-
-    fn sign_in_failed(&mut self, (id, reason): (ConnectionId, &str), cx: &mut Context<Self>) {
-        if let Some(link) = self.links.get_mut(&id) {
-            link.sign_in = SignIn::Failed(sentence(reason).into());
-        }
-        self.state_changed(cx);
-    }
-
     fn saved<'a>(&self, cx: &'a App) -> &'a SavedTree {
         &self.services.known.read(cx).tree
     }
@@ -369,6 +336,7 @@ impl Sidebar {
                 match note {
                     Note::Loading | Note::Empty => return,
                     Note::NeedsAwsSignIn => self.activate_connection(connection, cx),
+                    Note::WaitingForBrowser => self.close_up(connection, cx),
                     Note::Failed(_) => self.open(connection, cx),
                 }
                 // The note is gone.
@@ -405,10 +373,11 @@ impl Sidebar {
         }
     }
 
-    /// Hides what is in a connection. Its session stays open.
+    /// Hides what is in a connection, and gives up what it waits for. Its session stays open.
     fn close_up(&mut self, id: ConnectionId, cx: &mut Context<Self>) {
         if let Some(link) = self.links.get_mut(&id) {
             link.contents = None;
+            link.sign_in = SignIn::NotAsked;
             link.work = None;
         }
         self.state_changed(cx);

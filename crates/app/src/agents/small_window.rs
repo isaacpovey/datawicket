@@ -9,12 +9,7 @@ use gpui::{
     WindowBounds, WindowId, WindowOptions, px, size,
 };
 
-use super::{
-    Asking,
-    aws_notice::{self, show_expired_sessions},
-    sheet::ConnectSheet,
-    words::name_of,
-};
+use super::{Asking, aws_notice::show_expired_sessions, sheet::ConnectSheet, words::name_of};
 use crate::{
     actions::{CloseTab, CloseWindow},
     alert::{self, Afterwards},
@@ -41,9 +36,9 @@ enum State {
 /// Follows the questions until the app quits.
 pub fn show_without_main_window(services: Services, cx: &mut App) {
     let asking = services.asking.clone();
-    show_expired_sessions(&services, cx);
+    show_expired_sessions(services.clone(), cx);
     let small = cx.new(|_| SmallWindow {
-        services: services.clone(),
+        services,
         state: State::Closed,
         notified: None,
     });
@@ -62,9 +57,8 @@ pub fn show_without_main_window(services: Services, cx: &mut App) {
     notifications::on_click(
         move |response, cx| {
             if response.tag == NOTIFICATION {
-                return small.update(cx, SmallWindow::answer_now);
+                small.update(cx, SmallWindow::answer_now);
             }
-            aws_notice::answered((response, &services), cx);
         },
         cx,
     );

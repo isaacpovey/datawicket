@@ -1,7 +1,7 @@
 use datawicket_core::{browse::Sort, engine::EngineError};
 
 use super::*;
-use crate::structure::Remedy;
+use crate::{structure::Remedy, test_world::OpenBrowser};
 
 fn numbered(ids: impl IntoIterator<Item = i32>) -> Vec<Value> {
     ids.into_iter().map(Value::Int32).collect()
@@ -95,6 +95,34 @@ fn a_failure_keeps_the_rows_and_says_that_they_are_old(cx: &mut TestAppContext) 
     it.act(|view, (window, cx)| view.put_right(&Remedy::LoadAgain, (window, cx)));
     it.wait_until_read();
     assert!(it.read(|view, _| view.trouble.is_none()));
+}
+
+#[gpui::test]
+fn a_sign_in_to_aws_can_be_cancelled_and_started_again(cx: &mut TestAppContext) {
+    let world = world(Environment::Development, 30);
+    *world.database.refuses.lock().unwrap() = Some(EngineError::AwsSessionExpired {
+        profile: "reader".to_owned(),
+    });
+    let mut it = open(world, table("orders"), cx);
+    it.wait_for(|view| view.trouble.is_some());
+    let offer = it.read(|view, _| view.trouble.clone().unwrap().remedy.unwrap());
+    let sign_in = |view: &mut DataView, (window, cx): InWindow<'_, '_>| {
+        view.put_right(&offer, (window, cx));
+    };
+
+    let browser = OpenBrowser::default();
+    let signs_in = it.read(|view, _| view.services.sign_in_to_aws.clone());
+    it.act(|view, _| view.services.sign_in_to_aws = browser.sign_in());
+    it.act(sign_in);
+    assert_eq!(browser.waiting(), 1);
+    it.press("cmd-.");
+    assert!(it.read(|view, _| view.signing_in.is_none()));
+    wait_until(it.cx, |_| browser.waiting() == 0);
+
+    it.act(|view, _| view.services.sign_in_to_aws = signs_in);
+    it.act(sign_in);
+    it.wait_for(|view| view.shown.is_some());
+    assert!(it.read(|view, _| view.trouble.is_none() && view.signing_in.is_none()));
 }
 
 #[gpui::test]

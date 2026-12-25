@@ -10,13 +10,14 @@ use datawicket_core::{
 };
 use datawicket_secrets::SavedPassword;
 use datawicket_store::{Connections, Item, OpenStore, Store};
-use gpui::{Modifiers, MouseButton};
+use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent};
 
 use super::*;
 use crate::{
+    services::SignInToAws,
     sidebar::{SavedConnections, tests::Status},
     test_world::{
-        FakeDatabase, connection,
+        FakeDatabase, OpenBrowser, connection,
         outline::{named, outline, tree},
     },
 };
@@ -345,6 +346,105 @@ fn an_expired_aws_session_is_signed_in_to_from_the_row(cx: &mut TestAppContext) 
     it.cx.simulate_keystrokes("down enter");
     it.wait_for_rows(&["activity*", "(Empty)"]);
     assert_eq!(*it.database.signed_in_to.lock().unwrap(), [profile]);
+}
+
+impl Opened<'_> {
+    /// "activity" with the line that offers to sign in to AWS.
+    fn wait_for_offer(&mut self) {
+        *self.database.refuses.lock().unwrap() = Some(EngineError::AwsSessionExpired {
+            profile: "activity-prod-reader".to_owned(),
+        });
+        self.cx.simulate_keystrokes("down enter");
+        self.wait_for_rows(&["activity*", "(NeedsAwsSignIn)"]);
+    }
+
+    fn sign_in_with(&mut self, sign_in: SignInToAws) {
+        self.shell.update(self.cx, |shell, cx| {
+            let sidebar = shell.connections.clone();
+            sidebar.update(cx, |sidebar, _| sidebar.sign_in_with(sign_in));
+        });
+    }
+
+    fn click_note(&mut self, click_count: usize) {
+        let position = self.sidebar(|sidebar, _| sidebar.place_in_row(1, 0.5));
+        let (button, modifiers) = (MouseButton::Left, Modifiers::none());
+        self.cx.simulate_event(MouseDownEvent {
+            position,
+            modifiers,
+            button,
+            click_count,
+            first_mouse: false,
+        });
+        self.cx.simulate_event(MouseUpEvent {
+            position,
+            modifiers,
+            button,
+            click_count,
+        });
+    }
+}
+
+#[gpui::test]
+fn a_sign_in_to_aws_can_be_cancelled_from_the_row(cx: &mut TestAppContext) {
+    let mut it = open("activity", cx);
+    it.wait_for_offer();
+    let browser = OpenBrowser::default();
+    it.sign_in_with(browser.sign_in());
+    let cancel: [fn(&mut Opened<'_>); 3] = [
+        |it| it.cx.simulate_keystrokes("cmd-."),
+        |it| it.cx.simulate_keystrokes("down enter"),
+        |it| it.click_note(1),
+    ];
+    for cancel in cancel {
+        it.cx.simulate_keystrokes("down enter");
+        it.wait_for_rows(&["activity*", "(WaitingForBrowser)"]);
+        assert_eq!(it.statuses(), [Status::WaitingForBrowser]);
+        assert_eq!(browser.waiting(), 1);
+        cancel(&mut it);
+        it.wait_for_rows(&["activity*", "(NeedsAwsSignIn)"]);
+        it.wait_for(|_| browser.waiting(), &0);
+    }
+}
+
+#[gpui::test]
+fn a_double_click_signs_in_to_aws_once(cx: &mut TestAppContext) {
+    let mut it = open("activity", cx);
+    it.wait_for_offer();
+    let browser = OpenBrowser::default();
+    it.sign_in_with(browser.sign_in());
+    it.click_note(1);
+    it.click_note(2);
+    it.wait_for_rows(&["activity*", "(WaitingForBrowser)"]);
+    it.click_note(1);
+    it.click_note(2);
+    it.wait_for_rows(&["activity*", "(NeedsAwsSignIn)"]);
+}
+
+#[gpui::test]
+fn a_sign_in_to_aws_that_ends_as_it_is_cancelled_opens_nothing(cx: &mut TestAppContext) {
+    let mut it = open("activity", cx);
+    it.wait_for_offer();
+    *it.database.refuses.lock().unwrap() = None;
+    let (signed_in, is_signed_in) = std::sync::mpsc::channel();
+    it.sign_in_with(Arc::new(move |_| {
+        let signed_in = signed_in.clone();
+        Box::pin(async move {
+            signed_in.send(()).unwrap();
+            Ok(())
+        })
+    }));
+    it.shell.clone().update(it.cx, |shell, cx| {
+        shell.connections.clone().update(cx, |sidebar, cx| {
+            sidebar.press_note(cx);
+            is_signed_in.recv().unwrap();
+            // Time for the answer to reach the sidebar, which looks at it after this.
+            std::thread::sleep(Duration::from_millis(50));
+            sidebar.press_note(cx);
+        });
+    });
+    it.cx.run_until_parked();
+    assert_eq!(it.rows(), ["activity*", "(NeedsAwsSignIn)"]);
+    assert_eq!(it.database.open_sessions(), 0);
 }
 
 #[gpui::test]

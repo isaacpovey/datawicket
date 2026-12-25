@@ -4,9 +4,9 @@ use datawicket_ui::{
     ActiveTokens, CONTROL_HEIGHT, CONTROL_RADIUS, ConnectionLabel, Icon, IconName, Tokens,
 };
 use gpui::{
-    Context, Div, ElementId, InteractiveElement, MouseButton, MouseDownEvent, ParentElement,
-    Pixels, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, accesskit::Role,
-    div, prelude::FluentBuilder, px, transparent_black,
+    ClickEvent, Context, Div, ElementId, InteractiveElement, MouseButton, MouseDownEvent,
+    ParentElement, Pixels, SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
+    accesskit::Role, div, prelude::FluentBuilder, px, transparent_black,
 };
 use gpui_component::{input::Input, tooltip::Tooltip};
 
@@ -23,6 +23,7 @@ pub const ROW_HEIGHT: Pixels = px(29.);
 const INDENT: f32 = 16.;
 /// Deeper rows look like this one, or no room would be left for the names.
 const DEEPEST_INDENT: u16 = 6;
+const FINISH_IN_BROWSER: &str = "Finish signing in to AWS in your browser. ⌘. cancels.";
 
 fn indent(depth: usize) -> Pixels {
     let steps = u16::try_from(depth).map_or(DEEPEST_INDENT, |depth| depth.min(DEEPEST_INDENT));
@@ -87,7 +88,12 @@ impl Sidebar {
                     }
                 },
             ))
-            .on_click(cx.listener(move |sidebar, _, window, cx| {
+            .on_click(cx.listener(move |sidebar, event: &ClickEvent, window, cx| {
+                // A click replaces the line below a connection. The second half of a double click
+                // would undo what the first one did.
+                if matches!(key, RowKey::Note(_)) && event.click_count() > 1 {
+                    return;
+                }
                 let is_renaming = sidebar
                     .renaming
                     .as_ref()
@@ -245,6 +251,14 @@ fn note_line(line: Div, (depth, note): (usize, &Note), tokens: &Tokens) -> Div {
     match note {
         Note::Loading | Note::Empty => line.child(note.text()),
         Note::NeedsAwsSignIn => line.text_color(tokens.amber).child(note.text()),
+        Note::WaitingForBrowser => line
+            .child(
+                with_hint(note.text().into(), FINISH_IN_BROWSER.into())
+                    .flex_1()
+                    .min_w_0()
+                    .truncate(),
+            )
+            .child(div().flex_none().text_color(tokens.text).child("Cancel")),
         Note::Failed(reason) => line.text_color(tokens.red).child(
             with_hint(note.text().into(), reason.clone())
                 .flex_1()
@@ -283,11 +297,7 @@ fn status_mark(status: &Status, tokens: &Tokens) -> Option<Stateful<Div>> {
             tokens.amber,
             format!("The AWS session for {profile} has expired. Click to sign in to AWS.").into(),
         ),
-        Status::WaitingForBrowser => (
-            IconName::Clock,
-            tokens.amber,
-            "Finish signing in to AWS in your browser".into(),
-        ),
+        Status::WaitingForBrowser => (IconName::Clock, tokens.amber, FINISH_IN_BROWSER.into()),
         Status::Failed(reason) => (IconName::Close, tokens.red, reason.clone()),
     };
     let mark = div()

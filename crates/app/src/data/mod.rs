@@ -65,7 +65,7 @@ use crate::{
     console::{Access, is_same_place},
     grid::{Direction, Marks, Sorted},
     services::{KnownConnection, Services},
-    structure::{Page, Trouble, highlighting},
+    structure::{Page, SigningIn, Trouble, highlighting},
 };
 
 type InWindow<'a, 'b> = (&'a mut Window, &'a mut Context<'b, DataView>);
@@ -83,6 +83,7 @@ pub struct DataView {
     reading: Option<Reading>,
     /// Why there is nothing newer to show.
     trouble: Option<Trouble>,
+    signing_in: Option<SigningIn>,
     /// What was asked last. Differs from what is shown while that is read, or when it failed.
     wanted: Question,
     filter: FilterBox,
@@ -177,6 +178,7 @@ impl DataView {
             shown: None,
             reading: None,
             trouble: None,
+            signing_in: None,
             wanted: Question::default(),
             filter,
             access: Access::at_first(known.environment),
@@ -322,6 +324,7 @@ impl DataView {
             shown.counting = None;
         }
         self.asking = None;
+        self.signing_in = None;
         self.linked.forget();
         if !self.has_unsaved() {
             self.forget_places(cx);

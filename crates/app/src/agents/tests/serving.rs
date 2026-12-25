@@ -5,16 +5,17 @@ use std::{
     sync::Arc,
 };
 
+use datawicket_aws::AwsError;
 use datawicket_core::engine::EngineError;
 use datawicket_link::{DevelopmentLink, LinkError, LinkServer, TrustedBridge};
 use datawicket_runtime::McpServer;
 use gpui::{SharedString, SystemNotificationResponse};
 
 use super::{
-    sheet::{wait_for_windows, without_window},
+    sheet::{start_without_window, wait_for_windows, without_window},
     *,
 };
-use crate::agents::serve;
+use crate::{agents::serve, services::SignInToAws, test_world::OpenBrowser};
 
 fn link(world: &World) -> Result<LinkServer, LinkError> {
     let only_ours = Permissions::from_mode(0o700);
@@ -108,6 +109,129 @@ fn the_button_of_the_notification_signs_in_to_aws(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(*world.database.signed_in_to.lock().unwrap(), ["reader"]);
     assert!(cx.windows().is_empty());
+    wait_for_buttons(&[], cx);
+}
+
+fn press((tag, button): (&SharedString, &'static str), cx: &TestAppContext) {
+    cx.simulate_system_notification_response(SystemNotificationResponse {
+        tag: tag.clone(),
+        action_id: Some(button.into()),
+    });
+}
+
+/// The buttons of the notifications that are there.
+#[track_caller]
+fn wait_for_buttons(expected: &[&str], cx: &mut TestAppContext) {
+    let buttons = |cx: &TestAppContext| -> Vec<_> {
+        let delivered = cx.delivered_system_notifications().into_iter();
+        let actions = delivered.flat_map(|it| it.actions);
+        actions.map(|it| it.id.to_string()).collect()
+    };
+    for _ in 0..1_000 {
+        cx.run_until_parked();
+        if buttons(cx) == expected {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(buttons(cx), expected);
+}
+
+/// The tag of the notification, whose button starts `sign_in`.
+fn offered(
+    world: &World,
+    (sign_in, cx): (SignInToAws, &mut TestAppContext),
+) -> (Services, SharedString) {
+    let services = Services {
+        sign_in_to_aws: sign_in,
+        ..world.services(cx)
+    };
+    start_without_window((world, &services), cx);
+    let tag = needs_sign_in(world, cx);
+    (services, tag)
+}
+
+#[gpui::test]
+fn a_sign_in_to_aws_for_an_agent_can_be_cancelled(cx: &mut TestAppContext) {
+    let world = World::new(&[Environment::Development]);
+    let browser = OpenBrowser::default();
+    let (_services, tag) = offered(&world, (browser.sign_in(), cx));
+    press((&tag, "sign-in"), cx);
+    wait_for_buttons(&["cancel"], cx);
+    assert_eq!(browser.waiting(), 1);
+    press((&tag, "cancel"), cx);
+    wait_for_buttons(&[], cx);
+    for _ in 0..1_000 {
+        if browser.waiting() == 0 {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("the command still runs");
+}
+
+#[gpui::test]
+fn a_failed_sign_in_to_aws_for_an_agent_is_offered_again(cx: &mut TestAppContext) {
+    let world = World::new(&[Environment::Development]);
+    let fails: SignInToAws =
+        Arc::new(|profile| Box::pin(async { Err(AwsError::SignInFailed { profile }) }));
+    let (_services, tag) = offered(&world, (fails, cx));
+    for shown in [3, 5] {
+        press((&tag, "sign-in"), cx);
+        wait_until_shown(shown, cx);
+        wait_for_buttons(&["sign-in"], cx);
+    }
+}
+
+#[track_caller]
+fn wait_until_shown(times: usize, cx: &mut TestAppContext) {
+    for _ in 0..1_000 {
+        cx.run_until_parked();
+        if cx.shown_system_notifications().len() == times {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(cx.shown_system_notifications().len(), times);
+}
+
+#[gpui::test]
+fn a_sign_in_to_aws_that_ends_as_it_is_cancelled_says_nothing(cx: &mut TestAppContext) {
+    let world = World::new(&[Environment::Development]);
+    let (failed, has_failed) = std::sync::mpsc::channel();
+    let fails: SignInToAws = Arc::new(move |profile| {
+        let failed = failed.clone();
+        Box::pin(async move {
+            failed.send(()).unwrap();
+            Err(AwsError::SignInFailed { profile })
+        })
+    });
+    let (_services, tag) = offered(&world, (fails, cx));
+    press((&tag, "sign-in"), cx);
+    has_failed.recv().unwrap();
+    // Time for the answer to reach the app, which looks at it only when the test waits.
+    std::thread::sleep(Duration::from_millis(50));
+    press((&tag, "cancel"), cx);
+    cx.run_until_parked();
+    assert!(cx.delivered_system_notifications().is_empty());
+}
+
+#[gpui::test]
+fn an_agent_that_tries_again_does_not_replace_the_way_to_cancel(cx: &mut TestAppContext) {
+    let world = World::new(&[Environment::Development]);
+    let browser = OpenBrowser::default();
+    let (services, tag) = offered(&world, (browser.sign_in(), cx));
+    press((&tag, "sign-in"), cx);
+    world.clock.move_on(time::Duration::minutes(11));
+    let mut expired = services.broker.expired_sessions();
+    let client = world.broker.client(signed("helper"));
+    let catalog = client.catalog((world.connections[0].id, soon_enough()));
+    assert!(world.block_on(catalog).is_err());
+    world.block_on(expired.recv()).unwrap();
+    // Time for it to reach the app.
+    std::thread::sleep(Duration::from_millis(50));
+    cx.run_until_parked();
+    wait_for_buttons(&["cancel"], cx);
 }
 
 #[gpui::test]

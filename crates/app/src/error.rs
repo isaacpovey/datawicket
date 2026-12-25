@@ -1,6 +1,5 @@
 use std::{env::VarError, fmt::Display, io};
 
-use datawicket_aws::AwsError;
 use datawicket_core::APP_NAME;
 use datawicket_runtime::DecideError;
 use datawicket_secrets::SecretsError;
@@ -66,8 +65,6 @@ pub enum AppError {
     AgentsNotChanged(#[source] StoreError),
     #[error("Your answer to the agent could not be saved: {0}")]
     AgentNotAnswered(#[source] DecideError),
-    #[error("DataWicket could not sign in to AWS: {0}")]
-    NotSignedInToAws(#[source] AwsError),
     #[error("Your answer did not count: {0}")]
     RequestNotAnswered(#[source] DecideError),
     #[error("{APP_NAME} could not remember that it told you something, so it does not: {0}")]
