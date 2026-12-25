@@ -47,11 +47,20 @@ impl Settings {
     {
         self.store
             .write(&[Area::Settings], move |scope| {
+                let key = setting.key.0;
+                let value = serde_json::to_string(&setting.value)?;
                 scope.sql.execute(
                     "insert or replace into settings (key, value) values (?1, ?2)",
-                    params![setting.key.0, Json(setting.value)],
+                    params![key, value],
                 )?;
-                Ok(())
+                // In the way that `load` reads it, because a file that was changed outside the app
+                // can keep the old row, also the one that pauses all agents.
+                let kept: String = scope.sql.query_row(
+                    "select value from settings where key = ?1",
+                    [key],
+                    |row| row.get(0),
+                )?;
+                (kept == value).then_some(()).ok_or(StoreError::NotKept)
             })
             .await
     }

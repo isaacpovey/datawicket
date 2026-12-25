@@ -1,6 +1,7 @@
 #![expect(unsafe_code, reason = "the only module that calls macOS directly")]
 
 use std::{
+    env,
     ffi::{OsStr, c_int, c_void},
     io,
     mem::MaybeUninit,
@@ -30,6 +31,8 @@ mod signature;
 pub use signature::Signature;
 
 const PATH_BYTES: usize = 4096;
+/// macOS adds its value to the path of the folder.
+const MOVES_THE_FOLDER: &str = "DIRHELPER_USER_DIR_SUFFIX";
 /// The most the kernel lets a program be started with, and the largest buffer it accepts.
 const ARGUMENT_BYTES: usize = 1024 * 1024;
 
@@ -311,6 +314,9 @@ impl AsRawFd for ProcessWatch {
 
 /// The folder that only this user can open. `$TMPDIR` is not used because an agent can change it.
 pub fn user_temp_folder() -> io::Result<PathBuf> {
+    if env::var_os(MOVES_THE_FOLDER).is_some() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     let mut path = [0_u8; PATH_BYTES];
     // SAFETY: `path` has room for the size that is passed.
     let length = unsafe {
@@ -357,5 +363,29 @@ fn mach_succeeded(status: kern_return_t) -> io::Result<()> {
     match status {
         KERN_SUCCESS => Ok(()),
         _ => Err(io::ErrorKind::NotFound.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    use super::*;
+
+    /// Runs itself again with the variable, because setting one here would change it for all tests.
+    #[test]
+    fn an_agent_cannot_move_the_folder() {
+        if env::var_os(MOVES_THE_FOLDER).is_some() {
+            assert!(user_temp_folder().is_err());
+            return;
+        }
+        assert!(user_temp_folder().is_ok());
+        let this_test = "platform::macos::tests::an_agent_cannot_move_the_folder";
+        let moved = Command::new(env::current_exe().unwrap())
+            .args(["--exact", this_test])
+            .env(MOVES_THE_FOLDER, ".")
+            .output()
+            .unwrap();
+        assert!(moved.status.success(), "{moved:?}");
     }
 }

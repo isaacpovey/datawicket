@@ -64,6 +64,17 @@ const INTERPRETERS: &[Interpreter] = &[
     without_options("dash"),
     without_options("fish"),
     without_options("ksh"),
+    without_options("csh"),
+    without_options("tcsh"),
+    without_options("nu"),
+    without_options("elvish"),
+    without_options("pwsh"),
+    without_options("lua"),
+    without_options("luajit"),
+    without_options("pypy"),
+    without_options("julia"),
+    without_options("tclsh"),
+    without_options("expect"),
 ];
 
 const fn without_options(name: &'static str) -> Interpreter {
@@ -230,6 +241,8 @@ mod tests {
             ("net.java.openjdk.java", Some("java")),
             ("bun", Some("bun")),
             ("bash", Some("bash")),
+            ("lua-55554944", Some("lua")),
+            ("tclsh8.6", Some("tclsh")),
             ("com.anthropic.claude-code", None),
             ("codex", None),
             ("2.1.354", None),

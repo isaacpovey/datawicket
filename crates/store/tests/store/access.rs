@@ -5,7 +5,7 @@ use datawicket_core::{
 };
 use datawicket_store::{
     AccessLevels, Agent, AgentUse, Agents, Checked, Connections, GrantId, Item, MoveItem, NewGrant,
-    StoreError,
+    Setting, SettingKey, Settings, StoreError,
 };
 use time::Duration;
 
@@ -787,4 +787,63 @@ async fn a_block_that_the_file_ignores_is_an_error() {
         ..agent(1, &[connection_id(1)])
     };
     assert!(agents.save(blocked).await.is_err());
+}
+
+/// A second table of connections in which the first of two rows for the same one never changes.
+const KEEP_THE_OLD_ONE: &str = "
+    pragma foreign_keys = off;
+    pragma writable_schema = on;
+    update sqlite_schema set sql = replace(replace(replace(sql,
+        ' references connections (id) on delete cascade', ''),
+        ' references connections (id) on delete set null', ''),
+        ' references connections (id)', '');
+    pragma writable_schema = reset;
+    create table old_connections as select * from connections;
+    drop table connections;
+    create table connections (
+        id text, folder_id text, position integer, name text, engine text, environment text,
+        spec text, seal blob, copy integer,
+        ignores integer generated always as (iif(copy = 1 and environment = 'production', null, 1))
+            not null on conflict ignore
+    );
+    insert into connections select *, 1 from old_connections;
+    insert into connections select *, 2 from old_connections;";
+
+#[tokio::test]
+async fn a_changed_connection_that_the_file_ignores_is_an_error() {
+    let (test, connections, _agents) = sample().await;
+    test.execute(KEEP_THE_OLD_ONE);
+    let changed = connections.update(in_production(1)).await;
+    assert!(matches!(changed, Err(StoreError::NotKept)), "{changed:?}");
+}
+
+#[tokio::test]
+async fn two_rows_for_one_connection_are_tampered() {
+    let (test, connections, _agents) = sample().await;
+    test.execute(KEEP_THE_OLD_ONE);
+    let loaded = connections.load(connection_id(1)).await;
+    assert!(matches!(loaded, Err(StoreError::Tampered)), "{loaded:?}");
+    let tree = connections.load_tree().await.unwrap();
+    let expected = [2, 1].map(|number| Checked::Tampered(connection_id(number)));
+    assert_eq!(tree.connections, expected);
+}
+
+/// The switch that pauses all agents is one.
+#[tokio::test]
+async fn a_setting_that_the_file_ignores_is_an_error() {
+    let test = TestStore::new().await;
+    let settings = Settings::new(test.store.clone());
+    let pause = |value: &'static str| Setting {
+        key: SettingKey("agent_access"),
+        value,
+    };
+    settings.save(pause("on")).await.unwrap();
+    // Without its key, the table takes a second row and the first one still counts.
+    test.execute(
+        "alter table settings rename to old_settings;
+         create table settings (key text, value text);
+         insert into settings select * from old_settings;",
+    );
+    let saved = settings.save(pause("paused")).await;
+    assert!(matches!(saved, Err(StoreError::NotKept)), "{saved:?}");
 }
