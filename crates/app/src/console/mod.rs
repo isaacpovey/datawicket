@@ -1,6 +1,7 @@
 //! A tab with an editor and what the last run gave back.
 
 mod access;
+mod aws;
 mod database;
 mod export;
 mod file_text;
@@ -27,6 +28,7 @@ mod workers;
 use std::{sync::Arc, time::Instant};
 
 use datawicket_core::{
+    catalog::ObjectRef,
     connection::{Connection, ConnectionId},
     engine::{Language, Returns},
 };
@@ -50,6 +52,7 @@ use self::{
     insert::SqlInsert,
     problem::Problem,
     results::Results,
+    run::Asked,
     runner::{Runner, session_key},
     underline::Failed,
     work::Work,
@@ -96,6 +99,8 @@ pub struct Console {
     work: Option<Work>,
     shown: Option<Shown>,
     problem: Option<Problem>,
+    /// What the last run was to be, while nothing of it has started.
+    unstarted: Option<Asked>,
     failed: Option<Failed>,
     /// Said beside the result until the next run.
     exported: Option<String>,
@@ -186,12 +191,7 @@ impl Console {
         let completion = cx.new(|cx| Completion::new(editor.clone(), cx));
         let suggestions = cx.observe(&completion, |_, _, cx| cx.notify());
         let tables = cx.subscribe(&completion, |console, _, OpenTable(table), cx| {
-            if let Some(link) = &console.link {
-                cx.emit(OpenFound {
-                    target: Target::Object(link.connection.id, table.clone()),
-                    open_as: OpenAs::Usual,
-                });
-            }
+            console.open_table(table, cx);
         });
         let hints = cx.subscribe(&completion, |console, _, _: &HintsChanged, cx| {
             console.underline(cx);
@@ -211,6 +211,7 @@ impl Console {
             work: None,
             shown: None,
             problem: None,
+            unstarted: None,
             failed: None,
             exported: None,
             layout: Layout::Table,
@@ -222,6 +223,15 @@ impl Console {
             console.connect_to((connection, saved.database.clone()), cx);
         }
         console
+    }
+
+    fn open_table(&self, table: &ObjectRef, cx: &mut Context<Self>) {
+        if let Some(link) = &self.link {
+            cx.emit(OpenFound {
+                target: Target::Object(link.connection.id, table.clone()),
+                open_as: OpenAs::Usual,
+            });
+        }
     }
 
     pub fn text<'a>(&self, cx: &'a App) -> &'a Rope {
@@ -358,6 +368,7 @@ impl Console {
         self.work = None;
         self.shown = None;
         self.problem = None;
+        self.unstarted = None;
         self.exported = None;
     }
 
@@ -418,6 +429,7 @@ impl Console {
             return;
         };
         link.access = link.access.toggled();
+        self.unstarted = None;
         if link.access == Access::ReadOnly
             && let Some(work) = &self.work
             && work.may_write()

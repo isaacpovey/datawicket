@@ -1,4 +1,5 @@
 mod access;
+mod aws;
 mod fields;
 mod on_postgres;
 mod scripts;

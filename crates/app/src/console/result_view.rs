@@ -1,6 +1,6 @@
 use datawicket_core::engine::Returns;
 use datawicket_ui::{
-    ActiveTokens, Button, ButtonKind, EmptyState, ErrorState, IconName, SegmentedControl, code_text,
+    ActiveTokens, Button, ButtonKind, EmptyState, IconName, SegmentedControl, code_text,
 };
 use gpui::{
     AnyElement, App, Context, Div, FontWeight, InteractiveElement, IntoElement, List,
@@ -11,6 +11,7 @@ use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 
 use super::{
     Console, FORMATS, Page, Shown,
+    aws::error_state,
     export::Subject,
     results::{Ending, Results, Returned},
     words::{count, time_taken},
@@ -21,14 +22,14 @@ use crate::grid::{Layout, RowFormat, one_line};
 impl Console {
     pub(super) fn result_pane(&self, cx: &mut Context<Self>) -> Div {
         let pane = div().size_full().flex().flex_col();
-        let pane = pane.children(self.problem.clone().map(|problem| {
+        let pane = pane.children(self.problem.as_ref().map(|problem| {
             div()
                 .flex_none()
                 .max_h(px(200.))
                 .id("problem")
                 .overflow_y_scroll()
                 .p(px(12.))
-                .child(ErrorState::new(problem.title, problem.message).severity(problem.severity))
+                .child(error_state(problem, cx))
         }));
         let has_result = self.shown.as_ref().is_some_and(|shown| {
             shown.script.is_some() || !shown.grids.is_empty() || self.problem.is_none()
@@ -113,19 +114,18 @@ impl Console {
         let tokens = cx.tokens();
         let line = div().flex().items_center().gap(px(8.)).truncate();
         if let Some((work, time)) = self.visible_work() {
-            let rows = match (&work.kind, &self.shown) {
-                (WorkKind::Export(rows), _) => *rows.borrow(),
-                (WorkKind::Run(_), Some(shown)) if shown.finished.is_none() => shown.results.rows(),
-                (WorkKind::Run(_), _) => 0,
+            let (verb, rows) = match (&work.kind, &self.shown) {
+                (WorkKind::SignInToAws, _) => ("Signing in to AWS", None),
+                (WorkKind::Export(rows), _) => ("Exporting", Some(*rows.borrow())),
+                (WorkKind::Run(_), Some(shown)) if shown.finished.is_none() => {
+                    ("Running", Some(shown.results.rows()))
+                }
+                (WorkKind::Run(_), _) => ("Running", Some(0)),
             };
             let rows = match self.returns(cx) {
-                Returns::Rows => Some(count(rows, "row")),
+                Returns::Rows => rows.map(|rows| count(rows, "row")),
                 // A script says what it left only once it has ended.
                 Returns::Documents => None,
-            };
-            let verb = match work.kind {
-                WorkKind::Run(_) => "Running",
-                WorkKind::Export(_) => "Exporting",
             };
             return line
                 .children(rows.map(|rows| div().font_weight(FontWeight::MEDIUM).child(rows)))
@@ -173,7 +173,12 @@ impl Console {
         let shown = self.shown.as_ref()?;
         match shown.page {
             Page::Notices => Some(notices(shown, cx).into_any_element()),
-            Page::Value(_) | Page::Errors => shown.script_page(),
+            Page::Value(position) => shown.value_page(position),
+            Page::Errors => {
+                let error = error_state(shown.failure.as_ref()?, cx);
+                let page = div().id("errors").size_full().overflow_y_scroll();
+                Some(page.p(px(12.)).child(error).into_any_element())
+            }
             Page::Statement(position) => match shown.grids.get(position).cloned().flatten() {
                 Some(grid) => Some(grid.into_any_element()),
                 None => {

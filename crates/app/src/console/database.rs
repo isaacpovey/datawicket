@@ -87,6 +87,9 @@ impl Console {
             self.refresh_names(cx);
             self.problem = Some(Problem::database_changed());
         }
+        if is_other {
+            self.unstarted = None;
+        }
         if let Some(link) = &mut self.link {
             link.database = Some(name);
             self.suggest_in_database(cx);

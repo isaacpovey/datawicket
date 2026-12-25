@@ -59,6 +59,13 @@ pub enum Scope {
     Everything,
 }
 
+/// Which part of which text.
+#[derive(Debug, Clone)]
+pub struct Asked {
+    wanted: Wanted,
+    revision: u64,
+}
+
 /// Everything that was decided when somebody pressed Run.
 struct Plan {
     engine: Arc<dyn Engine>,
@@ -106,10 +113,19 @@ impl Console {
         if self.work.as_ref().is_some_and(Work::is_export) {
             return;
         }
-        let Some(plan) = self.plan(scope, cx) else {
+        self.run_asked(self.asked(scope, cx), (window, cx));
+    }
+
+    pub(super) fn run_asked(
+        &mut self,
+        asked: Asked,
+        (window, cx): (&mut Window, &mut Context<Self>),
+    ) {
+        let Some(plan) = self.plan(asked.clone(), cx) else {
             return;
         };
         self.end_work(cx);
+        self.unstarted = Some(asked);
         let (access, cancel) = (plan.access, plan.cancel.clone());
         let steps = cx.spawn_in(window, async move |console, cx| {
             let ended = follow(&console, plan, cx).await;
@@ -127,8 +143,7 @@ impl Console {
         cx.notify();
     }
 
-    fn plan(&self, scope: Scope, cx: &Context<Self>) -> Option<Plan> {
-        let link = self.link.as_ref()?;
+    fn asked(&self, scope: Scope, cx: &App) -> Asked {
         let editor = self.editor.read(cx);
         let wanted = match (scope, editor.selected_range()) {
             (Scope::Everything, _) => Wanted::Exactly(0..editor.text().len()),
@@ -137,13 +152,21 @@ impl Console {
             }
             (Scope::Statement, selected) => Wanted::Exactly(selected),
         };
+        Asked {
+            wanted,
+            revision: self.revision,
+        }
+    }
+
+    fn plan(&self, asked: Asked, cx: &App) -> Option<Plan> {
+        let link = self.link.as_ref()?;
         Some(Plan {
             engine: Arc::clone(&self.connection(cx)?.engine),
             database: link.database.clone(),
-            wanted,
+            wanted: asked.wanted,
             access: link.access,
             question: Question::about((link.access, link.connection.environment)),
-            revision: self.revision,
+            revision: asked.revision,
             cancel: link.runner.cancellation(),
         })
     }
@@ -159,6 +182,7 @@ impl Console {
     pub(super) fn end_work(&mut self, cx: &mut App) {
         self.work = None;
         self.problem = None;
+        self.unstarted = None;
         self.exported = None;
         if let Some(shown) = &mut self.shown
             && shown.finished.is_none()
@@ -189,6 +213,7 @@ impl Console {
         (event, ran): (RunEvent, &Ran),
         (window, cx): (&mut Window, &mut Context<Self>),
     ) {
+        self.unstarted = None;
         if let RunEvent::Started { operation, .. } = &event
             && may_change_names((operation, ran.returns))
         {
