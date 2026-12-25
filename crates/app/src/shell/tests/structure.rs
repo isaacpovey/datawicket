@@ -27,7 +27,7 @@ fn function() -> CatalogObject {
 
 impl Opened<'_> {
     /// The objects that have a tab, and which tab is in front.
-    fn structures(&mut self) -> (Vec<String>, usize) {
+    pub fn structures(&mut self) -> (Vec<String>, usize) {
         self.shell.read_with(self.cx, |shell, cx| {
             let names = shell.tabs.iter().filter_map(|tab| match &tab.purpose {
                 Purpose::Object(tab) => tab.read(cx).subject().1.path.last().cloned(),
