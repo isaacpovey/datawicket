@@ -36,7 +36,7 @@ Give one agent this task file and `02-security.md`, and ask it to get past the r
 ## Docs
 
 - [ ] README with screenshots and a two-minute start.
-- [ ] `docs/agents.md`: connecting Claude Code, Codex and Cursor.
+- [ ] `docs/connecting-agents.md`: connecting Claude Code, Codex and Cursor.
 - [ ] `docs/security.md`: the threat model in plain words, including what it does not cover.
 - [ ] `docs/new-database.md`: how to add an engine.
 - [ ] `SECURITY.md` and `CONTRIBUTING.md`.

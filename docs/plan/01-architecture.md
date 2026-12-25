@@ -130,6 +130,8 @@ People and agents take the same path with different gates:
 2. Label each operation with a `Risk` and `Trait`s. The access table, approvals, defaults and temporary grants then work with no changes.
 3. Add its logo to the icon set and one line to the registry.
 
+That is enough to connect, browse, edit and run. Some of what surrounds the editor is written for Postgres or MongoDB: completion of SQL quotes names as Postgres does, completion of JavaScript is for `mongosh`, and agents are told about the two by name. [new-database.md](../new-database.md) lists those places.
+
 Add a new `AccessRule` only for behaviour that cuts across databases. Never add a setting for one database.
 
 ## Threads
