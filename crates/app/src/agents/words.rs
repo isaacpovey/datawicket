@@ -36,6 +36,16 @@ pub struct About {
     pub name: Option<String>,
 }
 
+impl About {
+    /// Where there can only be one label.
+    pub fn in_one(&self) -> String {
+        match &self.name {
+            Some(name) => format!("{} {name}", sentence(&self.read)),
+            None => self.read.clone(),
+        }
+    }
+}
+
 /// `in_sentence` gets whom it is about.
 pub fn about(
     (identity, name): (&AgentIdentity, &str),

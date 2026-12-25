@@ -1,7 +1,9 @@
 use std::{collections::BTreeSet, ops::Range};
 
 use datawicket_core::connection::{ConnectionId, Environment};
-use datawicket_ui::{ActiveTokens, ConnectionFace, ConnectionLabel, Icon, IconName, Tokens};
+use datawicket_ui::{
+    ActiveTokens, ConnectionFace, ConnectionLabel, Icon, IconName, Tokens, on_press,
+};
 use gpui::{
     App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
     IntoElement, ParentElement, Pixels, Render, ScrollStrategy, Stateful,
@@ -119,7 +121,7 @@ impl Ticks {
         let is_selected = self.pointer.selected() == Some(&id);
         let is_pointed_at = has_keyboard && is_selected;
         let label = ConnectionLabel::new("name", row.face.clone());
-        div()
+        let row = div()
             .id(id.0)
             .role(Role::CheckBox)
             .aria_label(row.face.in_words())
@@ -142,13 +144,16 @@ impl Ticks {
                 Sight::Hidden => tokens.muted,
             })
             .child(tick_box(sight, tokens))
-            .child(div().flex_1().min_w_0().child(label))
-            .on_click(cx.listener(move |ticks, _, window, cx| {
+            .child(div().flex_1().min_w_0().child(label));
+        on_press(
+            row,
+            cx.listener(move |ticks, _: &(), window, cx| {
                 ticks.focus.focus(window, cx);
                 if ticks.pointer.point_at(&id) {
                     cx.emit(Tick(id));
                 }
-            }))
+            }),
+        )
     }
 }
 

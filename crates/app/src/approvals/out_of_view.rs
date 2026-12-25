@@ -3,7 +3,6 @@
 
 use std::ops::Range;
 
-use datawicket_ui::ActiveTokens;
 use gpui::{
     AnyElement, Context, Div, InteractiveElement, IntoElement, ListState, ParentElement, Stateful,
     Styled, Window, canvas, div, px, text,
@@ -91,10 +90,7 @@ impl Request {
 
     fn unseen_part(&self, index: usize, cx: &Context<Self>) -> AnyElement {
         match (self.parts.get(index), &self.stage) {
-            // The rows of a result have the keyboard, which can only be in one place.
-            (Some(Part::Ending), Stage::Ended(ending)) => {
-                ending.headline(cx.tokens()).into_any_element()
-            }
+            (Some(Part::Ending), Stage::Ended(ending)) => ending.out_of_view(cx),
             _ => self.part(index, cx),
         }
     }

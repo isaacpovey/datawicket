@@ -9,6 +9,7 @@ use super::{ClickHandler, Selection};
 use crate::{
     focus::FocusRing,
     icon::{Icon, IconName},
+    theme::on_press,
     tokens::{ActiveTokens, CONTROL_HEIGHT, CONTROL_RADIUS, Tokens},
 };
 
@@ -36,6 +37,12 @@ enum Keyboard {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    InView,
+    Scrolls,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Face {
     Label,
     LabelWithIcon(IconName),
@@ -53,6 +60,7 @@ pub struct Button {
     availability: Availability,
     menu: Selection,
     keyboard: Keyboard,
+    place: Place,
     on_click: Option<ClickHandler>,
 }
 
@@ -68,6 +76,7 @@ impl Button {
             availability: Availability::Available,
             menu: Selection::Unselected,
             keyboard: Keyboard::OnButton,
+            place: Place::InView,
             on_click: None,
         }
     }
@@ -111,6 +120,15 @@ impl Button {
     pub fn in_a_list(self) -> Self {
         Self {
             keyboard: Keyboard::InAList,
+            ..self
+        }
+    }
+
+    /// For one that can be scrolled out of view, as with [`on_press`]. A button that needs a real
+    /// click, because it is guarded, must not have this.
+    pub fn scrolls(self) -> Self {
+        Self {
+            place: Place::Scrolls,
             ..self
         }
     }
@@ -191,6 +209,15 @@ fn hover_text(label: &SharedString, shortcut: Option<&SharedString>) -> SharedSt
     }
 }
 
+fn clickable(button: Stateful<Div>, (place, handler): (Place, ClickHandler)) -> Stateful<Div> {
+    match place {
+        Place::InView => button.on_click(handler),
+        Place::Scrolls => on_press(button, move |(), window, cx| {
+            handler(&ClickEvent::default(), window, cx);
+        }),
+    }
+}
+
 impl RenderOnce for Button {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = cx.tokens();
@@ -239,7 +266,9 @@ impl RenderOnce for Button {
                         style.bg(tokens.hover)
                     }
                 })
-                .when_some(self.on_click, |button, handler| button.on_click(handler)),
+                .when_some(self.on_click, |button, handler| {
+                    clickable(button, (self.place, handler))
+                }),
         }
     }
 }

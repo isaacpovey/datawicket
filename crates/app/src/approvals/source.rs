@@ -23,12 +23,17 @@ pub const BOX_LABEL: &str = "What it wants to run";
 
 /// What a screen reader gets for the box around them. A long source scrolls in it.
 pub fn box_label((pieces, most_in_full): (&[Piece], usize)) -> String {
+    let counted = |number: usize, what| count(u64::try_from(number).unwrap_or(u64::MAX), what);
     let lines = pieces.iter().filter(|piece| piece.line.is_some()).count();
+    let parts = match lines == pieces.len() {
+        true => String::new(),
+        false => format!(" in {}", counted(pieces.len(), "part")),
+    };
     match pieces.len() > most_in_full {
         true => format!(
-            "{BOX_LABEL}. It has {}, and only those in view are read. Page Down scrolls to \
-             the next ones.",
-            count(u64::try_from(lines).unwrap_or(u64::MAX), "line")
+            "{BOX_LABEL}. It has {}{parts}, and only what is in view is read. Page Down scrolls to \
+             the rest.",
+            counted(lines, "line")
         ),
         false => BOX_LABEL.to_owned(),
     }

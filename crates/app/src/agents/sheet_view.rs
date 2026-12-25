@@ -74,6 +74,14 @@ impl ConnectSheet {
             .child(div().px(px(8.)).child(facts))
     }
 
+    fn switch_paths(&mut self, cx: &mut Context<Self>) {
+        self.paths = match self.paths {
+            Paths::Shortened => Paths::InFull,
+            Paths::InFull => Paths::Shortened,
+        };
+        cx.notify();
+    }
+
     fn path(&self, (label, path): (&'static str, &Path), cx: &Context<Self>) -> Stateful<Div> {
         let whole = visible_path(path, &self.services.home);
         let short = shortened(&whole, LONGEST_PATH);
@@ -95,13 +103,8 @@ impl ConnectSheet {
                 lines.child(
                     Button::new(button)
                         .kind(ButtonKind::Quiet)
-                        .on_click(cx.listener(|sheet, _, _, cx| {
-                            sheet.paths = match sheet.paths {
-                                Paths::Shortened => Paths::InFull,
-                                Paths::InFull => Paths::Shortened,
-                            };
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(|sheet, _, _, cx| sheet.switch_paths(cx)))
+                        .scrolls(),
                 )
             })
     }
@@ -210,8 +213,7 @@ impl Render for ConnectSheet {
         let asks = about((identity, name), |who| {
             format!("Let {who} use your databases?")
         });
-        let read = [Some(asks.read), asks.name];
-        let read = read.into_iter().flatten().collect::<Vec<_>>().join(" ");
+        let read = asks.in_one();
         div()
             .id("connect sheet")
             .role(Role::Dialog)

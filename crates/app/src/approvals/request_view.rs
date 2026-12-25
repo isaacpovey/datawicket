@@ -9,13 +9,12 @@ use datawicket_core::{
 use datawicket_runtime::{AskedOperation, Extent, Known, OperationPreview, Sample};
 use datawicket_ui::{
     ActiveTokens, CONTROL_HEIGHT, CONTROL_RADIUS, ConnectionLabel, Pill, Tokens, Tone, code_text,
-    read_as, title,
+    on_press, read_as, title,
 };
 use gpui::{
     AnyElement, App, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Pixels, Render, Stateful, StatefulInteractiveElement, Styled, Text, Window,
-    accesskit::{Action, Role},
-    div, list, px, text,
+    accesskit::Role, div, list, px, text,
 };
 use time::OffsetDateTime;
 
@@ -103,7 +102,11 @@ impl Request {
             .child(
                 // The task holds names from the statement, which could pass for the agent's.
                 div()
-                    .children(asks.name.map(|name| read_as(("agent", name), div())))
+                    .relative()
+                    .children(asks.name.map(|name| {
+                        // Without a size, a screen reader could pass over it.
+                        read_as(("agent", name), div().absolute().size_full())
+                    }))
                     .child(read_as(("who asks", asks.read), title(asks.shown))),
             )
             .child(self.reason(tokens))
@@ -361,32 +364,21 @@ impl Request {
         row.into_any_element()
     }
 
-    fn open(&self, (window, cx): (&mut Window, &mut Context<Self>)) {
-        super::show_in_main_window(self.id(), cx);
-        window.remove_window();
-    }
-
     fn open_in_main_window(&self, cx: &Context<Self>) -> Stateful<Div> {
         let words = format!("Open in {APP_NAME}");
-        div()
+        let link = div()
             .id("open in the main window")
             .role(Role::Link)
             .aria_label(words.clone())
             .flex_none()
             .cursor_pointer()
             .text_color(cx.tokens().accent)
-            .child(words)
-            .on_click(cx.listener(|request, _, window, cx| request.open((window, cx))))
-            // Otherwise GPUI clicks where the link would be, and out of view that is a button.
-            .on_a11y_action(Action::Click, {
-                let request = cx.weak_entity();
-                move |_, window, cx| {
-                    // An error means that the request is gone.
-                    request
-                        .update(cx, |request, cx| request.open((window, cx)))
-                        .unwrap_or(());
-                }
-            })
+            .child(words);
+        let open = cx.listener(|request, _: &(), window: &mut Window, cx| {
+            super::show_in_main_window(request.id(), cx);
+            window.remove_window();
+        });
+        on_press(link, open)
     }
 }
 
