@@ -2,6 +2,7 @@ mod connections;
 mod objects;
 mod pages;
 mod saved_queries;
+mod schema_changes;
 mod scripts;
 mod search;
 mod structure;

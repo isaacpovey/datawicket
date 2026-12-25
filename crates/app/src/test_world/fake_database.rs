@@ -36,6 +36,10 @@ pub struct FakeDatabase {
     /// it was cancelled.
     pub is_slow: watch::Sender<bool>,
     pub catalog: Mutex<Vec<CatalogObject>>,
+    /// Why it does not answer about the catalog.
+    pub catalog_fails: Mutex<Option<EngineError>>,
+    /// While it is set, answers about the catalog stay on their way.
+    pub holds_catalog: watch::Sender<bool>,
     /// What it answers about names. An error until there is something.
     pub names: Mutex<Option<CompletionData>>,
     /// While it is set, answers about names stay on their way.
@@ -372,7 +376,12 @@ impl Session for FakeSession {
     }
 
     async fn catalog(&self) -> Result<Vec<CatalogObject>, EngineError> {
-        Ok(self.database.catalog.lock().unwrap().clone())
+        let catalog = self.database.catalog.lock().unwrap().clone();
+        released(&self.database.holds_catalog).await;
+        match self.database.catalog_fails.lock().unwrap().clone() {
+            Some(error) => Err(error),
+            None => Ok(catalog),
+        }
     }
 
     async fn describe(&self, object: &ObjectRef) -> Result<ObjectDetail, EngineError> {

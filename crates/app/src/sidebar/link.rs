@@ -1,14 +1,11 @@
 use std::time::Instant;
 
 use datawicket_core::connection::ConnectionId;
-use datawicket_runtime::{ConnectionState, Connections, Owner, SessionKey, Step};
+use datawicket_runtime::{ConnectionState, Owner, SessionKey, Step};
 use gpui::{Context, SharedString, Task};
 use tokio::sync::watch;
 
-use super::{
-    Sidebar,
-    objects::{Contents, objects},
-};
+use super::{Sidebar, objects::Contents};
 use crate::console::{SHOWN_AFTER, sentence};
 
 /// What the sidebar follows of one saved connection.
@@ -43,12 +40,6 @@ pub enum Status {
     Failed(SharedString),
 }
 
-pub enum Listing {
-    Finished(Contents),
-    /// The state of the connection says why.
-    NotOpened,
-}
-
 impl Link {
     pub fn new(state: watch::Receiver<ConnectionState>, cx: &Context<Sidebar>) -> Self {
         let mut changes = state.clone();
@@ -72,6 +63,14 @@ impl Link {
             SignIn::Failed(reason) => Status::Failed(reason.clone()),
             SignIn::NotAsked => status(&self.state.borrow(), self.progress()),
         }
+    }
+
+    /// Whether a change in the connection can make this wrong. What it lists once it has opened has
+    /// the change already.
+    pub fn shows_what_is_there(&self) -> bool {
+        self.contents.is_some()
+            && self.sign_in != SignIn::Waiting
+            && matches!(*self.state.borrow(), ConnectionState::Open)
     }
 
     /// While the connection is still opening, its own row says so.
@@ -129,15 +128,4 @@ pub fn person(connection: ConnectionId) -> SessionKey {
         connection,
         owner: Owner::Person,
     }
-}
-
-/// Opens the connection if needed.
-pub async fn list(connections: Connections, connection: ConnectionId) -> Listing {
-    let Ok(session) = connections.open(person(connection)).await else {
-        return Listing::NotOpened;
-    };
-    Listing::Finished(match session.catalog().await {
-        Ok(catalog) => Contents::Listed(objects(&catalog)),
-        Err(error) => Contents::Failed(sentence(&error.to_string()).into()),
-    })
 }

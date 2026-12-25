@@ -27,7 +27,7 @@ use self::{
     sources::{Collected, Runs},
 };
 pub use self::{
-    known_names::{FetchedNames, KnownNames, NameSource, NotFetched},
+    known_names::{FetchedNames, KnownNames, NameSource, NotFetched, SchemaChanged},
     ranking::Kind,
     search::{Detail, Item, Label, OpenAs, OpenFound, Target},
 };
