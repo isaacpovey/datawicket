@@ -360,3 +360,14 @@ fn space_asks_for_the_whole_row(cx: &mut TestAppContext) {
     open.cx.simulate_keystrokes("down space");
     assert_eq!(open.asked_for_details.get(), 1);
 }
+
+#[gpui::test]
+fn the_rows_go_with_the_window(cx: &mut TestAppContext) {
+    let it = open(cx);
+    let table = it.grid.read_with(it.cx, |grid, _| grid.table.downgrade());
+    drop(it.grid);
+    it.cx.update(|window, _| window.remove_window());
+    it.cx.run_until_parked();
+    let left = table.read_with(it.cx, |table, _| table.delegate().rows.len());
+    assert!(matches!(left, Ok(0) | Err(_)));
+}

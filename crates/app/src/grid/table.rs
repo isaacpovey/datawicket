@@ -76,6 +76,11 @@ impl Rows {
         }
     }
 
+    /// Lets go of everything it holds.
+    pub fn empty(&mut self) {
+        *self = Self::new((Vec::new(), self.nested), self.background.clone());
+    }
+
     pub fn push(&mut self, rows: Vec<Vec<Value>>) -> Widths {
         let first_new = self.rows.len();
         let numbers = row_number_width(first_new);

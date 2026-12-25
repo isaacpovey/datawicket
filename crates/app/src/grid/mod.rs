@@ -129,6 +129,12 @@ impl Grid {
             }
         });
         let told = cx.subscribe(&table, |_, _, event: &GridEvent, cx| cx.emit(*event));
+        // gpui-component 1.1 never frees a table that was drawn: it holds its menu, which holds it.
+        cx.on_release(|grid, cx| {
+            grid.table
+                .update(cx, |table, _| table.delegate_mut().empty());
+        })
+        .detach();
         Self {
             table,
             formats: setup.formats,
