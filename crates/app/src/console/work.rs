@@ -25,7 +25,6 @@ pub enum WorkKind {
     Run(Access),
     /// Holds the number of rows written so far.
     Export(watch::Receiver<u64>),
-    /// In the browser.
     SignInToAws,
 }
 

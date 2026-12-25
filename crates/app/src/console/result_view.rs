@@ -11,7 +11,6 @@ use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 
 use super::{
     Console, FORMATS, Page, Shown,
-    aws::error_state,
     export::Subject,
     results::{Ending, Results, Returned},
     words::{count, time_taken},
@@ -29,7 +28,7 @@ impl Console {
                 .id("problem")
                 .overflow_y_scroll()
                 .p(px(12.))
-                .child(error_state(problem, cx))
+                .child(self.error_state(problem, cx))
         }));
         let has_result = self.shown.as_ref().is_some_and(|shown| {
             shown.script.is_some() || !shown.grids.is_empty() || self.problem.is_none()
@@ -175,7 +174,7 @@ impl Console {
             Page::Notices => Some(notices(shown, cx).into_any_element()),
             Page::Value(position) => shown.value_page(position),
             Page::Errors => {
-                let error = error_state(shown.failure.as_ref()?, cx);
+                let error = self.error_state(shown.failure.as_ref()?, cx);
                 let page = div().id("errors").size_full().overflow_y_scroll();
                 Some(page.p(px(12.)).child(error).into_any_element())
             }

@@ -62,8 +62,18 @@ impl Problem {
         )
     }
 
-    pub fn not_signed_in(reason: &str) -> Self {
-        Self::failed("Could not sign in to AWS", sentence(reason))
+    pub fn not_signed_in((profile, reason): (&str, &str)) -> Self {
+        Self {
+            expired_profile: Some(profile.to_owned()),
+            ..Self::failed("Could not sign in to AWS", sentence(reason))
+        }
+    }
+
+    pub fn nothing_to_go_on_with() -> Self {
+        Self::needs_attention(
+            "You are signed in to AWS",
+            "Nothing ran again by itself. Press Run when you are ready.",
+        )
     }
 
     fn session_expired(profile: &str) -> Self {

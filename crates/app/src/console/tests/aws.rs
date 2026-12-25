@@ -87,9 +87,13 @@ fn after_signing_in_to_aws_a_change_on_production_is_still_asked_about(cx: &mut 
 #[gpui::test]
 fn signing_in_to_aws_runs_nothing_that_was_decided_differently_since(cx: &mut TestAppContext) {
     type Change = fn(&mut Open<'_>);
-    let changes: [Change; 3] = [
+    let changes: [Change; 4] = [
         |open| open.toggle_access(),
         |open| open.cx.simulate_input("x"),
+        |open| {
+            open.cx.simulate_keystrokes("cmd-a");
+            open.cx.simulate_input("x");
+        },
         |open| {
             open.console.update(open.cx, |console, cx| {
                 console.choose_database("audit".to_owned(), cx);
@@ -106,6 +110,8 @@ fn signing_in_to_aws_runs_nothing_that_was_decided_differently_since(cx: &mut Te
         open.sign_in();
         open.wait_for_end();
         assert!(open.ran().is_empty());
+        assert!(open.has_problem());
+        assert_eq!(open.offered(), None);
     }
 }
 
@@ -147,6 +153,45 @@ fn a_sign_in_to_aws_that_is_cancelled_or_fails_runs_nothing(cx: &mut TestAppCont
         }));
         open.wait_for_end();
         assert!(open.has_problem());
+        assert_eq!(open.offered().as_deref(), Some(PROFILE));
         assert!(open.ran().is_empty());
+
+        *world.database.refuses.lock().unwrap() = None;
+        open.sign_in_with(Arc::new(|_| Box::pin(async { Ok(()) })));
+        open.wait_until_sent(text);
+        open.wait_for_end();
+        assert_eq!(open.ran(), [text]);
     }
+}
+
+#[gpui::test]
+fn a_sign_in_to_aws_that_ends_as_it_is_cancelled_runs_nothing(cx: &mut TestAppContext) {
+    let world = World::new(&[Environment::Development]);
+    expired(&world);
+    let mut open = open(&world, "update orders", cx);
+    open.run_all();
+    open.wait_for_end();
+
+    *world.database.refuses.lock().unwrap() = None;
+    let browser = Arc::new(tokio::sync::Notify::new());
+    let (signed_in, is_signed_in) = std::sync::mpsc::channel();
+    let finished = Arc::clone(&browser);
+    open.sign_in_with(Arc::new(move |_| {
+        let (finished, signed_in) = (Arc::clone(&finished), signed_in.clone());
+        Box::pin(async move {
+            finished.notified().await;
+            signed_in.send(()).unwrap();
+            Ok(())
+        })
+    }));
+    open.cx.run_until_parked();
+    browser.notify_one();
+    is_signed_in.recv().unwrap();
+    // Time for the answer to reach the tab, which looks at it only when the test waits.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    open.console
+        .update(open.cx, |console, cx| console.cancel(cx));
+    open.wait_for_end();
+    assert!(open.ran().is_empty());
+    assert_eq!(open.offered().as_deref(), Some(PROFILE));
 }

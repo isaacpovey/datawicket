@@ -13,6 +13,7 @@ use gpui::{
     App, AppContext, AsyncWindowContext, Context, ListAlignment, ListState, SharedString,
     WeakEntity, Window, px,
 };
+use gpui_component::input::Rope;
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -59,7 +60,6 @@ pub enum Scope {
     Everything,
 }
 
-/// Which part of which text.
 #[derive(Debug, Clone)]
 pub struct Asked {
     wanted: Wanted,
@@ -439,23 +439,29 @@ async fn find(
     (console, plan): (&WeakEntity<Console>, &Plan),
     cx: &mut AsyncWindowContext,
 ) -> Result<Source, NotRun> {
-    let text = console
-        .read_with(cx, |console, cx| console.text(cx).clone())
-        .or(Err(NotRun::Declined))?;
+    let text = unchanged_text((console, plan), cx)?;
     let (engine, wanted) = (Arc::clone(&plan.engine), plan.wanted.clone());
     let found = cx
         .background_spawn(async move { find_source(engine.as_ref(), &text, wanted) })
         .await;
-    let revision = console
-        .read_with(cx, |console, _| console.revision)
-        .or(Err(NotRun::Declined))?;
-    if revision != plan.revision {
-        return Err(Problem::text_changed().into());
-    }
+    unchanged_text((console, plan), cx)?;
     found.map_err(|nothing| match nothing {
         NoSource::Blank => NotRun::Declined,
         NoSource::TooLong => Problem::too_long().into(),
     })
+}
+
+/// What is wanted is a range, which may not exist in any other text.
+fn unchanged_text(
+    (console, plan): (&WeakEntity<Console>, &Plan),
+    cx: &AsyncWindowContext,
+) -> Result<Rope, NotRun> {
+    console
+        .read_with(cx, |console, cx| {
+            (console.revision == plan.revision).then(|| console.text(cx).clone())
+        })
+        .or(Err(NotRun::Declined))?
+        .ok_or_else(|| Problem::text_changed().into())
 }
 
 fn with_runner<T>(
