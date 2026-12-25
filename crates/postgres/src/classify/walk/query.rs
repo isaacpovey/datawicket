@@ -12,7 +12,7 @@ use pg_query::{
 };
 
 use super::{Walk, walk_fields, walk_nodes};
-use crate::classify::contents::{Action, Answer, Contents, Kind, LOCKS_ROWS, plain};
+use crate::classify::contents::{Action, Answer, Contents, Kind, LOCKS_ROWS, name_of, plain};
 
 walk_nodes! {
     RawStmt { stmt } without { stmt_location, stmt_len }
@@ -59,7 +59,7 @@ impl Walk for InsertStmt {
         add_change(
             contents,
             Change {
-                verb: "insert into",
+                verb: Verb::OfItsActions,
                 actions: inserting(self.on_conflict_clause.as_deref()),
                 target: self.relation.as_ref(),
             },
@@ -77,7 +77,7 @@ impl Walk for UpdateStmt {
         add_change(
             contents,
             Change {
-                verb: "update",
+                verb: Verb::OfItsActions,
                 actions: vec![Action::Update],
                 target: self.relation.as_ref(),
             },
@@ -96,7 +96,7 @@ impl Walk for DeleteStmt {
         add_change(
             contents,
             Change {
-                verb: "delete from",
+                verb: Verb::OfItsActions,
                 actions: vec![Action::Delete],
                 target: self.relation.as_ref(),
             },
@@ -115,7 +115,7 @@ impl Walk for MergeStmt {
         add_change(
             contents,
             Change {
-                verb: "merge into",
+                verb: Verb::OfItsActions,
                 actions: self.merge_when_clauses.iter().filter_map(merging).collect(),
                 target: self.relation.as_ref(),
             },
@@ -178,8 +178,14 @@ fn merging(clause: &Node) -> Option<Action> {
     }
 }
 
+enum Verb {
+    Copy,
+    /// A `merge` or an `insert` with `on conflict` does more than its first word says.
+    OfItsActions,
+}
+
 struct Change<'a> {
-    verb: &'static str,
+    verb: Verb,
     actions: Vec<Action>,
     target: Option<&'a RangeVar>,
 }
@@ -190,10 +196,31 @@ fn add_change(contents: &mut Contents, change: Change<'_>) {
     let Some(target) = change.target else {
         return contents.add_unknown();
     };
+    let verb = match change.verb {
+        Verb::Copy => "copy into".to_owned(),
+        Verb::OfItsActions => verb(&change.actions),
+    };
     for action in change.actions {
         contents.add_relation(Kind::Target(action), target);
     }
-    contents.add_effect(format!("{} {}", change.verb, plain(&target.relname)));
+    contents.add_effect(format!("{verb} {}", name_of(target)));
+}
+
+/// Such as "insert or update in".
+fn verb(actions: &[Action]) -> String {
+    let all = [
+        (Action::Insert, "insert"),
+        (Action::Update, "update"),
+        (Action::Delete, "delete"),
+    ];
+    let done = all.iter().filter(|(action, _)| actions.contains(action));
+    match done.map(|(_, verb)| *verb).collect::<Vec<_>>()[..] {
+        [] => "merge into".to_owned(),
+        ["insert"] => "insert into".to_owned(),
+        ["delete"] => "delete from".to_owned(),
+        [only] => only.to_owned(),
+        ref several => format!("{} in", several.join(" or ")),
+    }
 }
 
 /// A filter that mentions no column, such as `where true`, is as good as none.
@@ -233,7 +260,7 @@ impl Walk for IntoClause {
         match &self.rel {
             Some(table) => {
                 contents.add_relation(Kind::Object, table);
-                contents.add_effect(format!("create table {}", plain(&table.relname)));
+                contents.add_effect(format!("create table {}", name_of(table)));
             }
             None => contents.add_unknown(),
         }
@@ -310,7 +337,7 @@ impl Walk for CopyStmt {
             add_change(
                 contents,
                 Change {
-                    verb: "copy into",
+                    verb: Verb::Copy,
                     actions: vec![Action::Insert],
                     target: self.relation.as_ref(),
                 },

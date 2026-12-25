@@ -175,7 +175,7 @@ async fn a_rejection_carries_the_note() {
     let verdict = Verdict::Reject { note: note.clone() };
     scene.decide((&question, verdict)).await.unwrap();
     let outcome = soon(call).await.unwrap().unwrap();
-    assert!(matches!(outcome, Outcome::Rejected { note: given } if given == note));
+    assert!(matches!(outcome, Outcome::Rejected { note: given, .. } if given == note));
     assert!(scene.database.runs().is_empty());
     assert_eq!(
         scene.approvals().await[0].decision,
@@ -195,7 +195,7 @@ async fn an_unanswered_question_expires() {
     ));
     assert!(matches!(
         scene.result(request).await.unwrap(),
-        Outcome::Expired
+        Outcome::Expired { .. }
     ));
     let late = scene.decide((&question, Verdict::RunOnce)).await;
     late.unwrap_err();

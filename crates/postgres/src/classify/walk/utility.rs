@@ -29,7 +29,7 @@ use pg_query::{
 };
 
 use super::Walk;
-use crate::classify::contents::{Action, Contents, Kind, Name, plain, text};
+use crate::classify::contents::{Action, Contents, Kind, Name, name_of, plain, text};
 
 /// One statement a client can send that is always high risk.
 struct Utility<'a> {
@@ -48,7 +48,7 @@ impl Utility<'_> {
         let names: Vec<_> = self
             .relations
             .iter()
-            .map(|relation| plain(&relation.relname))
+            .map(|relation| name_of(relation))
             .collect();
         contents.add_effect(
             format!("{} {}", self.phrase, names.join(", "))
@@ -290,14 +290,15 @@ impl Walk for DropStmt {
             add_object(contents, (self.remove_type(), parts));
         }
         add_cascade(contents, self.behavior());
-        let names = dropped
-            .iter()
-            .filter_map(|parts| parts.last().and_then(text));
+        let names = dropped.iter().map(|parts| {
+            let parts = parts.iter().filter_map(text).map(plain);
+            parts.collect::<Vec<_>>().join(".")
+        });
         contents.add_high(Trait::ChangesSchema);
         contents.add_effect(format!(
             "drop {} {}",
             words(self.remove_type()),
-            names.map(plain).collect::<Vec<_>>().join(", ")
+            names.collect::<Vec<_>>().join(", ")
         ));
     }
 }

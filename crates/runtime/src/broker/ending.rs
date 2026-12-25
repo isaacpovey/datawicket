@@ -132,7 +132,7 @@ fn decision(outcome: &Outcome) -> Option<ApprovalDecision> {
     match outcome {
         Outcome::Denied { .. } => Some(ApprovalDecision::Denied),
         Outcome::Rejected { .. } => Some(ApprovalDecision::Rejected),
-        Outcome::Expired => Some(ApprovalDecision::Expired),
+        Outcome::Expired { .. } => Some(ApprovalDecision::Expired),
         Outcome::Done(_)
         | Outcome::Pending { .. }
         | Outcome::Running { .. }
@@ -150,6 +150,6 @@ fn changes(outcome: Outcome) -> Changes {
         | Outcome::Pending { .. }
         | Outcome::Running { .. }
         | Outcome::Rejected { .. }
-        | Outcome::Expired => Changes::default(),
+        | Outcome::Expired { .. } => Changes::default(),
     }
 }

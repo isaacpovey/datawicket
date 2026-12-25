@@ -28,10 +28,22 @@ pub fn name_of((identity, name): (&AgentIdentity, &str)) -> SharedString {
 
 /// What a program says about itself or somebody else.
 pub fn in_quotes(words: &str) -> String {
-    format!(
-        "“{}”",
-        shortened(&without_quotes(&visible(words)), LONGEST_NAME)
-    )
+    quoted((words, LONGEST_NAME))
+}
+
+/// More than `most` characters lose their middle.
+pub fn quoted((words, most): (&str, usize)) -> String {
+    format!("“{}”", shortened(&inside_quotes(words), most))
+}
+
+/// All of it.
+pub fn quoted_in_full(words: &str) -> String {
+    format!("“{}”", inside_quotes(words))
+}
+
+/// It cannot end the quotes around it.
+fn inside_quotes(words: &str) -> String {
+    without_quotes(&visible(words))
 }
 
 /// `node` says little about an agent that is a script.

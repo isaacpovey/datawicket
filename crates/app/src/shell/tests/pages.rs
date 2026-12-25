@@ -1,3 +1,6 @@
+use std::{sync::Arc, time::Duration};
+
+use datawicket_runtime::{OperationPreview, PendingApproval};
 use datawicket_store::Settings;
 use datawicket_ui::{Appearance, window_root};
 use gpui::{Hsla, WindowOptions};
@@ -6,7 +9,7 @@ use super::{
     connections::{Opened, open},
     *,
 };
-use crate::settings::load_appearance;
+use crate::{settings::load_appearance, test_world::press_at_once};
 
 #[gpui::test]
 fn a_page_is_there_once_and_not_after_a_restart(cx: &mut TestAppContext) {
@@ -84,4 +87,72 @@ fn the_theme_that_was_chosen_last_is_kept(cx: &mut TestAppContext) {
     assert_eq!(kept(&mut it), Appearance::System);
     drop(release);
     it.wait_for(kept, &Appearance::Light);
+}
+
+#[gpui::test]
+fn a_key_that_arrives_with_the_approvals_does_not_answer(cx: &mut TestAppContext) {
+    let world = World::new(&[Environment::Staging]);
+    let _run = world.helper_runs("update orders");
+    let mut approvals = world.broker.approvals();
+    let is_counted = |all: &Vec<Arc<PendingApproval>>| {
+        let mut operations = all.iter().flat_map(|it| &it.operations);
+        !all.is_empty() && operations.all(|it| it.preview != OperationPreview::Awaited)
+    };
+    drop(world.block_on(approvals.wait_for(is_counted)).unwrap());
+    let (shell, _, cx) = open_shell_on(world, SavedLayout::default(), cx);
+    cx.update(|window, _| window.activate_window());
+    let bring = |page, cx: &mut VisualTestContext| {
+        shell.update_in(cx, |shell, window, cx| shell.open_page(page, (window, cx)));
+        cx.run_until_parked();
+    };
+    let wait = |cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(Duration::from_millis(600));
+        cx.run_until_parked();
+    };
+    bring(Page::Approvals, cx);
+    wait(cx);
+    bring(Page::History, cx);
+    bring(Page::Approvals, cx);
+    press_at_once(cx, "cmd-enter");
+    wait(cx);
+    assert_eq!(approvals.borrow().len(), 1);
+    press_at_once(cx, "cmd-enter");
+    wait_until(cx, |_| approvals.borrow().is_empty());
+}
+
+/// With the sidebar and the panel at their usual widths.
+#[gpui::test]
+fn every_answer_is_in_full_view_in_the_smallest_window(cx: &mut TestAppContext) {
+    let world = World::new(&[Environment::Staging]);
+    let _run = world.helper_runs("update orders");
+    let mut approvals = world.broker.approvals();
+    drop(
+        world
+            .block_on(approvals.wait_for(|all| !all.is_empty()))
+            .unwrap(),
+    );
+    let layout = SavedLayout::default();
+    let layout = SavedLayout {
+        details: layout.details.toggled(),
+        ..layout
+    };
+    let (left, right) = (layout.sidebar.width, px(880.) - layout.details.width);
+    let (shell, _, cx) = open_shell_on(world, layout, cx);
+    cx.simulate_resize(size(px(880.), px(520.)));
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_page(Page::Approvals, (window, cx));
+    });
+    wait_until(cx, |cx| cx.debug_bounds("run once").is_some());
+    cx.run_until_parked();
+    let answers = ["reject", "allow for an hour", "run once"];
+    let answers = answers.map(|answer| cx.debug_bounds(answer).unwrap());
+    for (index, answer) in answers.iter().enumerate() {
+        assert!(
+            answer.left() >= left && answer.right() <= right,
+            "{answer:?}"
+        );
+        assert!(answer.bottom() <= px(520.), "{answer:?}");
+        let mut others = answers.iter().skip(index + 1);
+        assert!(!others.any(|other| other.intersects(answer)));
+    }
 }

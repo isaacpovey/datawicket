@@ -31,7 +31,8 @@ indexmap.workspace = true
 nix = { workspace = true, features = ["user"] }
 objc2.workspace = true
 objc2-app-kit = { workspace = true, features = ["NSAlert", "NSApplication", "NSResponder"] }
-objc2-foundation = { workspace = true, features = ["NSDate", "NSString", "NSTimeZone"] }
+objc2-foundation = { workspace = true, features = ["NSDate", "NSError", "NSString", "NSTimeZone"] }
+objc2-service-management = { workspace = true, features = ["SMAppService", "objc2", "objc2-foundation"] }
 rustls.workspace = true
 secrecy.workspace = true
 semver.workspace = true
@@ -55,6 +56,11 @@ tempfile.workspace = true
 testcontainers.workspace = true
 time = { workspace = true, features = ["macros"] }
 tokio-postgres.workspace = true
+
+# macOS lays out text only for the main thread, which the usual tests do not run on.
+[[test]]
+name = "reading_order"
+harness = false
 
 [lints]
 workspace = true

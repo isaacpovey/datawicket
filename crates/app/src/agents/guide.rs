@@ -25,7 +25,7 @@ pub struct Guide {
     pub(super) installers: Option<[Installer; 3]>,
     shown: Option<(AnyWindowHandle, DialogId)>,
     /// The person quit while something could be lost, so the app quits after that.
-    pub(super) is_quitting: bool,
+    pub is_quitting: bool,
     focus: FocusHandle,
 }
 

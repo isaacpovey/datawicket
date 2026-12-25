@@ -99,6 +99,7 @@ impl SheetsAbove {
     }
 }
 
-fn sheet_in((services, cx): (&Services, &App)) -> Option<ConsentId> {
+/// The connect sheet that is open, in whichever window.
+pub fn sheet_in((services, cx): (&Services, &App)) -> Option<ConsentId> {
     services.asking.read(cx).to_show().map(|it| it.id)
 }

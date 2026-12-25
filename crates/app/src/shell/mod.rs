@@ -17,6 +17,7 @@ use gpui::{
 };
 use gpui_component::{
     WindowExt,
+    dialog::DialogId,
     resizable::{ResizableState, h_resizable, resizable_panel},
 };
 use tokio::sync::watch;
@@ -124,6 +125,8 @@ pub struct Shell {
     details_split: Entity<ResizableState>,
     palette: Option<OpenPalette>,
     _connect_sheet: Entity<MainWindowSheet>,
+    /// The last question before leaving.
+    asked_to_leave: Option<DialogId>,
     focus: FocusHandle,
     layout: watch::Sender<SavedLayout>,
     services: Services,
@@ -145,7 +148,7 @@ impl Shell {
         // A control that goes away takes the focus with it, and no shortcut works after that.
         cx.on_focus_lost(window, |_, window, cx| {
             cx.defer_in(window, |shell, window, cx| {
-                shell.focus_active_tab(window, cx)
+                shell.take_lost_focus(window, cx);
             });
         })
         .detach();
@@ -178,6 +181,7 @@ impl Shell {
             details_split: new_split(cx),
             palette: None,
             _connect_sheet: cx.new(|cx| MainWindowSheet::new(services.clone(), (window, cx))),
+            asked_to_leave: None,
             focus,
             layout,
             services,
@@ -219,6 +223,13 @@ impl Shell {
         self.focus_active_tab(window, cx);
         self.save(window, cx);
         cx.notify();
+    }
+
+    /// Not from a dialog. One that closes gives it to the dialog below by itself.
+    fn take_lost_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if !window.has_active_dialog(cx) {
+            self.focus_active_tab(window, cx);
+        }
     }
 
     fn focus_active_tab(&self, window: &mut Window, cx: &mut Context<Self>) {

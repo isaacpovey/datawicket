@@ -204,7 +204,7 @@ impl ConnectedAgent {
             | Outcome::Running { .. }
             | Outcome::Denied { .. }
             | Outcome::Rejected { .. }
-            | Outcome::Expired
+            | Outcome::Expired { .. }
             | Outcome::StoppedPartWay { .. } => None,
         };
         let hints = Hints {

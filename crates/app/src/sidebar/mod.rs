@@ -82,7 +82,7 @@ pub struct Sidebar {
     /// Where what is being dragged would go.
     drop_at: Option<(Item, Zone)>,
     update: Entity<UpdateLine>,
-    _changes: [Subscription; 3],
+    _changes: [Subscription; 4],
 }
 
 /// What the tab in front shows, when the sidebar has a row for it.
@@ -116,6 +116,7 @@ impl Sidebar {
             known,
             cx.observe(&services.agents, |_, _, cx| cx.notify()),
             cx.observe(&services.asking, |_, _, cx| cx.notify()),
+            cx.observe(&services.waiting, |_, _, cx| cx.notify()),
         ];
         let mut sidebar = Self {
             update: cx.new(|cx| UpdateLine::new(&services, window, cx)),

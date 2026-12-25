@@ -7,11 +7,13 @@ use datawicket_store::{Area, Checked, Connections as ConnectionStore, Store, Sto
 use datawicket_tunnel::Tunnels;
 use datawicket_ui::{ConnectionFace, Logo};
 use gpui::{App, Context, Entity, SharedString, Task};
+use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     agents::{Asking, Guide, KnownAgents, Reachable},
     alert::{self, Afterwards},
+    approvals::Waiting,
     bridge::Bridge,
     complete::SuggestedNames,
     console::Workers,
@@ -43,6 +45,8 @@ pub struct Services {
     pub asking: Entity<Asking>,
     pub guide: Entity<Guide>,
     pub reachable: Reachable,
+    /// What agents want to do, for the person to answer.
+    pub waiting: Entity<Waiting>,
     pub known: Entity<KnownConnections>,
     pub names: Entity<KnownNames>,
     pub suggested: Entity<SuggestedNames>,
@@ -57,6 +61,8 @@ pub struct Services {
     /// What `~` stands for.
     pub home: PathBuf,
     pub last_change: LastChange,
+    /// Held by the notice that is open, for one at a time.
+    pub notices: Arc<Mutex<()>>,
 }
 
 /// Cancelled once the last change that was asked for is made.

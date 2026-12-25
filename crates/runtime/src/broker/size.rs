@@ -13,8 +13,8 @@ impl Outcome {
                 Self::Denied { changes, .. } => changes.size(),
                 Self::StoppedPartWay { changes, needs } => changes.size() + operation_size(needs),
                 Self::Failed { error, changes } => changes.size() + error.to_string().len(),
-                Self::Rejected { note } => note.as_ref().map_or(0, String::len),
-                Self::Pending { .. } | Self::Running { .. } | Self::Expired => 0,
+                Self::Rejected { note, .. } => note.as_ref().map_or(0, String::len),
+                Self::Pending { .. } | Self::Running { .. } | Self::Expired { .. } => 0,
             }
     }
 }

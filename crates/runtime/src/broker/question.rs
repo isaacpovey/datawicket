@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{fmt, sync::Arc};
 
 use datawicket_core::{
     agent::Caller,
@@ -18,7 +18,7 @@ const ANSWER_WITHIN: Duration = Duration::minutes(10);
 const MOST_PREVIEWS: usize = 10;
 
 /// What an agent sent, and where it will run. Nothing the agent does later changes it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StoredRequest {
     /// The agent knows its request by this.
     pub id: RequestId,
@@ -38,8 +38,14 @@ pub struct StoredRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QuestionId(pub(super) RequestId);
 
+impl fmt::Display for QuestionId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.0.fmt(formatter)
+    }
+}
+
 /// Waits for the person to answer.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PendingApproval {
     pub id: QuestionId,
     pub request: Arc<StoredRequest>,
@@ -47,6 +53,7 @@ pub struct PendingApproval {
     pub operations: Vec<AskedOperation>,
     /// False for a script, whose operations are a guess until it runs.
     pub complete: bool,
+    pub moment: Moment,
     /// Approving covers one run up to this.
     pub risk: Risk,
     pub why: WhyAsked,
@@ -56,13 +63,34 @@ pub struct PendingApproval {
     pub(super) is_out_of_date: bool,
 }
 
+/// When the question came up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Moment {
+    BeforeItRan,
+    /// It changed nothing yet, but may have read something. It starts from the beginning.
+    WhileItRan {
+        /// Which of the operations it could not go on without.
+        needed: usize,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct AskedOperation {
     pub operation: Operation,
+    pub known: Known,
     pub extent: Extent,
     pub before: Before,
     /// Never shown to the agent.
     pub preview: OperationPreview,
+}
+
+/// How it became known what will run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Known {
+    FromTheSource,
+    /// The run came to it. Of a source that is known as a whole, it is one of the others, which
+    /// turned out to do more than it seemed.
+    FromRunningIt,
 }
 
 /// How much an entry says about what will run.
@@ -142,6 +170,7 @@ pub(super) struct Doubt {
     pub request: Arc<StoredRequest>,
     pub operations: Vec<AskedOperation>,
     pub complete: bool,
+    pub moment: Moment,
     pub why: WhyAsked,
 }
 
@@ -151,6 +180,7 @@ impl PendingApproval {
             request,
             operations,
             complete,
+            moment,
             why,
         } = doubt;
         let counted = to_count(&operations);
@@ -170,6 +200,7 @@ impl PendingApproval {
             request,
             operations,
             complete,
+            moment,
             why,
             asked_at: now,
             expires_at: now + ANSWER_WITHIN,
@@ -245,6 +276,7 @@ impl AskedOperation {
             let after = before.and_then(&operation);
             Self {
                 operation,
+                known: Known::FromTheSource,
                 extent: match prepared.complete || index == 0 {
                     true => Extent::Whole,
                     false => Extent::Named,

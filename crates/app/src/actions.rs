@@ -7,7 +7,8 @@ use gpui::{
 use gpui_component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 
 use crate::{
-    about, agents, complete, connection_form, data, grid, main_window, playground, search_list,
+    about, agents, approvals, complete, connection_form, data, grid, main_window, playground,
+    search_list,
     sidebar::{self, Direction},
     structure, tree,
 };
@@ -93,6 +94,7 @@ fn shortcuts() -> Vec<KeyBinding> {
         .chain(in_an_editor)
         .chain(tab_shortcuts())
         .chain(agents::shortcuts())
+        .chain(approvals::shortcuts())
         .chain(grid::shortcuts())
         .chain(complete::shortcuts())
         .chain(tree::shortcuts())

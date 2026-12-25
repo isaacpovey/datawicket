@@ -1,11 +1,16 @@
 use std::{collections::BTreeSet, path::PathBuf, time::Duration};
 
+use datawicket_access::{Effect, Levels};
 use datawicket_core::{
     agent::{AgentIdentity, Caller},
     connection::{AgentId, ConnectionId},
+    engine::Limits,
 };
-use datawicket_runtime::{BrokerError, VisibleConnection};
-use datawicket_store::{Agent, Agents};
+use datawicket_runtime::{
+    AgentFailure, AgentRequest, Answer, BrokerError, Outcome, QuestionId, Verdict,
+    VisibleConnection,
+};
+use datawicket_store::{AccessLevels, Agent, Agents, Connections};
 use time::OffsetDateTime;
 use tokio::time::Instant;
 use tokio_util::task::AbortOnDropHandle;
@@ -47,7 +52,50 @@ pub fn soon_enough() -> Instant {
 /// Connected until it is dropped.
 pub type Program = AbortOnDropHandle<Result<Vec<VisibleConnection>, BrokerError>>;
 
+pub type Run = AbortOnDropHandle<Result<Outcome<AgentFailure>, BrokerError>>;
+
 impl World {
+    /// What the agent `helper` wants to run on the first connection, which it can see.
+    pub fn helper_runs(&self, source: &str) -> Run {
+        let connection = self.connections[0].id;
+        if self.access().agents.is_empty() {
+            self.save_agent("helper", &[connection]);
+        }
+        let client = self.broker.client(signed("helper"));
+        let request = AgentRequest {
+            connection,
+            source: source.to_owned(),
+            reason: "to tidy up".to_owned(),
+            limits: Limits {
+                rows: 10.try_into().unwrap(),
+                bytes: None,
+                time: Duration::from_secs(60),
+            },
+            answer_by: soon_enough(),
+        };
+        let running = self.bridge();
+        running.run(async move { client.submit(request).await })
+    }
+
+    /// On the first connection, as with production.
+    pub fn ask_about_reads(&self) {
+        let levels = AccessLevels {
+            connection: self.connections[0].id,
+            levels: Levels {
+                read: Effect::Ask,
+                change: Effect::Ask,
+                high: Effect::Ask,
+            },
+        };
+        let connections = Connections::new(self.store.clone());
+        self.block_on(connections.set_levels(levels)).unwrap();
+    }
+
+    pub fn answer(&self, (question, verdict): (QuestionId, Verdict)) {
+        let answer = Answer { question, verdict };
+        self.block_on(self.broker.decide(answer)).unwrap();
+    }
+
     /// A program that wants to see the connections.
     pub fn program(&self, caller: Caller) -> Program {
         let client = self.broker.client(caller);

@@ -12,7 +12,7 @@ use super::{
     covers::{Covers, WhyAsked},
     error::Failure,
     outcome::{Change, ChangeEnding, Changes, DenyReason},
-    question::{AskedOperation, Extent, OperationPreview},
+    question::{AskedOperation, Extent, Known, OperationPreview},
 };
 
 const LISTED_CHANGES: usize = 100;
@@ -149,6 +149,7 @@ impl Journal {
     pub(super) fn needed(&self, operation: &Operation) -> AskedOperation {
         AskedOperation {
             operation: with_source_up_to(NEEDED_SOURCE_BYTES, operation),
+            known: Known::FromRunningIt,
             extent: match operation.source.len() <= NEEDED_SOURCE_BYTES {
                 true => Extent::Whole,
                 false => Extent::Cut,

@@ -70,7 +70,8 @@ impl Desk {
                     return self.take_back((question, cancelled())).await;
                 }
                 () = until(&*self.clock, question.expires_at) => {
-                    return self.take_back((question, Outcome::Expired)).await;
+                    let asked = question.moment;
+                    return self.take_back((question, Outcome::Expired { asked })).await;
                 }
                 () = access_changed(&mut changes) => {}
             }

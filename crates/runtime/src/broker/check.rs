@@ -18,7 +18,7 @@ use super::{
     error::Failure,
     limits::{MOST_OPERATIONS, MOST_TIME},
     outcome::{DenyReason, Outcome},
-    question::{AskedOperation, Doubt, StoredRequest},
+    question::{AskedOperation, Doubt, Moment, StoredRequest},
     run::Job,
     standing::Judgement,
 };
@@ -82,6 +82,7 @@ impl Desk {
                 request,
                 operations: known,
                 complete,
+                moment: Moment::BeforeItRan,
                 why: WhyAsked::Rule(reason),
             }),
             Judgement::Deny(reason) => Checked::Denied((Subject::request((request, risk)), reason)),

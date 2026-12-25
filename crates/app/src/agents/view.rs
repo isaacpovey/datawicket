@@ -29,6 +29,7 @@ impl AgentsPage {
         let connect = Button::new("Connect an agent")
             .icon(IconName::Plus)
             .kind(ButtonKind::Primary)
+            .debug_selector(|| "Connect an agent".to_owned())
             .on_click(cx.listener(|page, _, window, cx| {
                 guide::show(&page.services.guide, (window, cx));
             }));

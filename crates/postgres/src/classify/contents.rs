@@ -201,7 +201,7 @@ impl Contents {
             .names
             .iter()
             .filter(|name| name.kind == Kind::Relation)
-            .map(|name| plain(&name.name))
+            .map(|name| qualified((name.schema.as_deref(), &name.name)))
             .collect();
         match read.as_slice() {
             [] => "select".to_owned(),
@@ -235,6 +235,20 @@ pub(crate) fn text(node: &Node) -> Option<&str> {
         Some(NodeEnum::String(text)) => Some(&text.sval),
         _ => None,
     }
+}
+
+/// With its schema where the statement has one, because the same name can be in several.
+fn qualified((schema, name): (Option<&str>, &str)) -> String {
+    match schema {
+        Some(schema) => format!("{}.{}", plain(schema), plain(name)),
+        None => plain(name),
+    }
+}
+
+pub(crate) fn name_of(relation: &RangeVar) -> String {
+    let schema = &relation.schemaname;
+    let schema = (!schema.is_empty()).then_some(schema.as_str());
+    qualified((schema, &relation.relname))
 }
 
 /// Quotes anything that could pass for other words or hide some, such as a line break.

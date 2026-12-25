@@ -1,17 +1,23 @@
 //! Tabs with rows: how they open, and that nothing typed in them is lost.
 
-use std::sync::{Arc, atomic::Ordering};
+use std::{
+    fs,
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
 
 use super::{
     connections::{Opened, open, open_on, table},
     *,
 };
 use crate::{
+    agents::Guide,
     data::{OpenLinkedRow, TabEvent},
     main_window,
     test_world::connection,
 };
 use datawicket_core::catalog::ObjectDetail;
+use datawicket_link::BRIDGE_NAME;
 
 fn orders() -> Vec<Vec<Value>> {
     (1..=3)
@@ -181,6 +187,74 @@ fn quitting_asks_before_it_loses_a_change(cx: &mut TestAppContext) {
     it.answer(&["tab", "enter"]);
     it.cx.dispatch_action(actions::Quit);
     it.cx.run_until_parked();
+    assert_eq!(quits.load(Ordering::Relaxed), 1);
+}
+
+impl Opened<'_> {
+    /// Once it is there, and no longer ignores what was meant for something else.
+    fn click(&mut self, button: &'static str) {
+        wait_until(self.cx, |cx| cx.debug_bounds(button).is_some());
+        self.cx.executor().advance_clock(Duration::from_millis(600));
+        self.cx.update(|window, _| window.refresh());
+        self.cx.run_until_parked();
+        let button = self.cx.debug_bounds(button).unwrap();
+        self.cx.simulate_click(button.center(), Modifiers::none());
+    }
+
+    fn guide(&self) -> Entity<Guide> {
+        self.shell
+            .read_with(self.cx, |shell, _| shell.services.guide.clone())
+    }
+
+    fn is_installing(&mut self) -> bool {
+        self.guide().read_with(self.cx, |guide, _| !guide.can_go())
+    }
+
+    /// Whether the guide has the keyboard, so nothing is above it.
+    fn is_in_the_guide(&mut self) -> bool {
+        let guide = self.guide();
+        self.cx
+            .update(|window, cx| guide.focus_handle(cx).contains_focused(window, cx))
+    }
+}
+
+#[gpui::test]
+fn quitting_asks_about_a_change_and_then_waits_for_an_install(cx: &mut TestAppContext) {
+    let world = shop();
+    world.write((BRIDGE_NAME, ""));
+    // Until the test lets it.
+    world.add_program((
+        "codex",
+        r#"while [ ! -e "$HOME/go on" ]; do sleep 0.01; done"#,
+    ));
+    let quits = Arc::clone(&world.quits);
+    let go_on = world.folder.path().join("go on");
+    let mut it = open_shop_in_the_app(world, cx);
+    it.change_an_order();
+    it.cx
+        .update(|_, cx| cx.defer(|cx| main_window::open_page(Page::Agents, cx)));
+    for button in ["Connect an agent", "Install Codex", "Make this change"] {
+        it.click(button);
+    }
+    assert!(it.is_installing());
+
+    // The second question takes the place of the first, so one answer is enough.
+    for keys in [&["escape"][..], &["tab", "enter"]] {
+        it.cx.dispatch_action(actions::Quit);
+        it.cx.dispatch_action(actions::Quit);
+        for key in keys {
+            press_and_release(it.cx, key);
+        }
+        it.wait_for(Opened::is_in_the_guide, &true);
+        assert_eq!(quits.load(Ordering::Relaxed), 0);
+        assert!(it.is_installing());
+    }
+    // Asks nothing any more.
+    it.cx.dispatch_action(actions::Quit);
+    it.cx.run_until_parked();
+    assert!(it.is_in_the_guide());
+    fs::write(go_on, "").unwrap();
+    it.wait_for(Opened::is_installing, &false);
     assert_eq!(quits.load(Ordering::Relaxed), 1);
 }
 

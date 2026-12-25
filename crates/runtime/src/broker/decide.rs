@@ -50,11 +50,14 @@ impl Desk {
             }
             Ruling::RunAndGrant => self.approve_for_an_hour(&subject).await,
             Ruling::Reject { note } => {
-                let written = self.conclude((subject, Outcome::Rejected { note })).await;
+                let asked = question.moment;
+                let rejected = Outcome::Rejected { note, asked };
+                let written = self.conclude((subject, rejected)).await;
                 return written.map_err(DecideError::Store);
             }
             Ruling::Expire => {
-                let written = self.conclude((subject, Outcome::Expired)).await;
+                let asked = question.moment;
+                let written = self.conclude((subject, Outcome::Expired { asked })).await;
                 return written
                     .map_err(DecideError::Store)
                     .and(Err(DecideError::NotWaiting));

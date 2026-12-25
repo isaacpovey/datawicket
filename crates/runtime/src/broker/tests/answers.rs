@@ -8,7 +8,7 @@ use tokio::time::sleep;
 use super::scene::{ALLOW, ASK, CAREFUL, READ_ONLY, Scene, soon_enough};
 use crate::{
     broker::{
-        AgentAccess, Answer, Broker, BrokerSetup, DecideError, DenyReason, Outcome,
+        AgentAccess, Answer, Broker, BrokerSetup, DecideError, DenyReason, Moment, Outcome,
         PendingApproval, Verdict, WhyAsked,
     },
     connections::{
@@ -133,6 +133,7 @@ async fn a_read_that_turns_out_to_change_data_is_asked_about() {
     let call = scene.start("read orders\nsurprise change orders");
     let question = scene.question().await;
     assert_eq!(question.why, WhyAsked::MoreThanItSeemed);
+    assert_eq!(question.moment, Moment::WhileItRan { needed: 1 });
     assert_eq!(question.risk, Risk::Change);
     assert_eq!(scene.database.sent(), ["read orders"]);
     call.abort();
@@ -158,6 +159,31 @@ async fn an_old_answer_does_not_approve_the_next_question() {
     scene.decide((&second, RUN)).await.unwrap();
     soon(call).await.unwrap().unwrap().done();
     assert_eq!(scene.approvals().await.len(), 2);
+}
+
+/// Whoever follows the request can have seen only the first question.
+#[tokio::test(start_paused = true)]
+async fn an_ending_says_that_reads_came_before_it() {
+    for verdict in [Some(Verdict::Reject { note: None }), None] {
+        let scene = Scene::with(ASK).await;
+        let _call = scene.start("read orders\nsurprise high orders");
+        let first = scene.question().await;
+        scene.decide((&first, RUN)).await.unwrap();
+        let mut waiting = scene.broker.approvals();
+        let is_next = |all: &Vec<Arc<PendingApproval>>| {
+            all.first().is_some_and(|question| question.id != first.id)
+        };
+        let second = Arc::clone(&waiting.wait_for(is_next).await.unwrap()[0]);
+        if let Some(verdict) = verdict {
+            scene.decide((&second, verdict)).await.unwrap();
+        }
+        let ended = scene.broker.finished(first.request.id).await.unwrap();
+        let (Outcome::Rejected { asked, .. } | Outcome::Expired { asked }) = ended else {
+            panic!("{ended:?}");
+        };
+        assert_eq!(asked, second.moment);
+        assert!(matches!(asked, Moment::WhileItRan { .. }));
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -289,7 +315,12 @@ async fn a_withdrawal_that_comes_after_the_answer_changes_nothing() {
     let question = scene.question().await;
     scene.decide((&question, RUN)).await.unwrap();
     scene.sees(&["change orders"]).await;
-    let late = (&*question, Outcome::Expired);
+    let late = (
+        &*question,
+        Outcome::Expired {
+            asked: question.moment,
+        },
+    );
     scene.broker.desk.take_back(late).await;
     scene.goes_on();
     soon(call).await.unwrap().unwrap().done();

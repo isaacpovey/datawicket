@@ -3,7 +3,6 @@ use std::sync::Arc;
 use datawicket_core::connection::Connection;
 use datawicket_runtime::{Appears, Broker, ConsentId, PendingConsent};
 use gpui::{AsyncApp, Context, Task, WeakEntity};
-use tokio::sync::{mpsc, watch};
 
 use crate::{
     alert::{self, Afterwards},
@@ -26,8 +25,7 @@ type Question = Option<Arc<PendingConsent>>;
 
 impl Asking {
     pub fn new((broker, bridge): (&Broker, &Bridge), cx: &Context<Self>) -> Self {
-        let questions = broker.consent();
-        let questions = bridge.stream(|sender| forward(questions, sender));
+        let questions = bridge.follow(broker.consent());
         Self {
             broker: broker.clone(),
             waiting: None,
@@ -91,15 +89,6 @@ async fn follow(
             cx.notify();
         });
         if shown.is_err() {
-            return;
-        }
-    }
-}
-
-async fn forward(mut questions: watch::Receiver<Question>, sender: mpsc::Sender<Question>) {
-    loop {
-        let question = questions.borrow_and_update().clone();
-        if sender.send(question).await.is_err() || questions.changed().await.is_err() {
             return;
         }
     }

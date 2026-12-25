@@ -16,7 +16,7 @@ How to release, the secrets and the checks for a person are in [packaging/README
   - `datawicket-mcp` has that name as its identifier. The app checks it, and the team.
   - The app and the bridge have no entitlements. If something ever fails without one, note the reason here.
 - `packaging/check.sh` checks, for each kind of processor, the identifier, the team, the hardened runtime, the entitlements and the oldest macOS of all three programs. It also checks the list of programs and launch agents, the ids and the version, that the licences are there, and that nothing for development and no path of the building Mac is inside. `check.sh release` also wants a Developer ID, the notarization and both kinds of processor.
-- Files for launch at login (T26) go into `packaging/launch-agents/`. `bundle.sh` copies them and `check.sh` checks them.
+- Files for launch at login (T26) go into `packaging/launch-agents/`. `bundle.sh` copies them and `check.sh` checks them. The login item that every app has cannot pass `--background`.
 - Updates: ask GitHub at most once a day. Only for a newer version, the sidebar has a quiet line that opens the download page. No self-update in v1.
 - The About window has our own licence, a link to the source of exactly this build, as the GPL requires, and the licences of others.
 - `packaging/licences.sh` writes the third-party licences with `cargo about`, and adds the notices and nested licence files that it finds in the source of each crate. What is only in the head of a C file, such as PostgreSQL inside `pg_query` and the Unicode tables of QuickJS, is in `licenses/`. Found by looking for such files in all crates that ship, and for copyright lines in the C code of those that have any.
@@ -41,4 +41,7 @@ How to release, the secrets and the checks for a person are in [packaging/README
 - [ ] The Keychain does not prompt after an update.
 - [ ] The signed app accepts its own bridge and refuses one signed by another team. T09 could not test this without a certificate.
 - [ ] The signed app runs a MongoDB script on Apple Silicon and Intel, also after an update. It refuses to when `datawicket-script` is missing or signed without its entitlement. T29 could test this only with ad hoc signatures.
+- [ ] With the app closed and an agent that asks: the bridge starts the app with `open -g -b <bundle id> --args --background`, no window opens, a notification of macOS appears with the app's name and icon, a click on it opens the small window, the rows reach the agent, and no Dock icon stays. T26 could check this only with a development build that was started by hand, without notifications.
+- [ ] A notification goes away when its request is answered or expires. A click on an old one, also from before a restart, opens nothing.
+- [ ] "Open at login" adds the login item, and the app starts at the next login without a window. Turned off in System Settings, it stays off, and the app does not offer it again. Opening the app while the copy from login runs opens the window of that copy.
 - [ ] `codesign --verify --deep --strict` and `spctl --assess` pass in CI.

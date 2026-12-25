@@ -1,6 +1,10 @@
 use std::future::Future;
 
-use tokio::{runtime::Handle, sync::mpsc, task::JoinError};
+use tokio::{
+    runtime::Handle,
+    sync::{mpsc, watch},
+    task::JoinError,
+};
 use tokio_util::task::AbortOnDropHandle;
 
 /// Items waiting for the UI thread before the sender has to wait.
@@ -41,6 +45,19 @@ impl Bridge {
             items,
             work: Some(self.run(work(sender))),
         }
+    }
+
+    /// What it holds now, and then every change that is still there when the UI thread gets to it.
+    pub fn follow<T: Clone + Send + Sync + 'static>(
+        &self,
+        mut watched: watch::Receiver<T>,
+    ) -> BridgeStream<T> {
+        self.stream(|sender| async move {
+            let mut latest = watched.borrow_and_update().clone();
+            while sender.send(latest).await.is_ok() && watched.changed().await.is_ok() {
+                latest = watched.borrow_and_update().clone();
+            }
+        })
     }
 }
 

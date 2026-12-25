@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
     broker::{
-        AgentAccess, BrokerError, DecideError, Failure, Outcome, StoredRequest, Verdict,
+        AgentAccess, BrokerError, DecideError, Failure, Moment, Outcome, StoredRequest, Verdict,
         question::Doubt, requests::Requests,
     },
     connections::tests::world::{eventually, soon},
@@ -204,7 +204,8 @@ async fn the_oldest_results_go_first_when_they_are_too_large() {
 fn large(second: i64) -> (Outcome, OffsetDateTime) {
     let note = Some("x".repeat(20 * 1024 * 1024));
     let at = OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(second);
-    (Outcome::Rejected { note }, at)
+    let asked = Moment::BeforeItRan;
+    (Outcome::Rejected { note, asked }, at)
 }
 
 /// The end of a request whose call was over before.
@@ -295,6 +296,7 @@ async fn nobody_is_asked_for_a_caller_that_left() {
         operations: question.operations.clone(),
         complete: true,
         why: question.why,
+        moment: Moment::BeforeItRan,
     };
     let gone = CancellationToken::new();
     gone.cancel();

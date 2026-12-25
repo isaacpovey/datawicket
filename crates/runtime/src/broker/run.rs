@@ -23,7 +23,7 @@ use super::{
     journal::{Closed, Halt, Journal, Sent},
     limits::{DATABASE, MOST_TIME},
     outcome::{Changes, Outcome},
-    question::{AskedOperation, Doubt, StoredRequest},
+    question::{AskedOperation, Doubt, Moment, StoredRequest},
     result::Collector,
     standing::access_changed,
 };
@@ -91,27 +91,33 @@ impl Desk {
             }
             Conclusion::NeedsApproval { needed, why } => {
                 session.close_tab(tab).await;
-                let doubt = Doubt {
-                    request,
-                    operations: with_needed((operations, *needed)),
-                    complete,
-                    why,
-                };
-                self.ask((doubt, gone)).await;
+                let asked = (operations, *needed);
+                self.ask((stuck((request, complete, why), asked), gone))
+                    .await;
             }
         }
     }
 }
 
 /// The person sees what it turned out to do next to what was expected.
-fn with_needed((mut known, needed): (Vec<AskedOperation>, AskedOperation)) -> Vec<AskedOperation> {
-    let is_known = known
-        .iter()
-        .any(|asked| (&asked.operation, asked.extent) == (&needed.operation, needed.extent));
-    if !is_known {
-        known.push(needed);
+fn stuck(
+    (request, complete, why): (Arc<StoredRequest>, bool, WhyAsked),
+    (mut operations, needed): (Vec<AskedOperation>, AskedOperation),
+) -> Doubt {
+    let same =
+        |it: &AskedOperation| (&it.operation, it.extent) == (&needed.operation, needed.extent);
+    let place = operations.iter().position(same);
+    let needed = place.unwrap_or_else(|| {
+        operations.push(needed);
+        operations.len() - 1
+    });
+    Doubt {
+        request,
+        operations,
+        complete,
+        moment: Moment::WhileItRan { needed },
+        why,
     }
-    known
 }
 
 fn conclusion((closed, finished, collector): (Closed, Finished, Collector)) -> Conclusion {

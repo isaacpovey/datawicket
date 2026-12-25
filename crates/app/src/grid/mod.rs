@@ -34,7 +34,7 @@ pub use self::{
     keys::{SelectEverything, shortcuts},
     marks::{Direction, Marks, Paint, RowMark, Sorted},
     selection::{Block, CellAt},
-    text::{cell_text, full_text, one_line, visible},
+    text::{Alignment, alignment, cell_text, full_text, one_line, visible},
 };
 use self::{
     format::Cells,

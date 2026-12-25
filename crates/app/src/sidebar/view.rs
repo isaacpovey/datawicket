@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use datawicket_ui::{ActiveTokens, Button, Icon, IconName};
 use gpui::{
-    AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, Render,
+    AnyElement, App, Context, Div, InteractiveElement, IntoElement, ParentElement, Render,
     StatefulInteractiveElement, Styled, Window, accesskit::Role, div, prelude::FluentBuilder, px,
     uniform_list,
 };
@@ -20,7 +20,7 @@ use super::{
 };
 use crate::{
     actions::{NewConnection, NewFolder, OpenStructure, button_for},
-    agents,
+    agents, approvals,
     palette::OpenAs,
     shell::{TITLE_BAR_HEIGHT, drag_area},
 };
@@ -118,6 +118,15 @@ impl Sidebar {
             }))
             .on_key_down(cx.listener(|sidebar, event, _, cx| sidebar.type_into_filter(event, cx)))
     }
+
+    fn bottom(&self, cx: &App) -> Div {
+        let agents = approvals::who_waits(self.services.waiting.read(cx))
+            .unwrap_or_else(|| agents::in_short(&self.services, cx));
+        navigation::bottom((&self.shell, agents), self.page())
+            .py(px(8.))
+            .border_t_1()
+            .border_color(cx.tokens().line)
+    }
 }
 
 fn small(button: Button) -> Button {
@@ -152,13 +161,14 @@ impl Render for Sidebar {
             .flex_col()
             .child(self.header(window, cx))
             .child(div().flex_1().min_h_0().child(list));
+        let waiting = self.services.waiting.read(cx).questions().len();
         div()
             .size_full()
             .flex()
             .flex_col()
             .bg(tokens.sidebar)
             .child(drag_area().h(TITLE_BAR_HEIGHT))
-            .child(navigation::top(&self.shell, self.page()))
+            .child(navigation::top((&self.shell, waiting), self.page()))
             .child(
                 Self::with_actions(connections, cx).when(self.renaming.is_some(), |it| {
                     it.on_action(cx.listener(|sidebar, _: &Escape, window, cx| {
@@ -167,14 +177,6 @@ impl Render for Sidebar {
                 }),
             )
             .child(self.update.clone())
-            .child(
-                navigation::bottom(
-                    (&self.shell, agents::in_short(&self.services, cx)),
-                    self.page(),
-                )
-                .py(px(8.))
-                .border_t_1()
-                .border_color(tokens.line),
-            )
+            .child(self.bottom(cx))
     }
 }

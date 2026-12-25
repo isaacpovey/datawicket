@@ -95,6 +95,16 @@ impl Display for Shell<'_> {
     }
 }
 
+/// Names a collection or database in plain words. One that could pass for other words, or end the
+/// quotes around it, is quoted.
+pub(crate) fn plain_name(name: &str) -> String {
+    let is_plain = |it: char| it.is_alphanumeric() || matches!(it, '_' | '.' | '-');
+    match !name.is_empty() && name.chars().all(is_plain) {
+        true => name.to_owned(),
+        false => quoted(name).to_string(),
+    }
+}
+
 pub(crate) fn quoted(text: &str) -> serde_json::Value {
     serde_json::Value::from(text)
 }

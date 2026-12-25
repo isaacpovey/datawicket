@@ -19,7 +19,7 @@ use crate::{
     actions::{CloseTab, CloseWindow},
     alert::{self, Afterwards},
     error::AppError,
-    main_window,
+    main_window, notifications,
     services::Services,
 };
 
@@ -59,13 +59,15 @@ pub fn show_without_main_window(services: Services, cx: &mut App) {
         cx.defer(move |cx| closing.update(cx, |small, cx| small.closed(closed, cx)));
     })
     .detach();
-    // There can be only one of these.
-    cx.on_system_notification_response(move |response, cx| {
-        if response.tag == NOTIFICATION {
-            return small.update(cx, SmallWindow::answer_now);
-        }
-        aws_notice::answered((&response, &services), cx);
-    });
+    notifications::on_click(
+        move |response, cx| {
+            if response.tag == NOTIFICATION {
+                return small.update(cx, SmallWindow::answer_now);
+            }
+            aws_notice::answered((response, &services), cx);
+        },
+        cx,
+    );
 }
 
 impl SmallWindow {

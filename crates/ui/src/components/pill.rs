@@ -24,7 +24,7 @@ pub enum Tone {
 
 impl Tone {
     /// Text colour and the fill behind it.
-    pub(super) fn colors(self, tokens: &Tokens) -> (Hsla, Hsla) {
+    pub fn colors(self, tokens: &Tokens) -> (Hsla, Hsla) {
         match self {
             Self::Neutral => (tokens.muted, tokens.raised),
             Self::Accent => (tokens.accent, tokens.accent_background),

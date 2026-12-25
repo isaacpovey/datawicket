@@ -113,8 +113,8 @@ pub(super) fn outcome((outcome, hints): (Outcome<AgentFailure>, Hints)) -> Resul
         Outcome::Denied { reason, changes } => {
             problem((denied(reason), Report::default(), &changes))
         }
-        Outcome::Rejected { note } => rejected(note),
-        Outcome::Expired => Ok(Answer::plain((
+        Outcome::Rejected { note, .. } => rejected(note),
+        Outcome::Expired { .. } => Ok(Answer::plain((
             Kind::Problem,
             "The user did not answer in time. Ask them before you send this query again.",
         ))),

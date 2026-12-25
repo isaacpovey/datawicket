@@ -52,6 +52,7 @@ nix = { version = "0.31.4", default-features = false }
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false }
 objc2-foundation = { version = "0.3.2", default-features = false }
+objc2-service-management = { version = "0.3.2", default-features = false }
 percent-encoding = "2"
 pg_query = "18.1.0"
 postgres-protocol = "0.6.13"

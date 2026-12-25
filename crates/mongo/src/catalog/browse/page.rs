@@ -22,7 +22,7 @@ use crate::{
         view::{JavaScript, javascript},
     },
     script::{Label, filter_label},
-    value::{to_shell_text, to_value},
+    value::{plain_name, to_shell_text, to_value},
 };
 
 /// Room for the largest document. Decoded, small values take several times as much.
@@ -103,7 +103,7 @@ impl Catalog {
         let object = &reading.request.object;
         let Label { risk, traits, .. } = reading_label(&reading.filter, in_view)?;
         Ok(Operation {
-            summary: format!("find {}", Namespace::of(object)?.collection),
+            summary: format!("find {}", plain_name(&Namespace::of(object)?.collection)),
             source: self.source(reading)?,
             risk,
             objects: vec![object.clone()],
