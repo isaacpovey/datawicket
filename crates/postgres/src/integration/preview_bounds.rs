@@ -13,7 +13,7 @@ use datawicket_core::{
     catalog::{ObjectKind, ObjectRef},
     engine::{
         AwsKeys, Credentials, EngineError,
-        Matched::{Estimate, Exact, Unknown},
+        Matched::{Estimate, Exact, Unknown, WhenCounted},
         Refusal,
     },
     operation::Risk,
@@ -260,6 +260,10 @@ async fn row_security(server: Server) {
     for console in [clerk, console] {
         let matched = console.matched("delete from orders").await;
         assert_eq!(matched, Estimate(100));
+        let matched = console
+            .matched("delete from orders where now() > '2026-01-01'")
+            .await;
+        assert_eq!(matched, WhenCounted(100));
         let matched = console
             .matched("insert into orders (id) values (200)")
             .await;

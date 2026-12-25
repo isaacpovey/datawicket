@@ -14,6 +14,7 @@ use datawicket_core::{
 };
 
 pub(crate) use commands::label;
+pub(crate) use filter::may_match_others;
 pub(crate) use names::READS_COLLECTION;
 pub use names::known_operators;
 pub(crate) use operators::{filter_label, only_reads};

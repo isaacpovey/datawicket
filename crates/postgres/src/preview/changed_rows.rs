@@ -8,6 +8,7 @@ use super::{
     shape::{Assignment, Cell, ChangedRows},
 };
 use crate::{
+    classify::Answer,
     error::PostgresError,
     table::{Table, TableColumn},
     tree,
@@ -48,14 +49,18 @@ impl Previewer<'_> {
 
     async fn count(&self, source: Source<'_>) -> Result<Matched, PostgresError> {
         let query = source.count().await?;
-        let Some(row_security) = self.admit(&query).await? else {
+        let Some(admitted) = self.admit(&query).await? else {
             return Ok(Matched::Unknown);
+        };
+        let counted = match admitted.answer {
+            Answer::TheSame => Matched::Exact,
+            Answer::MayDiffer => Matched::WhenCounted,
         };
         match self.client.query_typed_one(&query, &[]).await {
             Ok(row) => {
                 let count: i64 = row.try_get(0)?;
-                let matched = u64::try_from(count).map_or(Matched::Unknown, Matched::Exact);
-                Ok(row_security.at_best(matched))
+                let matched = u64::try_from(count).map_or(Matched::Unknown, counted);
+                Ok(admitted.row_security.at_best(matched))
             }
             // The sample is still worth showing.
             Err(error) if error.code() == Some(&SqlState::QUERY_CANCELED) => Ok(Matched::Unknown),

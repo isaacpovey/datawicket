@@ -12,7 +12,7 @@ use pg_query::{
 };
 
 use super::{Walk, walk_fields, walk_nodes};
-use crate::classify::contents::{Action, Contents, Kind, LOCKS_ROWS, plain};
+use crate::classify::contents::{Action, Answer, Contents, Kind, LOCKS_ROWS, plain};
 
 walk_nodes! {
     RawStmt { stmt } without { stmt_location, stmt_len }
@@ -21,8 +21,6 @@ walk_nodes! {
     RangeTableFunc { docexpr, rowexpr, namespaces, columns } without { lateral, alias, location }
     RangeTableFuncCol { type_name, colexpr, coldefexpr }
         without { colname, for_ordinality, is_not_null, location }
-    // Only a superuser can add a sampling method.
-    RangeTableSample { relation, args, repeatable } without { method, location }
     ResTarget { indirection, val } without { name, location }
     WindowDef { partition_clause, order_clause, start_offset, end_offset }
         without { name, refname, frame_options, location }
@@ -216,6 +214,16 @@ impl Walk for RangeVar {
             Kind::Relation
         };
         contents.add_relation(kind, self);
+    }
+}
+
+impl Walk for RangeTableSample {
+    /// Only a superuser can add a sampling method.
+    fn walk(&self, contents: &mut Contents) {
+        contents.answer = Answer::MayDiffer;
+        walk_fields!(self => RangeTableSample { relation, args, repeatable } without {
+            method, location
+        }, contents);
     }
 }
 

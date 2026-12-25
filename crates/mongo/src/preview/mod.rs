@@ -21,7 +21,7 @@ use mongodb::bson::Bson;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    script::{Connected, Reach, Scripts, filter_label},
+    script::{Connected, Reach, Scripts, filter_label, may_match_others},
     value::{sent_value, to_shell_text},
 };
 use change::WrittenChange;
@@ -70,6 +70,7 @@ impl Scripts {
         let matched = match found.count {
             // It would make a document instead
             Some(0) if change.upserts() => Matched::Unknown,
+            Some(count) if may_match_others(&change.filter) => Matched::WhenCounted(count),
             Some(count) => Matched::Exact(count),
             None => Matched::Unknown,
         };

@@ -7,11 +7,13 @@ use super::{
     shape::NewRows,
 };
 use crate::{
+    classify::Makes,
     error::PostgresError,
     table::{Table, TableColumn},
 };
 
 impl Previewer<'_> {
+    /// `None` when that would run something volatile, or when one written row can become many.
     pub(super) async fn new_rows(&self, new: NewRows) -> Result<Option<Preview>, PostgresError> {
         let Some(table) = self.table(&new.target).await? else {
             return Ok(None);
@@ -28,6 +30,12 @@ impl Previewer<'_> {
             })
         });
         let new_values = NewValue::of_each(changes.collect(), self.client).await?;
+        if new_values
+            .iter()
+            .any(|value| value.makes == Makes::AnyNumber)
+        {
+            return Ok(None);
+        }
         let rows = new_values.chunks(columns.len());
         let queries = rows
             .clone()

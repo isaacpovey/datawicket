@@ -5,17 +5,23 @@ use pg_query::{
 };
 use serde_json::Value as Json;
 
-use super::Previewer;
+use super::{Previewer, read::read};
 use crate::{
+    classify::Answer,
     error::PostgresError,
     tree::{self, name, node},
 };
 
 impl Previewer<'_> {
     /// How many rows the planner expects a statement to change, or to return if it changes none.
+    /// It looks at the time and the settings too, so it knows nothing when those can be others.
     pub(super) async fn estimate(&self, statement: NodeEnum) -> Result<Matched, PostgresError> {
-        let Some(plan) = self.sample(&explain(statement).await?).await? else {
-            return Ok(Matched::Unknown);
+        let query = explain(statement).await?;
+        let plan = match self.admit(&query).await? {
+            Some(admitted) if admitted.answer == Answer::TheSame => {
+                read(self.client, &query).await?
+            }
+            _ => return Ok(Matched::Unknown),
         };
         let rows = match plan.rows.as_slice() {
             [row] => match row.as_slice() {

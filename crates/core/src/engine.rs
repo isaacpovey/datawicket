@@ -354,6 +354,9 @@ pub struct Preview {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Matched {
     Exact(u64),
+    /// Counted, but the filter asks for something such as the time. It can match other rows when
+    /// it runs, so this is not how many will change.
+    WhenCounted(u64),
     Estimate(u64),
     Unknown,
     /// Unknown, because of [`Before::MayChange`].

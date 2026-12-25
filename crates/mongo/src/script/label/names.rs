@@ -5,6 +5,10 @@
 pub(super) const REPLACES_COLLECTION: &str = "$out";
 pub(super) const WRITES_DOCUMENTS: &str = "$merge";
 pub(super) const RUNS_JAVASCRIPT: [&str; 3] = ["$accumulator", "$function", "$where"];
+pub(super) const DIFFERENT_EACH_TIME: [&str; 3] = ["$createObjectId", "$createUUID", "$rand"];
+/// They stand for a part of the document, or for what to do with it.
+pub(super) const STEADY_VARIABLES: [&str; 6] =
+    ["CURRENT", "DESCEND", "KEEP", "PRUNE", "REMOVE", "ROOT"];
 /// The collection may be a view, whose pipeline the server then runs too.
 pub(crate) const READS_COLLECTION: [&str; 3] = ["$graphLookup", "$lookup", "$unionWith"];
 

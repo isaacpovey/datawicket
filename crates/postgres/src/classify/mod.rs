@@ -10,6 +10,7 @@ use tokio_postgres::Client;
 
 use crate::{error::PostgresError, table::RowSecurity};
 use contents::Contents;
+pub(crate) use contents::{Answer, Makes};
 use facts::Facts;
 pub(crate) use parse::{Parsed, is_quick_to_scan, parse, parse_one, read};
 
@@ -74,31 +75,53 @@ pub(crate) async fn label_one(sql: &str, client: &Client) -> Result<Operation, P
     Ok(only_one(sql).await?.label(client).await?)
 }
 
+pub(crate) struct ReadQuery {
+    pub operation: Operation,
+    pub answer: Answer,
+    /// Of anything it reads.
+    pub row_security: RowSecurity,
+}
+
 /// Labels a query that was put together here. `None` when it does more than read, or calls
-/// anything volatile: even if that is harmless, it would give another answer the next time.
-/// Also says whether anything it reads has row security.
+/// anything volatile, even if that is harmless.
 pub(crate) async fn label_read(
     sql: &str,
     client: &Client,
-) -> Result<Option<(Operation, RowSecurity)>, PostgresError> {
+) -> Result<Option<ReadQuery>, PostgresError> {
     let Parsed { contents, .. } = only_one(sql).await?;
     let facts = Facts::look_up(client, &contents.names).await?;
-    let row_security = facts.row_security();
-    Ok(read_operation((sql, contents), &facts).map(|operation| (operation, row_security)))
+    let answer = contents.answer.max(facts.answer());
+    Ok(
+        read_operation((sql, contents), &facts).map(|operation| ReadQuery {
+            operation,
+            answer,
+            row_security: facts.row_security(),
+        }),
+    )
 }
 
-/// Whether [`label_read`] would give each of these a label. Asks the server once.
-pub(crate) async fn only_read(
+/// What is known about a value before it is computed.
+pub(crate) struct Computing {
+    /// Whether [`label_read`] would give it a label.
+    pub only_reads: bool,
+    pub makes: Makes,
+}
+
+/// One for each of these. Asks the server once.
+pub(crate) async fn computing(
     queries: &[NodeEnum],
     client: &Client,
-) -> Result<Vec<bool>, tokio_postgres::Error> {
+) -> Result<Vec<Computing>, tokio_postgres::Error> {
     let contents: Vec<_> = queries.iter().map(Contents::of).collect();
     let names: Vec<_> = contents.iter().map(|each| each.names.as_slice()).collect();
     let facts = Facts::look_up_each(client, &names).await?;
     Ok(contents
         .into_iter()
         .zip(&facts)
-        .map(|(contents, facts)| read_operation(("", contents), facts).is_some())
+        .map(|(contents, facts)| Computing {
+            only_reads: read_operation(("", contents), facts).is_some(),
+            makes: facts.makes(),
+        })
         .collect())
 }
 

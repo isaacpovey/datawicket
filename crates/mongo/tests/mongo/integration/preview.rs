@@ -57,6 +57,7 @@ async fn previews_change_nothing(version: &str) {
 
     changed_fields(&playground).await;
     counts(&playground).await;
+    counts_that_may_not_hold(&playground).await;
     let refused = playground.preview_with("db.carts.deleteMany({})", Arc::new(Refusing));
     assert_eq!(
         refused.await.unwrap_err(),
@@ -148,7 +149,7 @@ async fn changed_fields(playground: &Playground) {
 }
 
 async fn counts(playground: &Playground) {
-    for (source, matched, rows) in [
+    let cases = [
         ("db.carts.deleteMany({})", Matched::Exact(50), 20),
         ("db.carts.deleteOne({})", Matched::Exact(1), 1),
         (
@@ -179,11 +180,53 @@ async fn counts(playground: &Playground) {
         ),
         ("db.carts.drop()", Matched::Unknown, 0),
         ("db.carts.insertOne({})", Matched::Unknown, 0),
-    ] {
+    ];
+    matches(playground, &cases).await;
+}
+
+async fn counts_that_may_not_hold(playground: &Playground) {
+    let cases = [
+        (
+            "db.carts.deleteMany({ $or: [{ _id: 5 }, { status: '$$NOW' }] })",
+            Matched::Exact(1),
+            1,
+        ),
+        (
+            "db.carts.deleteMany({ $expr: { $or: [{ $eq: ['$_id', 5] }, { $eq: ['$status', { $literal: '$$NOW' }] }] } })",
+            Matched::Exact(1),
+            1,
+        ),
+        (
+            "db.carts.deleteMany({ $expr: { $or: [{ $eq: ['$_id', 5] }, { $gt: ['$$NOW', ISODate('2999-01-01')] }] } })",
+            Matched::WhenCounted(1),
+            1,
+        ),
+        (
+            "db.carts.updateMany({ n: 1, $sampleRate: 1 }, { $set: { a: 1 } })",
+            Matched::WhenCounted(25),
+            20,
+        ),
+        (
+            "db.carts.deleteMany({ $expr: { $lt: [{ $rand: {} }, 2] } })",
+            Matched::WhenCounted(50),
+            20,
+        ),
+        (
+            "db.carts.updateMany({ $expr: { $eq: ['$n', 1] } }, [{ $set: { at: '$$NOW' } }])",
+            Matched::Exact(25),
+            20,
+        ),
+    ];
+    matches(playground, &cases).await;
+}
+
+/// What each change reaches, and how many documents its preview shows.
+async fn matches(playground: &Playground, cases: &[(&str, Matched, usize)]) {
+    for (source, matched, rows) in cases {
         let preview = playground.preview(source).await.unwrap();
         assert_eq!(
             (preview.matched, preview.sample.len()),
-            (matched, rows),
+            (*matched, *rows),
             "{source}"
         );
     }

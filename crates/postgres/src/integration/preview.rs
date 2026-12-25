@@ -3,7 +3,7 @@ use std::sync::Arc;
 use datawicket_core::{
     engine::{
         Before, EngineError,
-        Matched::{self, DependsOnEarlier, Estimate, Exact, Unknown},
+        Matched::{self, DependsOnEarlier, Estimate, Exact, Unknown, WhenCounted},
         Preview, PreviewRequest, PreviewRow,
     },
     operation::Operation,
@@ -21,9 +21,15 @@ on_each_version!(
     a_delete_changes_nothing,
     rows_before_and_after,
     new_rows,
+    one_written_row_can_become_many,
     nothing_volatile_is_called,
     nothing_volatile_is_planned,
     everything_else_is_an_estimate,
+    a_filter_that_knows_it_is_only_counted,
+    filters_that_can_match_others_later,
+    a_column_does_not_hide_a_function,
+    filters_that_stay_exact,
+    no_estimate_of_what_can_change,
     names_that_need_quotes,
     another_tab_may_mean_another_table,
     what_comes_after_a_change_is_not_counted,
@@ -257,6 +263,41 @@ async fn new_rows(server: Server) {
     assert_eq!(preview.sample.len(), 20);
 }
 
+async fn one_written_row_can_become_many(server: Server) {
+    let console = Console::with_orders(&server).await;
+    console
+        .setup(
+            "create function twice(int) returns setof int language sql immutable as
+             'select $1 union all select $1';
+             create function changing_twice(int) returns setof int language sql volatile as
+             'select $1 union all select $1';
+             create operator !! (rightarg = int, function = twice)",
+        )
+        .await;
+    for (value, matched, rows) in [
+        ("changing_twice(1)", Unknown, 2),
+        ("generate_series(1, 100)", Unknown, 100),
+        ("abs(generate_series(1, 100))", Unknown, 100),
+        ("unnest(array[1, 2, 3])", Estimate(3), 3),
+        ("1 + abs(unnest(array[1, 2, 3]))", Estimate(3), 3),
+        ("(array[1, 2, 3]).unnest", Estimate(3), 3),
+        ("twice(1)", Unknown, 2),
+        ("(1).twice", Unknown, 2),
+        ("!! 1", Estimate(1000), 2),
+        ("abs(-1)", Exact(1), 1),
+    ] {
+        let source = format!("insert into orders (total) values ({value})");
+        assert_eq!(console.matched(&source).await, matched, "{source}");
+        let before = console.matched("delete from orders").await;
+        console.run(&source).await.result.unwrap();
+        let after = console.matched("delete from orders").await;
+        let (Exact(before), Exact(after)) = (before, after) else {
+            panic!("{before:?} and {after:?} are not exact");
+        };
+        assert_eq!(after - before, rows, "{source}");
+    }
+}
+
 /// `nextval` would fail in a read-only transaction, so an error means it was called.
 /// `setval` on a temporary sequence and `pg_notify` would work.
 async fn nothing_volatile_is_called(server: Server) {
@@ -289,6 +330,7 @@ async fn nothing_volatile_is_called(server: Server) {
     ] {
         assert_eq!(console.matched(source).await, matched, "{source}");
     }
+    // Their estimates would be about other rows than those that change.
     for source in [
         "delete from orders where nextval('orders_id_seq') > 0",
         "delete from orders where random() < 0.5",
@@ -296,10 +338,7 @@ async fn nothing_volatile_is_called(server: Server) {
         "update orders set total = 0 where id in (select id from slow_orders)",
         "insert into orders (total) select quietly(id) from orders",
     ] {
-        assert!(
-            matches!(console.matched(source).await, Estimate(_)),
-            "{source}"
-        );
+        assert_eq!(console.matched(source).await, Unknown, "{source}");
     }
 }
 
@@ -365,6 +404,141 @@ async fn everything_else_is_an_estimate(server: Server) {
     assert!(matches!(console.matched(joined).await, Estimate(_)));
 }
 
+async fn a_filter_that_knows_it_is_only_counted(server: Server) {
+    let console = Console::with_orders(&server).await;
+    let source =
+        "delete from orders where id = 5 or current_setting('transaction_read_only') = 'off'";
+    assert_eq!(console.matched(source).await, WhenCounted(1));
+    console.run(source).await;
+    assert_eq!(console.matched("delete from orders").await, Exact(0));
+}
+
+const WITH_TIMES: &str = "
+    alter table orders add placed_at timestamptz default now(), add date date default now();
+    create view recent as select id from orders where placed_at <= current_timestamp;
+    create view sampled as select id from orders tablesample bernoulli (100);
+    create function claims_to_know(int) returns bool language plpgsql immutable as
+    $$ begin return $1 = 5; end $$";
+
+async fn filters_that_can_match_others_later(server: Server) {
+    let console = Console::with_orders(&server).await;
+    console.setup(WITH_TIMES).await;
+    for (filter, rows) in [
+        ("placed_at <= now()", 100),
+        ("placed_at <= current_timestamp", 100),
+        ("id = 5 and current_user = 'shop'", 1),
+        ("claims_to_know(id)", 1),
+        ("id in (select id from orders where placed_at > now())", 0),
+        ("id in (with t as (select now() as n) select 5 from t)", 1),
+        (
+            "id in (select a.id from orders a join orders b on a.id = b.id and a.placed_at <= now())",
+            100,
+        ),
+        ("id in (select id from recent)", 100),
+        ("id in (select id from sampled)", 100),
+        (
+            "id in (select id from orders tablesample bernoulli (100))",
+            100,
+        ),
+        (
+            "id = 5 or exists (select from pg_settings where name = 'transaction_read_only' and setting = 'off')",
+            1,
+        ),
+        (
+            "id = 5 or not exists (select from information_schema.tables)",
+            1,
+        ),
+        (
+            "id = 5 or ('transaction_read_only'::text).current_setting = 'off'",
+            1,
+        ),
+        (
+            "id = 5 or exists (select from unnest(array['transaction_read_only']) s where s.current_setting = 'off')",
+            1,
+        ),
+        ("placed_at <= 'now'::timestamptz", 100),
+        ("placed_at < ' Tomorrow 10:00'", 100),
+        ("date = any('{today,yesterday}')", 100),
+    ] {
+        for change in ["delete from orders o", "update orders o set total = 0"] {
+            let source = format!("{change} where {filter}");
+            let matched = console.matched(&source).await;
+            assert_eq!(matched, WhenCounted(rows), "{source}");
+        }
+    }
+}
+
+/// A column of the same name says nothing about what an expression calls.
+async fn a_column_does_not_hide_a_function(server: Server) {
+    let console = Console::with_orders(&server).await;
+    console
+        .setup(
+            "alter table orders add current_setting text,
+                add names text[] default '{transaction_read_only}'",
+        )
+        .await;
+    for (filter, matched) in [
+        (
+            "id = 5 or ('transaction_read_only'::text).current_setting = 'off'",
+            WhenCounted(1),
+        ),
+        (
+            "id = 5 or o.names[1].current_setting = 'off'",
+            WhenCounted(1),
+        ),
+        ("id = 5 or o.current_setting = 'off'", Exact(1)),
+        ("id = 5 or (o).current_setting = 'off'", Exact(1)),
+    ] {
+        let source = format!("delete from orders o where {filter}");
+        assert_eq!(console.matched(&source).await, matched, "{source}");
+    }
+}
+
+async fn filters_that_stay_exact(server: Server) {
+    let console = Console::with_orders(&server).await;
+    console.setup(WITH_TIMES).await;
+    for (filter, rows) in [
+        ("id = 5", 1),
+        ("id between 1 and 10 and total + 1 > 2", 9),
+        ("id in (1, 2, 3)", 3),
+        ("lower(status) = 'open'", 100),
+        ("coalesce(status, '') = upper('x') or abs(id) = 1", 1),
+        ("status like '%now%' or status ilike 'today'", 0),
+        ("status = 'nowhere'", 0),
+        ("placed_at > '2026-01-01'", 100),
+        (
+            "placed_at > '2026-01-01'::timestamptz - interval '1 day'",
+            100,
+        ),
+        ("o.date > '2026-01-01'", 100),
+        ("id = (select max(id) from orders)", 1),
+        ("customer_id in (select id from customers)", 0),
+        (
+            "exists (with a as (select id from orders) select from a where a.id = o.id)",
+            100,
+        ),
+    ] {
+        let source = format!("update orders o set placed_at = now() where {filter}");
+        assert_eq!(console.matched(&source).await, Exact(rows), "{source}");
+    }
+}
+
+/// The planner asks for the time and the settings as well, so what it expects can be as wrong.
+async fn no_estimate_of_what_can_change(server: Server) {
+    let console = Console::with_orders(&server).await;
+    let writes = "current_setting('transaction_read_only') = 'off'";
+    for source in [
+        format!("delete from orders o using customers c where c.id = o.id or {writes}"),
+        format!("insert into orders (total) select total from orders where id = 5 or {writes}"),
+        format!(
+            "with w as (select {writes} as writes) delete from orders where id = 5 or (select writes from w)"
+        ),
+        "select * from orders where current_user = 'shop'".to_owned(),
+    ] {
+        assert_eq!(console.matched(&source).await, Unknown, "{source}");
+    }
+}
+
 async fn names_that_need_quotes(server: Server) {
     let console = Console::open(&server).await;
     console
@@ -428,7 +602,7 @@ async fn what_comes_after_a_change_is_not_counted(server: Server) {
     for (first, matched) in [
         ("update flags set on_ = true where id = 1", Exact(1)),
         ("set search_path to archive", Unknown),
-        ("select quietly()", Estimate(1)),
+        ("select quietly()", Unknown),
     ] {
         assert_eq!(
             console.matched_in_turn(&format!("{first}; {delete}")).await,

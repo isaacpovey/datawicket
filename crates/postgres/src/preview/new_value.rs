@@ -6,7 +6,12 @@ use super::{
     queries::{Source, select_value, value_text},
     shape::Cell,
 };
-use crate::{classify, error::PostgresError, table::TableColumn, tree};
+use crate::{
+    classify::{self, Makes},
+    error::PostgresError,
+    table::TableColumn,
+    tree,
+};
 
 /// The type of a cell that shows how a value will be made, because nobody knows it yet.
 const EXPRESSION: &str = "expression";
@@ -17,6 +22,7 @@ pub(super) struct NewValue {
     pub query: Node,
     /// Shown instead when the value cannot be known.
     text: Option<String>,
+    pub makes: Makes,
 }
 
 pub(super) struct Change<'a> {
@@ -41,7 +47,11 @@ impl Change<'_> {
 
 impl NewValue {
     pub(super) fn unchanged(query: Node) -> Self {
-        Self { query, text: None }
+        Self {
+            query,
+            text: None,
+            makes: Makes::OneRow,
+        }
     }
 
     /// One for each change.
@@ -50,31 +60,27 @@ impl NewValue {
         client: &Client,
     ) -> Result<Vec<Self>, PostgresError> {
         let queries: Vec<_> = changes.iter().map(Change::query).collect();
-        let only_read = classify::only_read(&queries, client).await?;
+        let computing = classify::computing(&queries, client).await?;
         changes
             .iter()
-            .zip(only_read)
-            .map(|(change, only_reads)| {
-                let type_name = &change.column.type_name;
-                match change.cell {
-                    Cell::Expression(expression) if only_reads => Ok(Self {
-                        query: tree::cast(expression.clone(), type_name)?,
-                        text: None,
-                    }),
-                    Cell::Expression(unknown) | Cell::PartOf(unknown) => {
-                        Self::text(type_name, value_text(unknown.clone())?)
+            .zip(computing)
+            .map(|(change, computing)| {
+                let (value, text) = match change.cell {
+                    Cell::Expression(expression) if computing.only_reads => {
+                        (expression.clone(), None)
                     }
-                    Cell::Default => Self::text(type_name, "default".to_owned()),
-                }
+                    Cell::Expression(unknown) | Cell::PartOf(unknown) => {
+                        (tree::null(), Some(value_text(unknown.clone())?))
+                    }
+                    Cell::Default => (tree::null(), Some("default".to_owned())),
+                };
+                Ok(Self {
+                    query: tree::cast(value, &change.column.type_name)?,
+                    text,
+                    makes: computing.makes,
+                })
             })
             .collect()
-    }
-
-    fn text(type_name: &str, text: String) -> Result<Self, PostgresError> {
-        Ok(Self {
-            query: tree::cast(tree::null(), type_name)?,
-            text: Some(text),
-        })
     }
 
     pub(super) fn shown(&self, computed: Value) -> Value {
