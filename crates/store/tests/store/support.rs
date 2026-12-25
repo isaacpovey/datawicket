@@ -56,6 +56,18 @@ impl TestStore {
             .unwrap();
     }
 
+    /// Where it starts in the file.
+    pub fn first_page_of(&self, table: &str) -> usize {
+        let place = "select (rootpage - 1) * page_size from sqlite_schema, pragma_page_size
+             where name = ?1";
+        rusqlite::Connection::open(&self.path)
+            .unwrap()
+            .query_row(place, [table], |row| row.get::<_, i64>(0))
+            .unwrap()
+            .try_into()
+            .unwrap()
+    }
+
     /// Adds a copy of each row, which the table does not take, and leaves it defined as before.
     /// Its index knows only the first rows, unless `indexing` gives `kept` another one.
     pub fn copy_rows(&self, (table, indexing): (&str, &str)) {

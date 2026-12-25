@@ -6,7 +6,9 @@ use crate::{
 };
 
 /// Of the tables that decide what an agent may do, and of their indexes. A table elsewhere in the
-/// file that uses the same pages would write to them, so `sharing` has to stay 1.
+/// file that uses the same pages would write to them, so `sharing` has to stay 1. SQLite itself
+/// reads these columns whatever their type, and text up to the first zero. So a row that would hide
+/// from the comparison that way is one of them too, and never expected.
 const DEFINITIONS: &str = "
     select type, name, tbl_name, sql,
         (select count(*) from sqlite_schema as other where other.rootpage = it.rootpage) as sharing
@@ -14,6 +16,10 @@ const DEFINITIONS: &str = "
     where type <> 'trigger' and tbl_name collate nocase in
         ('connections', 'access_levels', 'agents', 'agent_connections', 'temporary_grants',
          'settings')
+        or typeof(type) <> 'text'
+        or typeof(tbl_name) <> 'text'
+        or typeof(rootpage) <> 'integer'
+        or instr(tbl_name, char(0)) > 0
     order by type, name";
 
 /// How the app itself makes the tables. Someone who can write the file can define them so that

@@ -147,6 +147,10 @@ fn open_file((path, definitions): (&Path, &Definitions)) -> Result<Connection, S
     // Temporary grants end when the app quits, and after a crash this is the first chance to end them.
     let transaction = begin((&mut connection, definitions))?;
     transaction.execute("delete from temporary_grants", [])?;
+    let left = "select exists (select 1 from temporary_grants not indexed)";
+    if transaction.query_row(left, [], |row| row.get(0))? {
+        return Err(StoreError::NotKept);
+    }
     transaction.commit()?;
     Ok(connection)
 }

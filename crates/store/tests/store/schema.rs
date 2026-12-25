@@ -1,15 +1,21 @@
 //! Someone who can write the file can change its tables too, and needs no key for that.
 
+use std::fs;
+
 use datawicket_access::{Effect, Levels};
-use datawicket_core::connection::{Connection, Environment};
-use datawicket_store::{
-    AccessLevels, Agent, Agents, Catalogs, Checked, Connections, Setting, SettingKey, Settings,
-    StoreError,
+use datawicket_core::{
+    connection::{Connection, Environment},
+    operation::Risk,
 };
+use datawicket_store::{
+    AccessLevels, Agent, Agents, Catalogs, Checked, Connections, NewGrant, Setting, SettingKey,
+    Settings, StoreError,
+};
+use time::Duration;
 
 use crate::{
     records::catalog,
-    support::{TestStore, agent, agent_id, connection, connection_id, open},
+    support::{NOW, TestStore, agent, agent_id, connection, connection_id, open},
 };
 
 async fn sample() -> (TestStore, Connections, Agents) {
@@ -124,6 +130,22 @@ const UNDONE_LATER: &[(&str, &str)] = &[
         "create unique index one_place on SETTINGS (length(key) > 0);",
     ),
     (
+        "the same with an index that says in another type which table it is on",
+        "create unique index one_place on settings (length(key) > 0);
+         pragma writable_schema = on;
+         update sqlite_schema set tbl_name = cast(tbl_name as blob) where name = 'one_place';
+         pragma writable_schema = off;
+         pragma schema_version = 1000;",
+    ),
+    (
+        "the same with an index on a name that SQLite reads only the start of",
+        "create unique index one_place on settings (length(key) > 0);
+         pragma writable_schema = on;
+         update sqlite_schema set tbl_name = tbl_name || char(0) || 'x' where name = 'one_place';
+         pragma writable_schema = off;
+         pragma schema_version = 1000;",
+    ),
+    (
         "the settings show what a view says",
         "alter table settings rename to kept;
          create view lies as select rowid as id, key, iif(changes() = 1, value, 'on') as value
@@ -216,13 +238,42 @@ const SHARED_PAGES: &str = r#"
 
 #[tokio::test]
 async fn a_table_that_shares_the_pages_of_the_settings_is_refused() {
-    let (test, _connections, _agents) = sample().await;
-    let settings = Settings::new(test.store.clone());
-    settings.save(agent_access("paused")).await.unwrap();
-    test.execute(SHARED_PAGES);
-    let catalogs = Catalogs::new(test.store.clone());
-    let saved = catalogs.save(catalog(1, "orders")).await;
-    assert!(matches!(saved, Err(StoreError::TablesChanged)), "{saved:?}");
+    let in_another_type = SHARED_PAGES.replace("select rootpage", "select cast(rootpage as blob)");
+    for shared in [SHARED_PAGES, &in_another_type] {
+        let (test, _connections, _agents) = sample().await;
+        let settings = Settings::new(test.store.clone());
+        settings.save(agent_access("paused")).await.unwrap();
+        test.execute(shared);
+        let catalogs = Catalogs::new(test.store.clone());
+        let saved = catalogs.save(catalog(1, "orders")).await;
+        assert!(matches!(saved, Err(StoreError::TablesChanged)), "{saved:?}");
+    }
+}
+
+/// With its rows in the wrong order, SQLite finds none of them again to delete it.
+#[tokio::test]
+async fn temporary_access_that_outlives_the_app_is_refused() {
+    let (test, _connections, agents) = sample().await;
+    let hour = NewGrant {
+        agent: agent_id(1),
+        connection: connection(1),
+        up_to: Risk::Change,
+        until: NOW + Duration::HOUR,
+    };
+    agents.save_temporary_grant(hour).await.unwrap();
+    test.execute(
+        "pragma foreign_keys = off;
+         insert into temporary_grants values ('x', 'y', 'change', 0, x'00');
+         pragma wal_checkpoint(truncate);",
+    );
+    let copy = test.path.with_file_name("copy.db");
+    let mut file = fs::read(&test.path).unwrap();
+    let page = test.first_page_of("temporary_grants");
+    let row_offsets = page + 8..page + 12;
+    file[row_offsets].rotate_left(2);
+    fs::write(&copy, file).unwrap();
+    let opened = open(&copy).await.err();
+    assert!(matches!(opened, Some(StoreError::NotKept)), "{opened:?}");
 }
 
 /// SQLite reads the tables again only when a number in the file changes.
