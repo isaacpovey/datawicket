@@ -10,7 +10,7 @@
 | Something edits our database to give itself access | Connections, grants and levels are sealed with a Keychain key |
 | A script breaks out of QuickJS | It runs in a program of its own, without credentials, files or network. In signed builds that program is also in the App Sandbox. The app checks all it asks for |
 | Malicious text in your data steers the agent | Same as the first row. Results are marked as data |
-| While the app is closed, a program running as you takes the socket and poses as the app | None. The bridge does not check who holds the socket. That program sees what agents send and can answer falsely, but gets no access to your databases |
+| A program running as you takes the socket and poses as the app, also while the app runs | None. The app does not notice either, and agents reach it again only once the other program is gone and the app was restarted. The bridge does not check who holds the socket. That program sees what agents send and can answer falsely, but gets no access to your databases |
 
 Not covered: malware already running as you. It could drive a signed agent, or read an agent's own files. macOS gives an unsandboxed app no real defence against that, so we do not claim one.
 
@@ -27,7 +27,7 @@ Not covered: malware already running as you. It could drive a signed agent, or r
 
 ### How it works
 
-1. The agent starts `datawicket-mcp`, which connects to `datawicket.sock` in the per-user temp folder from `confstr(_CS_DARWIN_USER_TEMP_DIR)`. Do not read `$TMPDIR`, which agents may change. The file is mode 0600. Keep the path under 104 bytes or `bind` fails.
+1. The agent starts `datawicket-mcp`, which connects to `datawicket.sock` in the per-user temp folder from `confstr(_CS_DARWIN_USER_TEMP_DIR)`. Do not read `$TMPDIR`, which agents may change. `DIRHELPER_USER_DIR_SUFFIX` moves the folder that `confstr` gives, so the app and the bridge refuse to use the socket when it is set. The file is mode 0600. Keep the path under 104 bytes or `bind` fails.
 2. The app reads the caller's audit token from the socket (`getsockopt`, `SOL_LOCAL`, `LOCAL_PEERTOKEN`). The caller cannot fake it, and it does not suffer from reused process ids.
 3. The app checks that the caller is our own signed bridge.
 4. It walks up the parent processes. It skips Apple-signed shells (`sh`, `zsh`, `bash`, 8 at most) and stops at the first other program. That is the agent.
@@ -38,11 +38,15 @@ This takes 5 to 30 ms. The first time macOS sees a certificate it also asks Appl
 | Identity | When | Saved as | Lapses after |
 |---|---|---|---|
 | Verified | Signed with a Developer ID, and not an interpreter | Team id + signing identifier | 90 days unused |
-| Unverified | Signed ad hoc or without a Developer ID, or an interpreter (`node`, `python`, `bun`, `deno`, `ruby`, `java`, `perl`, `php` and shells that are not Apple's) | Path + code hash + script path | 30 days unused, or when the file changes |
+| Unverified | Signed ad hoc or without a Developer ID, or an interpreter (such as `node`, `python`, `bun`, `deno`, `ruby`, `java`, `dotnet`, `perl`, `php`, `lua`, `wasmtime` and shells that are not Apple's) | Path + code hash + script path | 30 days unused, or when the file changes |
 
 - The requirement for a verified agent is `anchor apple generic and identifier "<id>" and certificate leaf[subject.OU] = "<team>"`, plus Apple's two marks for a Developer ID certificate. Without those marks a free development certificate would do.
 - A program with no signature, or one that no longer matches its file, is refused.
 - An interpreter is never verified, because its signature says nothing about the script it runs. The script is the first argument after a few options known to be harmless, and needs a dot or a slash in its name, because a bare word can be a command of the interpreter. Any other option, inline code or no script is refused, and so is a script that was changed after the agent started.
+- **Known limit: an interpreter that is not on our list counts as an ordinary program.** Access for it then covers every script that it runs. The list is in `crates/link/src/script.rs`. `R` and Erlang are not on it.
+- **Known limit: an identity says which program was started, not all the code in it.** With `DYLD_INSERT_LIBRARIES`, whoever starts a program that was signed without the hardened runtime can run their own code in it, and the path and code hash stay the same. The hardened runtime does not rule this out: an Electron app runs any script when `ELECTRON_RUN_AS_NODE=1` is set, unless its maker switched that off, and still has its own signature. These are ways to drive an agent, which we do not cover.
+- **Known limit: an agent can start the app with its own environment**, such as another `PATH` or `SSL_CERT_FILE`. The bridge starts the app without the agent's variables, but an agent with a shell can also run the app itself. Such an agent can change `~/.aws/config` or the `aws` command as well.
+- **Known limit: a launcher that is not Apple's can be let in.** Examples are `uv`, `tmux` and the GNU versions of `env` and `timeout`. Access then covers everything that is started through it.
 - If the parent has exited or cannot be read, refuse the connection.
 - Every process on the way up is identified by audit token. The kernel gives a process a new version each time it runs another program, and keeps the version its parent had when it was created. If the two differ, refuse: the id was reused, or a program started the bridge and then turned into a trusted agent.
 - Tools that are part of macOS, such as `xargs`, are refused. Access given to one would cover everything started through it. Apple's own interpreters, such as `perl`, are the exception: they are Unverified and tied to their script, like any other.
@@ -227,7 +231,8 @@ A MongoDB script runs in its own program, `datawicket-script`, and the app treat
   - What a foreign table leads to.
   - Rows that depend on the order in which the server finds them, such as a `limit` without `order by`.
 - **Known limit: an hour that ends during a long statement** does not stop that statement, only the next one.
-- **Known limit: the pause is not sealed.** Someone who can edit the file can end it. The agents, their connections and the levels stay sealed, so that gives nobody more than they had before the pause.
+- **Known limit: a pause that cannot be saved** ends the open connect sheet and temporary access, and the app says that it was not saved. Agents keep the access that is set to Allow.
+- **Known limit: the pause is not sealed.** Someone who can edit the file can end it. The other settings are not sealed either. One holds what the app knows about updates, so someone could hide a new version. The agents, their connections and the levels stay sealed, so that gives nobody more than they had before the pause.
 
 ### Notifications
 
@@ -240,7 +245,7 @@ Checked in T08 on macOS 27.3 with a minimal app bundle and `cx.show_system_notif
 
 ## Seals
 
-Connections and the rows that grant access carry an HMAC-SHA256 over their own content. The key is random, made on first run, and stored in the Keychain where only our signed app can read it without a prompt. It is made only when the Keychain says there is none. Any other failure is an error, because a replaced key would make every sealed row look changed.
+Connections and the rows that grant access carry an HMAC-SHA256 over their own content. The key is random, made on first run, and stored in the Keychain where only our signed app can read it without a prompt. It is made only when the Keychain says there is none. Any other failure is an error, because a replaced key would make every sealed row look changed. If the key cannot be read, or the person cancels the prompt, the app does not start and leaves the item as it is.
 
 - Checked when loaded. A bad seal means the row is ignored and the Agents page says "This access was changed outside DataWicket".
 - Levels with a bad seal fall back to Ask, Ask, Deny.
@@ -248,8 +253,13 @@ Connections and the rows that grant access carry an HMAC-SHA256 over their own c
 - A connection's folder and position are not sealed. They only change where it is shown.
 - **Known limit: a seal does not say how old a row is.** Someone who can edit the file can put back a row they copied earlier, such as an agent's row from before you took a connection away, or a connection's old host. Stopping this needs a counter kept outside the file, which v1 does not have. If the Agents page is open meanwhile, it shows this only after the next change in the app.
 - **Known limit: a block can be deleted.** Someone who can edit the file can delete the row of a blocked agent. It is then asked about again, and not let in.
+- Another program cannot read the key without a prompt. It can make the key unreadable by overwriting the item, and macOS's own `security` tool can delete it, both without a prompt. Once it is gone, the app makes a new one, no seal fits, and no agent is let in until the person connects it again. No connection opens either, until it is deleted and added again.
+- **Known limit: the person can accept a key that another program made.** macOS ties an item to the program that made it, even when the item is open to all programs or names the app as trusted, and asks for the login password before the app can read it. Whoever types it there accepts that key. In normal use a release build asks for no password, unless the login Keychain is locked. Tested with programs signed ad hoc, not with a Developer ID.
 - Triggers in the file do not run. Otherwise one could put a sealed row back each time you remove or block an agent or take a connection away.
-- Someone who can edit the file can change its tables and indexes too, so that a change in the app leaves the old sealed row behind. Each change to levels, agents and temporary access is therefore read back in the same transaction, without the file's indexes and in the way the broker reads it. When the old row is still there, nothing is saved and the app says so. Two rows for the same thing count as changed outside the app.
+- Someone who can edit the file can also change its tables, so that SQLite puts an old row back long after a change was saved. So each transaction, and the start, first compares the definitions of the tables that decide access (connections, levels, agents and their lists, temporary access, settings) and of their indexes with those of a new file. None of them may start on the same page of the file as another table. If anything differs, nothing is read or written, agents get nothing, and the app says that the saved data was changed outside the app. It does not start then either. Other tables are not compared.
+- **Known limit: damaged pages.** Someone who writes the pages of the file by hand can let two tables share one further down, so that a later write by the app puts an old row back. That comes to the same as putting it back themselves, see the known limit about old rows above. The app does not search the whole file for damage at the start, because any small damage would then lock people out.
+- A wrong index does not show in the definitions, and can make a change leave the old sealed row behind. Each change to levels, agents, temporary access and the details of a connection is therefore read back in the same transaction, without the file's indexes and in the way the broker reads it. Settings, which hold the pause, are read back too. When the old row is still there, nothing is saved and the app says so. Two rows for the same thing count as changed outside the app.
+- Creating, moving and deleting a connection are not read back, because none of them can give access. No agent has a new connection in its list, and its levels are read back. The place of a connection only changes where it is shown. A deleted one that stays behind shows in the sidebar again, and no agent sees it.
 - Reading back catches only what is wrong at that moment. It does not catch an old row that is put back later, see the known limit about old rows above.
 
 ## Data handling

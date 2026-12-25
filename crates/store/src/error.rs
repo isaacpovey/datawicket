@@ -11,9 +11,12 @@ pub enum StoreError {
     ChangedMeanwhile,
     #[error("this was changed outside the app")]
     Tampered,
-    /// Its tables were changed too, so what it said before would still count.
+    /// Its indexes were changed too, so what it said before would still count.
     #[error("the saved data was changed outside the app and does not take this")]
     NotKept,
+    /// SQLite could put back later what the app changed, so nothing is read or written.
+    #[error("the saved data was changed outside the app")]
+    TablesChanged,
     #[error("the saved data comes from a newer version of the app")]
     NewerVersion,
     #[error("the saved data file cannot be opened")]

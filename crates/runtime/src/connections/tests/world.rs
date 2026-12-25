@@ -225,6 +225,20 @@ impl World {
         let connection = rusqlite::Connection::open(&self.path).unwrap();
         connection.execute_batch(sql).unwrap();
     }
+
+    /// Makes every change to this table fail from now on, while all of it can still be read. Its
+    /// index then leads to a page that is not one of an index.
+    pub fn refuse_changes_to(&self, table: &str) {
+        self.execute(&format!(
+            "create table wrong (it);
+             pragma writable_schema = on;
+             update sqlite_schema set
+                 rootpage = (select rootpage from sqlite_schema where name = 'wrong')
+             where tbl_name = '{table}' and type = 'index';
+             delete from sqlite_schema where name = 'wrong';
+             pragma writable_schema = reset;"
+        ));
+    }
 }
 
 pub fn person(connection: ConnectionId) -> SessionKey {

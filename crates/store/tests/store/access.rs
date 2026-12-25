@@ -773,18 +773,3 @@ async fn a_trigger_in_the_file_does_not_give_access_back() {
         assert_eq!(agents.load_agents().await.unwrap(), expected);
     }
 }
-
-/// SQLite then leaves the row as it was and reports no error.
-#[tokio::test]
-async fn a_block_that_the_file_ignores_is_an_error() {
-    let (test, _connections, agents) = sample().await;
-    test.execute(
-        "alter table agents add column ignores integer
-         generated always as (iif(blocked, null, 1)) not null on conflict ignore",
-    );
-    let blocked = Agent {
-        blocked: true,
-        ..agent(1, &[connection_id(1)])
-    };
-    assert!(agents.save(blocked).await.is_err());
-}

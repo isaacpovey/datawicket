@@ -79,9 +79,11 @@ impl Desk {
                 self.settings.save(setting).await
             }
             AgentAccess::Paused => {
-                self.settings.save(setting).await?;
+                // Even if the pause is not saved, what is open now has to end.
+                let saved = self.settings.save(setting).await;
                 self.consents.pause(self.clock.now());
-                self.agents.delete_temporary_grants().await
+                let ended = self.agents.delete_temporary_grants().await;
+                saved.and(ended)
             }
         }
     }

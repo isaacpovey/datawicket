@@ -55,6 +55,38 @@ impl TestStore {
             .execute_batch(sql)
             .unwrap();
     }
+
+    /// Where it starts in the file.
+    pub fn first_page_of(&self, table: &str) -> usize {
+        let place = "select (rootpage - 1) * page_size from sqlite_schema, pragma_page_size
+             where name = ?1";
+        rusqlite::Connection::open(&self.path)
+            .unwrap()
+            .query_row(place, [table], |row| row.get::<_, i64>(0))
+            .unwrap()
+            .try_into()
+            .unwrap()
+    }
+
+    /// Adds a copy of each row, which the table does not take, and leaves it defined as before.
+    /// Its index knows only the first rows, unless `indexing` gives `kept` another one.
+    pub fn copy_rows(&self, (table, indexing): (&str, &str)) {
+        self.execute(&format!(
+            "pragma foreign_keys = off;
+             create table kept as select * from sqlite_schema where tbl_name = '{table}';
+             pragma writable_schema = on;
+             delete from sqlite_schema where tbl_name = '{table}' and type = 'index';
+             update sqlite_schema set sql = replace(sql, ' primary key', '') where name = '{table}';
+             pragma writable_schema = reset;
+             insert into {table} select * from {table};
+             {indexing}
+             pragma writable_schema = on;
+             delete from sqlite_schema where tbl_name = '{table}';
+             insert into sqlite_schema select * from kept;
+             pragma writable_schema = reset;
+             drop table kept;"
+        ));
+    }
 }
 
 pub async fn open(path: &Path) -> Result<Store, StoreError> {

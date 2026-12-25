@@ -4,6 +4,7 @@ mod agents;
 mod catalogs;
 mod column;
 mod connections;
+mod definitions;
 mod error;
 mod folders;
 mod grants;

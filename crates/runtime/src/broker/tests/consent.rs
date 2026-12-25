@@ -3,9 +3,11 @@ use std::{collections::BTreeSet, path::PathBuf, pin::pin, slice, sync::Arc, time
 use datawicket_core::{
     agent::{AgentIdentity, Caller, ScriptIdentity},
     connection::{Connection, Environment},
+    operation::Risk,
 };
-use datawicket_store::{Agent, Checked, StoreError};
+use datawicket_store::{Agent, Checked, NewGrant, StoreError};
 use futures_util::FutureExt;
+use time::OffsetDateTime;
 use tokio_util::task::AbortOnDropHandle;
 
 use super::scene::{ALLOW, Scene, unverified, verified};
@@ -239,6 +241,27 @@ async fn pausing_closes_the_sheet() {
     assert!(matches!(refused, Err(BrokerError::Paused)));
     let late = scene.answer((&sheet, connect(&[]))).await;
     assert!(matches!(late, Err(DecideError::NotWaiting)));
+}
+
+#[tokio::test]
+async fn a_pause_that_cannot_be_saved_still_ends_what_was_open() {
+    let scene = stranger().await;
+    let call = scene.start("read orders");
+    scene.sheet().await;
+    let grant = NewGrant {
+        agent: scene.agent.id,
+        connection: scene.connection.clone(),
+        up_to: Risk::Change,
+        until: OffsetDateTime::UNIX_EPOCH,
+    };
+    let agents = scene.agents();
+    agents.save_temporary_grant(grant).await.unwrap();
+    scene.world.refuse_changes_to("settings");
+    let paused = scene.broker.set_agent_access(AgentAccess::Paused).await;
+    assert!(matches!(paused, Err(StoreError::Database(_))), "{paused:?}");
+    assert!(scene.broker.consent().borrow().is_none());
+    assert_eq!(agents.load_temporary_grants().await.unwrap(), []);
+    soon(call).await.unwrap().unwrap_err();
 }
 
 #[tokio::test]

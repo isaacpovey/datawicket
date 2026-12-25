@@ -200,12 +200,17 @@ async fn a_call_over_the_limit_writes_nothing() {
     }
     assert!(changes.try_recv().is_err());
     // It reads nothing either.
-    scene.world.execute("alter table agents rename to away");
+    let define_agents_as = |sql: &str| {
+        scene.world.execute(&format!(
+            "pragma writable_schema = on; update sqlite_schema set sql = {sql} where name = 'agents'"
+        ));
+    };
+    define_agents_as("sql || ' '");
     let refused = scene.submit("read orders").await;
     assert!(matches!(refused, Err(BrokerError::TooManyRunning)));
     let refused = scene.result(RequestId::generate()).await;
     assert!(matches!(refused, Err(BrokerError::UnknownRequest)));
-    scene.world.execute("alter table away rename to agents");
+    define_agents_as("rtrim(sql)");
     scene.goes_on();
     for call in calls {
         soon(call).await.unwrap().unwrap().done();

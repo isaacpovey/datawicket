@@ -231,7 +231,7 @@ async fn an_hour_that_cannot_be_saved_runs_nothing() {
     let call = scene.start("change orders");
     let question = scene.question().await;
     scene.settles().await;
-    scene.world.execute("drop table temporary_grants");
+    scene.world.refuse_changes_to("temporary_grants");
     let hour = Verdict::AllowChangesForAnHour;
     let decided = scene.decide((&question, hour)).await;
     assert!(matches!(decided, Err(DecideError::Store(_))));

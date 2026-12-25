@@ -13,6 +13,7 @@ use crate::{
     folders::{load_folders, place},
     grants::end_grants_on,
     levels::write_levels,
+    seal::one_for_each,
     store::{Scope, require_row_changed},
 };
 
@@ -127,39 +128,42 @@ impl Connections {
 fn load_connections(
     scope: &Scope<'_>,
 ) -> Result<Vec<Checked<Connection, ConnectionId>>, StoreError> {
+    // An index in the file can leave rows out.
     let mut statement = scope
         .sql
-        .prepare("select * from connections order by position")?;
+        .prepare("select * from connections not indexed order by position")?;
     let connections = statement.query_and_then([], |row| check_connection(scope, row))?;
-    connections.collect()
+    let connections = connections.collect::<Result<_, StoreError>>()?;
+    Ok(one_for_each(connections, id_of))
 }
 
 pub(crate) fn load_connection(
     scope: &Scope<'_>,
     id: ConnectionId,
 ) -> Result<Connection, StoreError> {
-    let mut statement = scope
-        .sql
-        .prepare("select * from connections where id = ?1")?;
-    let checked = statement
-        .query_and_then([Text(id)], |row| check_connection(scope, row))?
-        .next()
-        .ok_or(StoreError::NotFound)??;
+    let checked = load_connections(scope)?
+        .into_iter()
+        .find(|row| row.id(id_of) == id)
+        .ok_or(StoreError::NotFound)?;
     match checked {
         Checked::Trusted(connection) => Ok(connection),
         Checked::Tampered(_) => Err(StoreError::Tampered),
     }
 }
 
-/// Where it is in the sidebar can be different.
-pub(crate) fn require_as_shown(scope: &Scope<'_>, shown: &Connection) -> Result<(), StoreError> {
-    match load_connection(scope, shown.id) {
-        Ok(saved) if saved.is_same_apart_from_its_place(shown) => Ok(()),
-        Ok(_) | Err(StoreError::NotFound | StoreError::Tampered) => {
-            Err(StoreError::ChangedMeanwhile)
-        }
-        Err(error) => Err(error),
-    }
+/// Where they are in the sidebar can be different.
+pub(crate) fn require_as_shown(scope: &Scope<'_>, shown: &[Connection]) -> Result<(), StoreError> {
+    let saved = load_connections(scope)?;
+    let is_as_shown = |shown: &Connection| {
+        saved.iter().any(|row| match row {
+            Checked::Trusted(saved) => saved.is_same_apart_from_its_place(shown),
+            Checked::Tampered(_) => false,
+        })
+    };
+    let are_as_shown = shown.iter().all(is_as_shown);
+    are_as_shown
+        .then_some(())
+        .ok_or(StoreError::ChangedMeanwhile)
 }
 
 fn check_connection(
@@ -263,7 +267,16 @@ fn update_connection(scope: &Scope<'_>, connection: &Connection) -> Result<(), S
             scope.seal(&content(connection, &spec))?,
         ],
     )?;
-    require_row_changed(updated)
+    require_row_changed(updated)?;
+    match load_connection(scope, connection.id) {
+        Ok(saved) if saved.is_same_apart_from_its_place(connection) => Ok(()),
+        Ok(_) | Err(StoreError::Tampered) => Err(StoreError::NotKept),
+        Err(error) => Err(error),
+    }
+}
+
+fn id_of(connection: &Connection) -> ConnectionId {
+    connection.id
 }
 
 /// Deleting the row also takes it from every agent's list, so agents who saw it need a new seal.

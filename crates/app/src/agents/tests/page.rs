@@ -1,7 +1,7 @@
 use datawicket_access::{Effect, Levels};
 use datawicket_core::{connection::Connection, operation::Risk};
 use datawicket_runtime::AgentAccess;
-use datawicket_store::{AccessLevels, Agent, NewGrant, Setting, SettingKey, Settings};
+use datawicket_store::{AccessLevels, Agent, NewGrant};
 use gpui::{Modifiers, point, size};
 use gpui_component::WindowExt;
 
@@ -148,13 +148,12 @@ fn what_cannot_be_read_is_not_shown_as_current(cx: &mut TestAppContext) {
     world.save_agent("helper", &[]);
     let (page, services, cx) = open_page(&world, cx);
     assert!(page.read_with(cx, |page, _| !page.rows.is_empty()));
-    world.change_outside("alter table temporary_grants rename to elsewhere");
-    let settings = Settings::new(world.store.clone());
-    let something = Setting {
-        key: SettingKey("something"),
-        value: 1,
+    let read_again = |cx: &mut VisualTestContext| {
+        let agents = &services.agents;
+        agents.update(cx, |agents, cx| agents.read_again(cx));
     };
-    world.block_on(settings.save(something)).unwrap();
+    world.change_outside("create index another on temporary_grants (up_to)");
+    read_again(cx);
     wait_until(cx, |cx| page.read_with(cx, |page, _| page.rows.is_empty()));
     assert!(
         services
@@ -162,10 +161,8 @@ fn what_cannot_be_read_is_not_shown_as_current(cx: &mut TestAppContext) {
             .read_with(cx, |agents, _| agents.read().is_err())
     );
 
-    world.change_outside("alter table elsewhere rename to temporary_grants");
-    services
-        .agents
-        .update(cx, |agents, cx| agents.read_again(cx));
+    world.change_outside("drop index another");
+    read_again(cx);
     wait_until(cx, |cx| page.read_with(cx, |page, _| !page.rows.is_empty()));
 }
 

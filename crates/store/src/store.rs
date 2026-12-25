@@ -12,6 +12,7 @@ use tokio::{sync::broadcast, task::spawn_blocking};
 
 use crate::{
     StoreError,
+    definitions::Definitions,
     migrations::{MIGRATIONS, migrate},
 };
 
@@ -48,6 +49,7 @@ pub struct Store {
 
 struct Shared {
     connection: Mutex<Connection>,
+    definitions: Definitions,
     sealer: Arc<dyn Sealer>,
     changes: broadcast::Sender<Area>,
 }
@@ -59,10 +61,15 @@ pub(crate) struct Scope<'a> {
 
 impl Store {
     pub async fn open(OpenStore { path, sealer }: OpenStore) -> Result<Self, StoreError> {
-        let connection = spawn_blocking(move || open_file(&path)).await??;
+        let (connection, definitions) = spawn_blocking(move || {
+            let definitions = Definitions::of_a_new_file()?;
+            open_file((&path, &definitions)).map(|connection| (connection, definitions))
+        })
+        .await??;
         Ok(Self {
             shared: Arc::new(Shared {
                 connection: Mutex::new(connection),
+                definitions,
                 sealer,
                 changes: broadcast::Sender::new(CHANGES_KEPT),
             }),
@@ -111,7 +118,7 @@ impl Shared {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let scope = Scope {
-            sql: connection.transaction_with_behavior(TransactionBehavior::Immediate)?,
+            sql: begin((&mut connection, &self.definitions))?,
             sealer: self.sealer.as_ref(),
         };
         let finished = work(&scope)?;
@@ -120,7 +127,16 @@ impl Shared {
     }
 }
 
-fn open_file(path: &Path) -> Result<Connection, StoreError> {
+/// Every transaction starts here, so that none uses tables that were changed outside the app.
+fn begin<'a>(
+    (connection, definitions): (&'a mut Connection, &Definitions),
+) -> Result<Transaction<'a>, StoreError> {
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    definitions.require_in(&transaction)?;
+    Ok(transaction)
+}
+
+fn open_file((path, definitions): (&Path, &Definitions)) -> Result<Connection, StoreError> {
     restrict_to_owner(path)?;
     let mut connection = Connection::open(path)?;
     // Whoever can write the file could add one that puts back the row of an agent that was removed.
@@ -129,7 +145,13 @@ fn open_file(path: &Path) -> Result<Connection, StoreError> {
     connection.pragma_update(None, "foreign_keys", true)?;
     migrate(&mut connection, MIGRATIONS)?;
     // Temporary grants end when the app quits, and after a crash this is the first chance to end them.
-    connection.execute("delete from temporary_grants", [])?;
+    let transaction = begin((&mut connection, definitions))?;
+    transaction.execute("delete from temporary_grants", [])?;
+    let left = "select exists (select 1 from temporary_grants not indexed)";
+    if transaction.query_row(left, [], |row| row.get(0))? {
+        return Err(StoreError::NotKept);
+    }
+    transaction.commit()?;
     Ok(connection)
 }
 
