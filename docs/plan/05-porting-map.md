@@ -34,6 +34,7 @@ Source: `https://github.com/0xErwin1/dbflux`, commit `9494af22a552e5fe50c557373b
 - A named profile must beat `AWS_ACCESS_KEY_ID` in the environment. Otherwise you sign in to the wrong account.
 - RDS tokens last 15 minutes and are only checked at sign-in. Make one per connection; never cache.
 - IAM always needs verified TLS. Refuse to save anything else.
+- RDS Proxy refuses a connection that sends the start-up parameter `options`, even empty, so a `search_path` cannot be set through one. It also ignores cancel requests, so a run that is cancelled there ends with a lost connection.
 - RDS certificates chain to Amazon's RDS roots, which macOS does not trust. Bundle the public RDS bundle and let the user override it.
 - Atlas: set the auth source to `$external` **before** resolving SRV, or a DNS record can change it.
 - Atlas: refuse a user name, password or `authMechanismProperties` in the URL.
