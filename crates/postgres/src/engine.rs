@@ -81,9 +81,58 @@ impl Engine for PostgresEngine {
 
 #[cfg(test)]
 mod tests {
-    use datawicket_core::connection::{ConnectionId, Environment, HostPort, Target};
+    use datawicket_core::{
+        connection::{ConnectionId, Environment, HostPort, Target},
+        engine::{AwsKeys, Credentials},
+    };
+    use secrecy::SecretString;
+    use tokio::{io::AsyncReadExt, net::TcpListener};
 
     use super::*;
+
+    struct NoCredentials;
+
+    #[async_trait]
+    impl Credentials for NoCredentials {
+        async fn password(&self) -> Result<SecretString, EngineError> {
+            Err(EngineError::Unsupported("a password".to_owned()))
+        }
+
+        async fn aws_keys(&self) -> Result<AwsKeys, EngineError> {
+            Err(EngineError::Unsupported("AWS keys".to_owned()))
+        }
+    }
+
+    /// The `options` in the first message to the server, which hangs up after it.
+    async fn sent_options(options: &[(&str, &str)]) -> Option<String> {
+        let mut connection = connection(SignIn::None, Route::Direct, Tls::Off);
+        connection.target.options = options
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect();
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let request = ConnectRequest {
+            connection,
+            dial: Some(server.local_addr().unwrap()),
+            credentials: Arc::new(NoCredentials),
+            application_name: "DataWicket tests".to_owned(),
+        };
+        let first_message = async {
+            let (mut socket, _) = server.accept().await.unwrap();
+            let length = usize::try_from(socket.read_u32().await.unwrap()).unwrap();
+            let mut message = vec![0; length - size_of::<u32>()];
+            socket.read_exact(&mut message).await.unwrap();
+            message
+        };
+        let engine = PostgresEngine::default();
+        let (session, message) = tokio::join!(engine.connect(request), first_message);
+        assert!(session.is_err());
+        let protocol_version = size_of::<u32>();
+        let text = String::from_utf8(message[protocol_version..].to_vec()).unwrap();
+        let mut parts = text.split('\0');
+        parts.find(|part| *part == "options")?;
+        parts.next().map(str::to_owned)
+    }
 
     fn connection(sign_in: SignIn, route: Route, tls: Tls) -> Connection {
         Connection {
@@ -189,6 +238,26 @@ mod tests {
             assert_eq!(
                 PostgresEngine::default().validate(&connection),
                 Err(SpecError::UnknownUrl)
+            );
+        }
+    }
+
+    /// RDS Proxy refuses a connection that sends them, even empty.
+    #[tokio::test]
+    async fn sends_options_only_when_there_are_some() {
+        for (options, expected) in [
+            (&[][..], None),
+            (&[("connect_timeout", "5")], None),
+            (&[("options", ""), ("options", "")], None),
+            (
+                &[("options", "-c work_mem=8MB"), ("search_path", "a, b")],
+                Some("-c work_mem=8MB -c search_path=a,\\ b"),
+            ),
+        ] {
+            assert_eq!(
+                sent_options(options).await.as_deref(),
+                expected,
+                "{options:?}"
             );
         }
     }

@@ -212,7 +212,6 @@ fn configure(request: &ConnectRequest, endpoint: &HostPort) -> Config {
         .host(&endpoint.host)
         .port(request.dial.map_or(endpoint.port, |dial| dial.port()))
         .application_name(&request.application_name)
-        .options(startup_options(&target.options))
         .ssl_mode(match request.connection.tls {
             Tls::Off => SslMode::Disable,
             Tls::Unverified | Tls::Verified { .. } => SslMode::Require,
@@ -227,10 +226,14 @@ fn configure(request: &ConnectRequest, endpoint: &HostPort) -> Config {
     if let Some(database) = &target.database {
         config.dbname(database);
     }
+    // RDS Proxy refuses a connection that sends this at all, even empty.
+    if let Some(options) = startup_options(&target.options) {
+        config.options(options);
+    }
     config
 }
 
-fn startup_options(options: &[(String, String)]) -> String {
+fn startup_options(options: &[(String, String)]) -> Option<String> {
     let settings: Vec<_> = options
         .iter()
         .filter_map(|(name, value)| match name.as_str() {
@@ -241,8 +244,9 @@ fn startup_options(options: &[(String, String)]) -> String {
             )),
             _ => None,
         })
+        .filter(|setting| !setting.is_empty())
         .collect();
-    settings.join(" ")
+    (!settings.is_empty()).then(|| settings.join(" "))
 }
 
 fn server_info<S, T>(connection: &tokio_postgres::Connection<S, T>) -> ServerInfo
