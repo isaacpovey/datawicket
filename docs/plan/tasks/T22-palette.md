@@ -30,7 +30,7 @@ The names of all connections are in memory while the main window is open. Measur
 | 500 (normal) | 9 MB | 0.02 s |
 | 50,000 (extreme) | 360 MB | 1.6 s |
 
-They are read from the store when that window opens and dropped when it closes. In the extreme case the whole app then goes from 442 MB to 118 MB, and to 54 MB the next time (debug build). Right after the window opens, a search can miss names that are still being read.
+They are read from the store when that window opens and dropped when it closes. In the extreme case the whole app then goes from 442 MB to 118 MB, and to 54 MB the next time (debug build). Right after the window opens, a search can miss names that are still being read. While it finds nothing, it says that they are loading.
 
 ## Done when
 

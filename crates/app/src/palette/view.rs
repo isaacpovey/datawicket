@@ -9,7 +9,8 @@ use gpui::{
 use gpui_component::input::Input;
 
 use super::{
-    LookFor, OpenAs, Palette, PaletteEvent, Shown, commands::Command, search::Detail, ways::Way,
+    Blank, LookFor, OpenAs, Palette, PaletteEvent, Shown, commands::Command, search::Detail,
+    ways::Way,
 };
 use crate::{
     actions::OpenStructure,
@@ -134,13 +135,12 @@ impl Palette {
     }
 
     fn no_rows(&self, cx: &App) -> AnyElement {
-        let has_connections = !self.services.known.read(cx).tree.is_empty();
-        let words = match (&self.shown, has_connections) {
-            // Sooner than anybody can read.
-            (Shown::Nothing, _) => "",
-            (Shown::Commands(_), _) => "No command has that name",
-            (Shown::Found(_), true) => "Nothing found",
-            (Shown::Found(_), false) => "Nothing to search yet. Add a connection first.",
+        let words = match self.blank(cx) {
+            Blank::TooEarly => "",
+            Blank::Loading => "Loading…",
+            Blank::NoConnections => "Nothing to search yet. Add a connection first.",
+            Blank::NothingFound => "Nothing found",
+            Blank::NoCommand => "No command has that name",
         };
         div()
             .h(ROW_HEIGHT + PADDING * 2.)

@@ -51,7 +51,7 @@ pub fn init(layout: watch::Sender<SavedLayout>, services: Services, cx: &mut App
         let services = state.services.clone();
         if matches!(state.window, MainWindow::Open(window) if window.window_id() == closed) {
             state.window = MainWindow::Closed;
-            services.names.update(cx, |names, _| names.let_go());
+            services.names.update(cx, |names, cx| names.let_go(cx));
         }
         let state = cx.global::<MainWindowState>();
         let policy = activation_policy(&state.window);
@@ -201,7 +201,7 @@ fn open_new(cx: &mut App) {
                 let state = cx.global_mut::<MainWindowState>();
                 state.window = MainWindow::Closed;
                 let names = state.services.names.clone();
-                names.update(cx, |names, _| names.let_go());
+                names.update(cx, |names, cx| names.let_go(cx));
                 cx.set_activation_policy(activation_policy(&MainWindow::Closed));
                 alert::show(AppError::window(&error), Afterwards::KeepRunning, cx);
             }

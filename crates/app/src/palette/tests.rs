@@ -1,6 +1,8 @@
 mod ranking;
 
-use super::{Command, Palette, Shown};
+use gpui::App;
+
+use super::{Blank, Command, Palette, Shown};
 
 impl Palette {
     /// The name of every row, with a star at the selected one.
@@ -19,6 +21,14 @@ impl Palette {
                 format!("{name}{mark}")
             })
             .collect()
+    }
+
+    pub fn says_that_it_is_loading(&self, cx: &App) -> bool {
+        self.rows() == 0 && self.blank(cx) == Blank::Loading
+    }
+
+    pub fn says_that_nothing_was_found(&self, cx: &App) -> bool {
+        self.rows() == 0 && self.blank(cx) == Blank::NothingFound
     }
 
     pub fn commands(&self) -> &[Command] {
