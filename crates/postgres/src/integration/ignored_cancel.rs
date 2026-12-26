@@ -21,13 +21,17 @@ on_each_version!(
     a_lost_connection_is_only_that,
     a_cancel_while_a_batch_arrives,
     a_batch_that_arrives_when_the_time_is_up,
+    a_cancel_in_a_transaction_the_user_opened,
+    a_cancel_that_leaves_the_users_transaction_open,
     a_rollback_without_an_answer,
+    a_confirmed_cancel_and_a_rollback_without_an_answer,
 );
 
 /// Includes what the engine does before the statement itself.
 const TIME_LIMIT: Duration = Duration::from_secs(5);
 const SLEEP: &str = "select pg_sleep(60)";
 const CONNECTION: &str = "select pg_backend_pid()";
+const WIDE: &str = "select repeat('x', 100000) from generate_series(1, 1000)";
 /// More than what waits for a reader, and less than a batch of wide rows.
 const PART_OF_A_BATCH: usize = 24 * 1024 * 1024;
 const TOO_LONG: EngineError = EngineError::StopUnconfirmed(Stop::TimedOut(TIME_LIMIT));
@@ -38,6 +42,14 @@ impl Console {
         let request = self.request(source);
         let cancel = request.cancel.clone();
         (self.session.run(request).await.unwrap(), cancel)
+    }
+
+    /// Nobody reads the rest, so the run is held up while it passes on rows.
+    async fn cancel_while_rows_arrive(&self) -> Outcome {
+        let (mut handle, cancel) = self.start(WIDE).await;
+        while !matches!(handle.events.recv().await.unwrap(), RunEvent::Rows(_)) {}
+        cancel.cancel();
+        Outcome::of(handle).await
     }
 
     fn within_the_limit(&self, source: &str) -> RunRequest {
@@ -117,12 +129,8 @@ async fn a_lost_connection_is_only_that(server: Server) {
 async fn a_cancel_while_a_batch_arrives(server: Server) {
     let relay = Relay::before((&server, Silent::AfterBytes(PART_OF_A_BATCH))).await;
     let console = relay.console(&server).await;
-    let wide = "select repeat('x', 100000) from generate_series(1, 1000)";
-    let (mut handle, cancel) = console.start(wide).await;
-    while !matches!(handle.events.recv().await.unwrap(), RunEvent::Rows(_)) {}
-    // Nobody reads the rest, so the run is held up while it passes on rows.
-    cancel.cancel();
-    assert_eq!(Outcome::of(handle).await.result, Err(CANCELLED));
+    let outcome = console.cancel_while_rows_arrive().await;
+    assert_eq!(outcome.result, Err(CANCELLED));
 }
 
 async fn a_batch_that_arrives_when_the_time_is_up(server: Server) {
@@ -143,6 +151,25 @@ async fn a_batch_that_arrives_when_the_time_is_up(server: Server) {
     assert_eq!(outcome.result, Err(TOO_LONG));
 }
 
+async fn a_cancel_in_a_transaction_the_user_opened(server: Server) {
+    let relay = Relay::before((&server, Silent::AfterBytes(PART_OF_A_BATCH))).await;
+    let console = relay.console(&server).await;
+    let before = console.value(CONNECTION).await;
+    console.setup("begin").await;
+    let outcome = console.cancel_while_rows_arrive().await;
+    assert_eq!(outcome.result, Err(CANCELLED));
+    assert_ne!(console.value(CONNECTION).await, before);
+}
+
+async fn a_cancel_that_leaves_the_users_transaction_open(server: Server) {
+    let console = Console::open(&server).await;
+    console.setup("begin; set local shop.mark = 'here'").await;
+    let outcome = console.cancel_while_rows_arrive().await;
+    assert_eq!(outcome.result, Err(EngineError::Cancelled));
+    let mark = console.value("select current_setting('shop.mark')").await;
+    assert_eq!(mark, Value::Text("here".to_owned()));
+}
+
 async fn a_rollback_without_an_answer(server: Server) {
     let relay = Relay::before((&server, Silent::AtRollback)).await;
     let console = relay.console(&server).await;
@@ -152,4 +179,19 @@ async fn a_rollback_without_an_answer(server: Server) {
     };
     let outcome = console.run_request(request).await;
     assert_eq!(outcome.result, Err(EngineError::Lost));
+}
+
+async fn a_confirmed_cancel_and_a_rollback_without_an_answer(server: Server) {
+    let relay = Relay::before((&server, Silent::AtRollback)).await;
+    let watcher = Console::open(&server).await;
+    let console = relay.console(&server).await;
+    let before = console.value(CONNECTION).await;
+    let (handle, cancel) = console.start(SLEEP).await;
+    watcher.sees(("wait_event = 'PgSleep'", 1)).await;
+    cancel.cancel();
+    assert_eq!(
+        Outcome::of(handle).await.result,
+        Err(EngineError::Cancelled)
+    );
+    assert_ne!(console.value(CONNECTION).await, before);
 }

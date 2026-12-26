@@ -22,7 +22,7 @@ use super::{
     gate::{AgentGate, Objection, Supervised},
     journal::{Closed, Halt, Journal, Sent},
     limits::{DATABASE, MOST_TIME},
-    outcome::{Changes, Outcome},
+    outcome::{Changes, Outcome, StoppedRun},
     question::{AskedOperation, Doubt, Moment, StoredRequest},
     result::Collector,
     standing::access_changed,
@@ -302,7 +302,8 @@ fn perhaps_stopped((halt, changes): (Halt, Changes)) -> Outcome {
         Halt::TimedOut(limit) => Stop::TimedOut(limit),
         Halt::Left => Stop::Cancelled,
         Halt::Denied(_) | Halt::NeedsApproval { .. } | Halt::Failed(_) => {
-            return stopped((halt, changes));
+            let run = StoppedRun::MayGoOn;
+            return stopped((halt, Changes { run, ..changes }));
         }
     };
     Outcome::Failed {

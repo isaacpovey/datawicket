@@ -203,6 +203,13 @@ impl Runner<'_> {
             // nothing in a transaction the user opened, and forgetting it leaves theirs open.
             let transaction = self.watch(Notices::Drop, client.transaction()).await?;
             let outcome = self.stream(&transaction, &statement).await;
+            let outcome = match outcome {
+                Err(PostgresError::Cancelled | PostgresError::TimedOut) => {
+                    let ready = transaction.client().check_connection();
+                    self.end_with((ready, outcome)).await
+                }
+                outcome => outcome,
+            };
             std::mem::forget(transaction);
             return outcome.map(|()| None);
         }
@@ -356,7 +363,7 @@ impl Runner<'_> {
             Err(PostgresError::Server(error))
                 if error.code() == Some(&SqlState::QUERY_CANCELED) =>
             {
-                Err(stop.into())
+                Err(PostgresError::Stopped(stop))
             }
             // RDS Proxy ignores the cancel.
             Err(PostgresError::Unresponsive) => Err(PostgresError::StopUnconfirmed(stop)),
@@ -374,16 +381,30 @@ impl Runner<'_> {
         if self.link.is_cut() {
             return outcome;
         }
-        let stop = match &outcome {
-            Err(PostgresError::Cancelled) => Some(Stop::Cancelled),
-            Err(PostgresError::TimedOut) => Some(Stop::TimedOut(self.request.limits.time)),
-            _ => None,
-        };
-        match (self.settle(pin!(transaction.rollback())).await, stop) {
-            (Ok(()), _) => outcome,
-            // The server first sends the rest of a batch that was on its way.
-            (Err(PostgresError::Unresponsive), Some(stop)) => {
-                Err(PostgresError::StopUnconfirmed(stop))
+        self.end_with((transaction.rollback(), outcome)).await
+    }
+
+    /// The server first sends the rest of a batch that was on its way, so an answer to `work`
+    /// also says that the statement before it has ended.
+    async fn end_with<T>(
+        &mut self,
+        (work, outcome): (
+            impl Future<Output = Result<(), tokio_postgres::Error>>,
+            Result<T, PostgresError>,
+        ),
+    ) -> Result<T, PostgresError> {
+        let unconfirmed = |stop| Err(PostgresError::StopUnconfirmed(stop));
+        match (self.settle(pin!(work)).await, outcome) {
+            (Ok(()), outcome) => outcome,
+            (Err(_), Err(stopped @ PostgresError::Stopped(_))) => {
+                self.link.cut();
+                Err(stopped)
+            }
+            (Err(PostgresError::Unresponsive), Err(PostgresError::Cancelled)) => {
+                unconfirmed(Stop::Cancelled)
+            }
+            (Err(PostgresError::Unresponsive), Err(PostgresError::TimedOut)) => {
+                unconfirmed(Stop::TimedOut(self.request.limits.time))
             }
             (Err(error), _) => Err(error),
         }

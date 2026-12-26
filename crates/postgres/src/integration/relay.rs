@@ -16,6 +16,7 @@ use super::{
 
 /// The place of the protocol version in a first message that asks to cancel.
 const CANCEL_REQUEST: u32 = 80_877_102;
+const ROLLBACK: &[u8] = b"ROLLBACK";
 const BUFFER_BYTES: usize = 64 * 1024;
 
 /// When a connection goes silent, although it stays open.
@@ -24,11 +25,12 @@ pub enum Silent {
     Never,
     /// Once the server has sent this much.
     AfterBytes(usize),
-    /// The server never hears that it should roll back.
+    /// The server never hears that it should roll back. It does hear requests to cancel.
     AtRollback,
 }
 
-/// Stands before a server and, like RDS Proxy, ignores requests to cancel.
+/// Stands before a server and, like RDS Proxy, ignores requests to cancel, unless its [`Silent`]
+/// says otherwise.
 pub struct Relay {
     port: u16,
     line: Line,
@@ -105,18 +107,24 @@ impl Line {
         let kind = client.read_u32().await.unwrap();
         if kind == CANCEL_REQUEST {
             self.cancel_requests.send_modify(|requests| *requests += 1);
-            return;
+            if !matches!(self.silent, Silent::AtRollback) {
+                return;
+            }
         }
         let mut server = TcpStream::connect(server).await.unwrap();
         server.write_u32(length).await.unwrap();
         server.write_u32(kind).await.unwrap();
         let (from_client, to_client) = client.split();
         let (from_server, to_server) = server.split();
-        let mut sent = 0;
+        let mut asked = vec![];
         let asks = forward((from_client, to_server), |bytes| {
-            matches!(self.silent, Silent::AtRollback)
-                && bytes.windows(8).any(|word| word == b"ROLLBACK")
+            asked.extend_from_slice(bytes);
+            let rolls_back = asked.windows(ROLLBACK.len()).any(|word| word == ROLLBACK);
+            // The word can start in one read and end in the next.
+            asked.drain(..asked.len().saturating_sub(ROLLBACK.len() - 1));
+            matches!(self.silent, Silent::AtRollback) && rolls_back
         });
+        let mut sent = 0;
         let answers = forward((from_server, to_client), |bytes| {
             sent += bytes.len();
             matches!(self.silent, Silent::AfterBytes(most) if sent > most)

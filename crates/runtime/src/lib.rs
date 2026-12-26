@@ -9,8 +9,8 @@ pub use broker::{
     AskedOperation, Broker, BrokerError, BrokerSetup, Change, ChangeEnding, Changes, ConsentAnswer,
     ConsentId, ConsentVerdict, Counted, DecideError, DenyReason, ExpiredSession, Extent, Failure,
     Known, Moment, NamedValue, ObjectOf, OperationPreview, Outcome, PendingApproval,
-    PendingConsent, QuestionId, RowSet, Sample, StoredRequest, UNTRUSTED_LEVELS, Verdict,
-    VisibleConnection, WhyAsked, access_lasts,
+    PendingConsent, QuestionId, RowSet, Sample, StoppedRun, StoredRequest, UNTRUSTED_LEVELS,
+    Verdict, VisibleConnection, WhyAsked, access_lasts,
 };
 pub use connections::{
     Clock, ConnectionError, ConnectionSetup, ConnectionState, ConnectionTest, Connections,

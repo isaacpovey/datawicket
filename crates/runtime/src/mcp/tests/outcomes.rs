@@ -14,7 +14,7 @@ use time::OffsetDateTime;
 use crate::{
     broker::{
         AgentFailure, AgentResult, BrokerError, Change, ChangeEnding, Changes, DenyReason, Moment,
-        NamedValue, Outcome, RowSet,
+        NamedValue, Outcome, RowSet, StoppedRun,
     },
     mcp::{
         answer::{Answer, Kind},
@@ -56,6 +56,7 @@ fn changes(more: usize) -> Changes {
     Changes {
         listed: listed.map(change).into(),
         more,
+        run: StoppedRun::Over,
     }
 }
 
@@ -113,6 +114,31 @@ fn every_way_to_stop_names_what_may_have_changed() {
         assert!(reply.is_error);
         assert_eq!(reply.data["changes"], changes_shown());
         assert_eq!(reply.data["more_changes"], 4);
+    }
+}
+
+#[test]
+fn a_run_that_may_go_on_is_not_called_over() {
+    let changes = |run| Changes { run, ..changes(0) };
+    let endings: [fn(Changes) -> Outcome<AgentFailure>; 3] = [
+        |changes| Outcome::Denied {
+            reason: DenyReason::Paused,
+            changes,
+        },
+        |changes| Outcome::StoppedPartWay {
+            changes,
+            needs: Box::new(operation("drop table orders")),
+        },
+        |changes| Outcome::Failed {
+            error: AgentFailure::ConnectionChanged,
+            changes,
+        },
+    ];
+    for ending in endings {
+        let over = told(ending(changes(StoppedRun::Over)));
+        let perhaps = told(ending(changes(StoppedRun::MayGoOn)));
+        assert_ne!(over.text, perhaps.text);
+        assert_eq!(over.data, perhaps.data);
     }
 }
 
@@ -188,6 +214,7 @@ fn a_very_long_error_or_statement_is_cut_between_characters() {
             ending: ChangeEnding::MayHaveRun,
         }],
         more: 0,
+        run: StoppedRun::Over,
     };
     let reply = told(Outcome::Failed {
         error: AgentFailure::Statement {
@@ -372,6 +399,7 @@ fn many_changes() -> Changes {
     Changes {
         listed: vec![change; 1000],
         more: 5,
+        run: StoppedRun::MayGoOn,
     }
 }
 

@@ -14,10 +14,14 @@ const OPTIONS_HINT: &str = "The server may not support a search path or other st
 pub(crate) enum PostgresError {
     #[error(transparent)]
     Server(#[from] tokio_postgres::Error),
+    /// By this side. Nobody asked the server to stop, so it may still be at work.
     #[error("cancelled")]
     Cancelled,
+    /// By this side, like `Cancelled`.
     #[error("the time limit ran out")]
     TimedOut,
+    #[error("the server confirmed that it stopped")]
+    Stopped(Stop),
     #[error("the connection stopped answering")]
     Unresponsive,
     #[error("the server did not confirm that it stopped")]
@@ -74,15 +78,6 @@ pub(crate) struct Attempt<'a> {
     pub time_limit: Duration,
 }
 
-impl From<Stop> for PostgresError {
-    fn from(stop: Stop) -> Self {
-        match stop {
-            Stop::Cancelled => Self::Cancelled,
-            Stop::TimedOut(_) => Self::TimedOut,
-        }
-    }
-}
-
 impl PostgresError {
     /// After a failure that did not come from the server, nobody knows what it will say next.
     pub(crate) fn leaves_connection_usable(&self) -> bool {
@@ -90,6 +85,7 @@ impl PostgresError {
             Self::Server(error) => error.as_db_error().is_some_and(|error| !is_fatal(error)),
             Self::Cancelled
             | Self::TimedOut
+            | Self::Stopped(_)
             | Self::OpenTransaction
             | Self::Parameters
             | Self::AnswerTooLarge
@@ -107,8 +103,9 @@ impl PostgresError {
                 Some(refusal) => during_statement(refusal, attempt),
                 None => broken_connection(error),
             },
-            Self::Cancelled => EngineError::Cancelled,
+            Self::Cancelled | Self::Stopped(Stop::Cancelled) => EngineError::Cancelled,
             Self::TimedOut => EngineError::TimedOut(attempt.time_limit),
+            Self::Stopped(Stop::TimedOut(limit)) => EngineError::TimedOut(*limit),
             Self::Unresponsive => EngineError::Lost,
             Self::StopUnconfirmed(stop) => EngineError::StopUnconfirmed(*stop),
             Self::OpenTransaction

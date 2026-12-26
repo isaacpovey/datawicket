@@ -53,6 +53,17 @@ pub struct Changes {
     pub listed: Vec<Change>,
     /// How many came after those.
     pub more: usize,
+    pub run: StoppedRun,
+}
+
+/// What is known about a run whose access was taken away. For a time limit or a cancel, the error
+/// says it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StoppedRun {
+    #[default]
+    Over,
+    /// Nobody said that it ended, so it can still change something.
+    MayGoOn,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
