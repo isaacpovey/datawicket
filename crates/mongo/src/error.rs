@@ -107,7 +107,8 @@ pub(crate) fn malformed_answer() -> EngineError {
 }
 
 /// Whether the connection broke, and not clearly before the command was on it. The driver marks
-/// what goes wrong while it connects, but not a sign-in, nor which commands a cleared pool cut off.
+/// most of what goes wrong while it connects, but not a sign-in, nor that connecting took too long,
+/// nor which commands a cleared pool cut off.
 #[expect(
     clippy::wildcard_enum_match_arm,
     reason = "the driver's list of kinds is open, and all others are answers or come before sending"

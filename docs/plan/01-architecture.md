@@ -63,7 +63,7 @@ They live in [`crates/core`](../../crates/core) and [`crates/access`](../../crat
 | `AgentIdentity` | Who an agent is, as proved by macOS |
 | `Operation` | One thing the database will do, with a `Risk` and facts about it |
 | `Gate` | Asked before each operation is sent |
-| `RunEvent` | Stream of columns, rows, documents, output, named results and timings. A large result comes in parts. For an operation of a MongoDB script, `OperationDone` also holds how many values the script got, and the values themselves until the run has kept 64 MiB. `OperationUndone` is for an operation that was cut off, when the engine knows that nothing it did to the data stays. One with neither event may have changed data |
+| `RunEvent` | Stream of columns, rows, documents, output, named results and timings. A large result comes in parts. For an operation of a MongoDB script, `OperationDone` also holds how many values the script got, and the values themselves until the run has kept 64 MiB |
 | `Value` | One cell or field, with no loss of precision |
 | `Access` | Chain of rules that decides for agents |
 
@@ -73,7 +73,7 @@ They live in [`crates/core`](../../crates/core) and [`crates/access`](../../crat
 2. For agents, the broker decides on those before running anything.
 3. `session.run` calls `gate.admit(&operation)` immediately before each operation reaches the server. Only the fixed commands in [02-security.md](02-security.md) skip it.
 4. Events go through a bounded channel (64 events, and 16 MB of decoded rows for Postgres), so a slow reader slows the server cursor instead of filling memory.
-5. The last event is always `Finished`. A run that was stopped does not wait for its reader, so rows can be missing. Which operations started and were done still arrives before `Finished`, because it says whether the run may have changed data.
+5. The last event is always `Finished`. A run that was stopped does not wait for its reader, so rows can be missing. Which operations started still arrives before `Finished`, because it says whether the run may have changed data.
 
 People and agents take the same path with different gates:
 

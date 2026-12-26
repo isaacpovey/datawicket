@@ -5,7 +5,7 @@ use std::{
 
 use datawicket_core::{
     engine::{Column, EngineError, RunEvent, RunRequest, RunSummary, Stop},
-    operation::{Operation, Risk, Trait},
+    operation::Operation,
 };
 use tokio::time::{sleep, timeout};
 use tokio_postgres::{
@@ -93,24 +93,14 @@ impl Runner<'_> {
         let operation = self.label(client, statement).await?;
         self.admit(&operation).await?;
         let source = operation.source.clone();
-        let may_outlive_rollback = may_outlive_rollback(&operation);
         self.reader
             .send(RunEvent::Started { index, operation })
             .await
             .or(Err(EngineError::Cancelled))?;
         let started = Instant::now();
         self.time_left = self.request.limits.time;
-        let affected = match self.execute(client, &source).await {
-            Ok(affected) => affected,
-            Err(error) => {
-                if error.undoes_statement() && !may_outlive_rollback {
-                    self.reader
-                        .report(RunEvent::OperationUndone { index })
-                        .await;
-                }
-                return Err(self.fail(&error, (&source, start)));
-            }
-        };
+        let outcome = self.execute(client, &source).await;
+        let affected = outcome.map_err(|error| self.fail(&error, (&source, start)))?;
         let took = started.elapsed();
         self.reader
             .report(RunEvent::OperationDone {
@@ -216,8 +206,7 @@ impl Runner<'_> {
             let outcome = match outcome {
                 Err(PostgresError::Cancelled | PostgresError::TimedOut) => {
                     let ready = transaction.client().check_connection();
-                    let ended = self.end_with((ready, outcome)).await;
-                    ended.map_err(|error| error.left_in_transaction(self.request.limits.time))
+                    self.end_with((ready, outcome)).await
                 }
                 outcome => outcome,
             };
@@ -435,13 +424,6 @@ impl Runner<'_> {
             }
         }
     }
-}
-
-/// A block or a procedure can keep part of its work, and a function that the engine cannot see into
-/// can write on another server.
-fn may_outlive_rollback(operation: &Operation) -> bool {
-    let has = |it: Trait| operation.traits.contains(&it);
-    operation.risk == Risk::High && (has(Trait::HiddenEffects) || has(Trait::NotUnderstood))
 }
 
 struct FetchFrom<'a> {

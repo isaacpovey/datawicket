@@ -2,7 +2,6 @@
 
 mod access;
 mod aws;
-mod changes;
 mod database;
 mod export;
 mod file_text;
@@ -50,7 +49,6 @@ use tokio::sync::watch;
 pub use self::run::Scope;
 use self::{
     access::Writes,
-    changes::Changes,
     insert::SqlInsert,
     problem::Problem,
     results::Results,
@@ -105,7 +103,7 @@ pub struct Console {
     unstarted: Option<Asked>,
     failed: Option<Failed>,
     /// Said beside the result until the next run.
-    said: Option<String>,
+    exported: Option<String>,
     layout: Layout,
     /// Of what scripts leave.
     documents_as: DocumentsAs,
@@ -140,7 +138,8 @@ struct Shown {
     /// Only when a script ran.
     script: Option<Script>,
     results: Results,
-    changes: Changes,
+    /// Whether anything started that is more than a plain read.
+    may_have_changed: bool,
     /// One for each statement. `None` when it returned no rows.
     grids: Vec<Option<Entity<Grid>>>,
     notices: ListState,
@@ -217,7 +216,7 @@ impl Console {
             problem: None,
             unstarted: None,
             failed: None,
-            said: None,
+            exported: None,
             layout: Layout::Table,
             documents_as: DocumentsAs::Tree,
             split: cx.new(|_| ResizableState::default()),
@@ -348,7 +347,9 @@ impl Console {
                 cx.emit(ContentChanged);
                 // What an earlier change of the settings stopped may still be going, too.
                 let is_worth_saying = was_stopped || self.writes.may_still_happen();
-                self.problem = is_worth_saying.then(|| self.with_warning(changed));
+                if is_worth_saying {
+                    self.say(changed);
+                }
             }
             None => {
                 self.link = None;
@@ -387,7 +388,7 @@ impl Console {
         self.shown = None;
         self.problem = None;
         self.unstarted = None;
-        self.said = None;
+        self.exported = None;
     }
 
     /// Nothing is opened before the first run.
@@ -442,17 +443,17 @@ impl Console {
         self.access() == Some(Access::ReadOnly) && self.writes.are_running()
     }
 
-    /// About a run that was left behind.
-    fn with_warning(&self, problem: Problem) -> Problem {
-        match self.writes.may_still_happen() {
+    /// Takes the place of what was said before, but not of what a run left open.
+    fn say(&mut self, problem: Problem) {
+        self.problem = Some(match self.writes.may_still_happen() {
             true => problem.may_still_change_data(),
             false => problem,
-        }
+        });
     }
 
     fn warn_of_connection_left(&mut self) {
         let is_worth_saying = self.writes.may_still_happen();
-        self.problem = is_worth_saying.then(|| self.with_warning(Problem::connection_left()));
+        self.problem = is_worth_saying.then(Problem::connection_left);
     }
 
     fn toggle_access(&mut self, cx: &mut Context<Self>) {

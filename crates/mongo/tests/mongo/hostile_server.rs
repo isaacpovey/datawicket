@@ -9,7 +9,9 @@ use datawicket_core::{
     browse::BrowseRequest,
     catalog::{ObjectKind, ObjectRef},
     connection::HostPort,
-    engine::{Engine, EngineError, Session},
+    edit::{RowChange, RowEdit},
+    engine::{EditRequest, Engine, EngineError, Session},
+    value::Value,
 };
 use datawicket_mongo::MongoEngine;
 use mongodb::bson::{Bson, Document, RawDocument, RawDocumentBuf, doc};
@@ -18,7 +20,10 @@ use tokio::{
     net::{TcpListener, TcpStream},
 };
 
-use crate::support::{direct, host, request, target};
+use crate::{
+    script::Allowing,
+    support::{direct, host, request, target},
+};
 
 const REPLY: i32 = 1;
 const QUERY: i32 = 2004;
@@ -59,6 +64,8 @@ pub fn name_of(command: &RawDocument) -> &str {
 
 fn answer(command: &RawDocument, answers: &Answers) -> Answer {
     match name_of(command) {
+        // Only a save asks with a time limit.
+        "hello" if command.get("maxTimeMS").unwrap().is_some() => answers(command),
         "hello" | "isMaster" | "ismaster" => hello().into(),
         "buildInfo" => doc! { "ok": 1, "version": "7.0.0" }.into(),
         "connectionStatus" => doc! { "ok": 1, "authInfo": { "authenticatedUsers": [] } }.into(),
@@ -111,8 +118,8 @@ pub async fn listening<A: Into<Answer>>(
     host("127.0.0.1", port)
 }
 
-async fn connected(
-    answers: impl Fn(&RawDocument) -> Document + Send + Sync + 'static,
+async fn connected<A: Into<Answer>>(
+    answers: impl Fn(&RawDocument) -> A + Send + Sync + 'static,
 ) -> Arc<dyn Session> {
     let connection = direct(target(vec![listening(answers).await]));
     let engine = MongoEngine::default();
@@ -247,4 +254,31 @@ async fn views_without_an_end_are_not_read() {
     let refused = session.browse(&page_of("v")).await;
     assert!(matches!(refused, Err(EngineError::Refused(_))));
     assert!(asked.load(Ordering::Relaxed) < 30);
+}
+
+/// Before the first edit is sent, a lost connection leaves nothing open.
+#[tokio::test]
+async fn a_save_is_only_lost_once_an_edit_was_sent() {
+    let save = async |cut_off: &'static str| {
+        let session = connected(move |command| match name_of(command) {
+            name if name == cut_off => Answer::HangUp,
+            "hello" => hello().into(),
+            name => panic!("sent {name}"),
+        })
+        .await;
+        let edits = vec![RowEdit {
+            object: ObjectRef {
+                kind: ObjectKind::Collection,
+                ..view("carts")
+            },
+            change: RowChange::Insert {
+                fields: vec![("_id".to_owned(), Value::Int32(1))],
+            },
+        }];
+        let gate = Arc::new(Allowing::default());
+        session.apply_edits(EditRequest { edits, gate }).await
+    };
+    assert_eq!(save("insert").await, Err(EngineError::Lost));
+    let before = save("hello").await;
+    assert!(matches!(before, Err(EngineError::Unreachable { .. })));
 }

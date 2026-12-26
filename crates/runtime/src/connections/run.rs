@@ -89,8 +89,8 @@ impl Run {
                 let warning = "This run could not be saved in the history.".to_owned();
                 relay.reader.send(RunEvent::Notice(warning)).await.ok();
             }
-            for event in relay.missed {
-                relay.reader.send(event).await.ok();
+            for started in relay.missed {
+                relay.reader.send(started).await.ok();
             }
             relay.reader.send(RunEvent::Finished(outcome)).await.ok();
         });
@@ -201,7 +201,7 @@ struct Relay {
     rows: u64,
     /// Whether the reader missed events.
     is_cut_off: bool,
-    /// Those that say what ran. The reader gets them at the end, to know what may have changed.
+    /// What started meanwhile. The reader gets it at the end, to know whether data may have changed.
     missed: Vec<RunEvent>,
 }
 
@@ -215,31 +215,22 @@ impl Relay {
                 });
             }
             self.watch(&event);
-            let missed = match self.is_cut_off {
-                true => Some(event),
-                false => self.forward(event).await,
-            };
-            self.is_cut_off = missed.is_some();
-            self.missed.extend(missed.filter(says_what_ran));
+            let started = matches!(event, RunEvent::Started { .. }).then(|| event.clone());
+            self.is_cut_off = self.is_cut_off || !self.forward(event).await;
+            if self.is_cut_off {
+                self.missed.extend(started);
+            }
         }
         // An engine that stops without a word may have sent anything.
         Err(EngineError::Lost)
     }
 
-    /// Gives back what the reader did not get. A stopped run does not wait for a reader that is
-    /// not reading.
-    async fn forward(&self, event: RunEvent) -> Option<RunEvent> {
-        let room = tokio::select! {
+    /// Whether the reader got it. A stopped run does not wait for a reader that is not reading.
+    async fn forward(&self, event: RunEvent) -> bool {
+        tokio::select! {
             biased;
-            room = self.reader.reserve() => room.ok(),
-            () = self.stop.cancelled() => None,
-        };
-        match room {
-            Some(room) => {
-                room.send(event);
-                None
-            }
-            None => Some(event),
+            sent = self.reader.send(event) => sent.is_ok(),
+            () = self.stop.cancelled() => false,
         }
     }
 
@@ -265,15 +256,6 @@ impl Relay {
             change.announce();
         }
     }
-}
-
-fn says_what_ran(event: &RunEvent) -> bool {
-    matches!(
-        event,
-        RunEvent::Started { .. }
-            | RunEvent::OperationDone { .. }
-            | RunEvent::OperationUndone { .. }
-    )
 }
 
 fn outcome_to_save(outcome: &Outcome) -> RunOutcome {

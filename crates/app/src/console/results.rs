@@ -67,9 +67,7 @@ impl Results {
             RunEvent::Columns(columns) => self.add(Some(columns), vec![]),
             RunEvent::Rows(rows) => self.add(None, rows),
             // Only scripts have them, and those are shown by `Script`.
-            RunEvent::Result { .. } | RunEvent::MoreItems(_) | RunEvent::OperationUndone { .. } => {
-                None
-            }
+            RunEvent::Result { .. } | RunEvent::MoreItems(_) => None,
             RunEvent::Notice(text) => {
                 self.notice(&text);
                 None

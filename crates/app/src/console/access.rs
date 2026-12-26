@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{mem, sync::Arc};
 
 use datawicket_core::{
     connection::{Connection, Environment, TabId},
@@ -118,9 +118,10 @@ impl Writes {
         self.are_running() || self.0.borrow().has_unknown
     }
 
-    /// For a person who runs something new, and saw what there was to say about those that ended.
+    /// For a person who saw what there was to say about those that ended, and ran something new.
     pub fn forget_unknown(&self) {
-        self.0.send_modify(|pending| pending.has_unknown = false);
+        self.0
+            .send_if_modified(|pending| mem::take(&mut pending.has_unknown));
     }
 
     pub fn changes(&self) -> watch::Receiver<Pending> {

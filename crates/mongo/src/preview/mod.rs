@@ -134,7 +134,6 @@ impl Found {
                 ) => return Ok(found),
                 RunEvent::Finished(Err(error)) => return Err(error),
                 RunEvent::OperationDone { returned: None, .. }
-                | RunEvent::OperationUndone { .. }
                 | RunEvent::Started { .. }
                 | RunEvent::Columns(_)
                 | RunEvent::Rows(_)

@@ -78,7 +78,7 @@ impl Console {
         if is_other && self.work.as_ref().is_some_and(|work| !work.is_export()) {
             self.end_work(cx);
             self.refresh_names(cx);
-            self.problem = Some(self.with_warning(Problem::database_changed()));
+            self.say(Problem::database_changed());
         }
         if is_other {
             self.unstarted = None;

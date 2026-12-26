@@ -112,10 +112,7 @@ impl Ran {
                     return ran;
                 }
                 RunEvent::MoreItems(more) => ran.last_items().extend(more),
-                RunEvent::Columns(_)
-                | RunEvent::Rows(_)
-                | RunEvent::Notice(_)
-                | RunEvent::OperationUndone { .. } => {
+                RunEvent::Columns(_) | RunEvent::Rows(_) | RunEvent::Notice(_) => {
                     panic!("not for a script")
                 }
             }

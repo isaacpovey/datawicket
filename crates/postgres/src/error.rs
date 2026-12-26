@@ -22,9 +22,6 @@ pub(crate) enum PostgresError {
     TimedOut,
     #[error("the server confirmed that it stopped")]
     Stopped(Stop),
-    /// The statement is over, and what it changed is still there in the user's own transaction.
-    #[error("stopped in an open transaction")]
-    LeftInTransaction(Stop),
     #[error("the connection stopped answering")]
     Unresponsive,
     #[error("the server did not confirm that it stopped")]
@@ -89,7 +86,6 @@ impl PostgresError {
             Self::Cancelled
             | Self::TimedOut
             | Self::Stopped(_)
-            | Self::LeftInTransaction(_)
             | Self::OpenTransaction
             | Self::Parameters
             | Self::AnswerTooLarge
@@ -101,45 +97,15 @@ impl PostgresError {
         }
     }
 
-    /// Whether a statement that ended like this was rolled back or never ran.
-    pub(crate) fn undoes_statement(&self) -> bool {
-        matches!(self, Self::Cancelled | Self::TimedOut | Self::Stopped(_))
-    }
-
-    /// For a statement in a transaction that the user opened, once the server has answered.
-    pub(crate) fn left_in_transaction(self, time_limit: Duration) -> Self {
-        let stop = match &self {
-            Self::Cancelled => Stop::Cancelled,
-            Self::TimedOut => Stop::TimedOut(time_limit),
-            Self::Server(_)
-            | Self::Stopped(_)
-            | Self::LeftInTransaction(_)
-            | Self::Unresponsive
-            | Self::StopUnconfirmed(_)
-            | Self::OpenTransaction
-            | Self::Parameters
-            | Self::MissingPortal
-            | Self::NotRebuilt
-            | Self::NotEditable(_)
-            | Self::AnswerTooLarge
-            | Self::Conflict { .. }
-            | Self::Refused(_) => return self,
-        };
-        Self::LeftInTransaction(stop)
-    }
-
     pub(crate) fn during(&self, attempt: &Attempt<'_>) -> EngineError {
         match self {
             Self::Server(error) => match error.as_db_error() {
                 Some(refusal) => during_statement(refusal, attempt),
                 None => broken_connection(error),
             },
-            Self::Cancelled
-            | Self::Stopped(Stop::Cancelled)
-            | Self::LeftInTransaction(Stop::Cancelled) => EngineError::Cancelled,
+            Self::Cancelled | Self::Stopped(Stop::Cancelled) => EngineError::Cancelled,
             Self::TimedOut => EngineError::TimedOut(attempt.time_limit),
-            Self::Stopped(Stop::TimedOut(limit))
-            | Self::LeftInTransaction(Stop::TimedOut(limit)) => EngineError::TimedOut(*limit),
+            Self::Stopped(Stop::TimedOut(limit)) => EngineError::TimedOut(*limit),
             Self::Unresponsive => EngineError::Lost,
             Self::StopUnconfirmed(stop) => EngineError::StopUnconfirmed(*stop),
             Self::OpenTransaction

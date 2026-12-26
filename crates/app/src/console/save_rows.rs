@@ -94,7 +94,7 @@ impl Console {
         self.end_work(cx);
         let link = self.link.as_ref();
         let Some(link) = link.filter(|link| is_same_place(&link.connection, &connection)) else {
-            self.problem = Some(Problem::other_connection());
+            self.say(Problem::other_connection());
             return cx.notify();
         };
         let cancel = link.runner.cancellation();
@@ -139,11 +139,11 @@ impl Console {
         match written {
             Ok(Ok(rows)) => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
-                self.said = Some(format!("Exported {} to {name}", count(rows, noun)));
+                self.exported = Some(format!("Exported {} to {name}", count(rows, noun)));
             }
             Ok(Err(_)) if was_cancelled => {}
-            Ok(Err(error)) => self.problem = Some(Problem::of_export(&error)),
-            Err(_) => self.problem = Some(Problem::no_answer()),
+            Ok(Err(error)) => self.say(Problem::of_export(&error)),
+            Err(_) => self.say(Problem::no_answer()),
         }
         cx.notify();
     }

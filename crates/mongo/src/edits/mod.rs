@@ -22,7 +22,7 @@ use tokio::{
 };
 
 use crate::{
-    error::malformed_answer,
+    error::{Failures, malformed_answer},
     script::{Connected, count, is_unanswered, write_error},
 };
 use statement::Statement;
@@ -55,6 +55,7 @@ struct Sender<'a> {
     /// `None` on a server without transactions.
     session: Option<ClientSession>,
     deadline: Instant,
+    explain: fn(&Failures, &mongodb::error::Error) -> EngineError,
 }
 
 impl Saving {
@@ -68,8 +69,12 @@ impl Saving {
             saving: &self,
             session: None,
             deadline: Instant::now() + TIME_LIMIT,
+            explain: Failures::explain,
         };
-        if sender.has_transactions().await? {
+        let has_transactions = sender.has_transactions().await?;
+        // From here on a command may save something.
+        sender.explain = Failures::explain_command;
+        if has_transactions {
             return sender.save_together(&request, statements).await;
         }
         sender.save_in_turn(&request, statements).await
@@ -205,9 +210,9 @@ impl Sender<'_> {
         select! {
             () = self.saving.connected.closed.cancelled() => Err(EngineError::Lost),
             () = sleep_until(self.deadline) => Err(EngineError::TimedOut(TIME_LIMIT)),
-            answer = answer.into_future() => answer.map_err(|error| {
-                self.saving.connected.failures.explain_command(&error)
-            }),
+            answer = answer.into_future() => {
+                answer.map_err(|error| (self.explain)(&self.saving.connected.failures, &error))
+            }
         }
     }
 }

@@ -298,18 +298,13 @@ pub enum RunEvent {
     MoreItems(Vec<Value>),
     Print(String),
     Notice(String),
-    /// Not sent for an operation that failed or was cut off, which may still have written unless
-    /// [`Self::OperationUndone`] says otherwise.
+    /// Not sent for an operation that failed or was cut off, which may still have written.
     OperationDone {
         index: usize,
         affected: Option<u64>,
         took: Duration,
         /// What a script got back. `None` when the operation's rows arrive as [`Self::Rows`].
         returned: Option<Returned>,
-    },
-    /// An operation was cut off, and the engine knows that nothing it did to the data stays.
-    OperationUndone {
-        index: usize,
     },
     /// Always the last event.
     Finished(Result<RunSummary, EngineError>),
@@ -335,7 +330,6 @@ impl RunEvent {
             | Self::Print(_)
             | Self::Notice(_)
             | Self::OperationDone { .. }
-            | Self::OperationUndone { .. }
             | Self::Finished(_) => 0,
         }
     }

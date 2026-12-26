@@ -52,7 +52,7 @@ impl Gate for Refusing {
 
 /// Remembers the sources it is asked about, and lets them through.
 #[derive(Default)]
-struct Allowing(Mutex<Vec<String>>);
+pub struct Allowing(Mutex<Vec<String>>);
 
 #[async_trait]
 impl Gate for Allowing {

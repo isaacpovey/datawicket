@@ -81,7 +81,7 @@ impl FakeDatabase {
     }
 
     async fn stop(&self, statement: &str) -> EngineError {
-        if statement == "linger" {
+        if matches!(statement, "linger" | "dawdle") {
             self.while_slow().await;
         }
         *self.cancelled.lock().unwrap() += 1;
@@ -161,8 +161,6 @@ impl FakeEngine {
 
 const SCRIPT: &str = "script";
 const SURPRISE: &str = "surprise ";
-/// Stops when it is cancelled, but what it changed stays.
-const KEEP: &str = "keep";
 
 fn split(source: &str) -> Vec<Range<usize>> {
     let mut end = 0;
@@ -185,7 +183,7 @@ fn operation(source: &str) -> Operation {
         source: source.to_owned(),
         risk: match source.split(' ').next() {
             Some("drop") => Risk::High,
-            Some("update" | "linger" | KEEP | "call" | "insist" | "ignore") => Risk::Change,
+            Some("update" | "linger" | "call" | "insist" | "ignore" | "spoil") => Risk::Change,
             _ => Risk::Read,
         },
         objects: vec![],
@@ -277,7 +275,7 @@ async fn perform(
             .send(RunEvent::Started { index, operation })
             .await
             .unwrap();
-        end_early((database, request), (events, index), (&source, start)).await?;
+        end_early(database, request, (&source, start)).await?;
         match source.split(' ').next() {
             Some("select") => {
                 let has_limit = request.limits.rows.get() <= 1_000;
@@ -303,28 +301,28 @@ async fn perform(
 }
 
 async fn end_early(
-    (database, request): (&FakeDatabase, &RunRequest),
-    (events, index): (&mpsc::Sender<RunEvent>, usize),
+    database: &FakeDatabase,
+    request: &RunRequest,
     (source, start): (&str, usize),
 ) -> Result<(), EngineError> {
     match source.split(' ').next() {
-        Some("fail") => Err(EngineError::Query {
-            message: "no such column".to_owned(),
-            code: Some("42703".to_owned()),
-            position: Some(start + "fail ".len()),
-        }),
+        Some(word @ ("fail" | "spoil")) => {
+            if word == "spoil" {
+                request.cancel.cancelled().await;
+            }
+            Err(EngineError::Query {
+                message: "no such column".to_owned(),
+                code: Some("42703".to_owned()),
+                position: Some(start + "fail ".len()),
+            })
+        }
         Some("hold") => {
             database.while_slow().await;
             Ok(())
         }
-        Some(word @ ("wait" | "linger" | KEEP)) => {
+        Some(word @ ("wait" | "linger" | "dawdle")) => {
             request.cancel.cancelled().await;
-            let error = database.stop(word).await;
-            if error == EngineError::Cancelled && word != KEEP {
-                let undone = RunEvent::OperationUndone { index };
-                events.send(undone).await.ok();
-            }
-            Err(error)
+            Err(database.stop(word).await)
         }
         // Too late to stop it.
         Some("insist") => {

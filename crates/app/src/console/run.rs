@@ -19,7 +19,6 @@ use tokio_util::sync::CancellationToken;
 use super::{
     Console, FORMATS, Page, Shown,
     access::{Access, Run, Write},
-    changes::{Changes, Outcome},
     problem::Problem,
     question::Question,
     results::{Ending, Results},
@@ -134,7 +133,6 @@ impl Console {
             return;
         };
         self.end_work(cx);
-        self.writes.forget_unknown();
         self.unstarted = Some(asked);
         let (access, cancel) = (plan.access, plan.cancel.clone());
         let steps = cx.spawn_in(window, async move |console, cx| {
@@ -200,9 +198,12 @@ impl Console {
     /// Makes room for other work, and leaves the results it gave on screen.
     pub(super) fn end_work(&mut self, cx: &mut App) {
         self.work = None;
-        self.problem = None;
+        // A warning stays until something new has started.
+        if !self.writes.may_still_happen() {
+            self.problem = None;
+        }
         self.unstarted = None;
-        self.said = None;
+        self.exported = None;
         if let Some(shown) = &mut self.shown
             && shown.finished.is_none()
         {
@@ -234,14 +235,18 @@ impl Console {
         (window, cx): (&mut Window, &mut Context<Self>),
     ) {
         self.unstarted = None;
-        if let RunEvent::Started { operation, .. } = &event
-            && may_change_names((operation, ran.returns))
-        {
-            self.stale = Stale::Everything;
+        if let RunEvent::Started { operation, .. } = &event {
+            self.problem = None;
+            self.writes.forget_unknown();
+            if may_change_names((operation, ran.returns)) {
+                self.stale = Stale::Everything;
+            }
         }
         let (layout, documents_as) = (self.layout, self.documents_as);
         let shown = self.shown_run(ran, cx);
-        shown.changes.take(&event);
+        if let RunEvent::Started { operation, .. } = &event {
+            shown.may_have_changed |= !operation.is_plain_read();
+        }
         let event = match &mut shown.script {
             Some(script) => script.take(event, (documents_as, cx)),
             None => Some(event),
@@ -288,7 +293,7 @@ impl Console {
                 source: Arc::clone(&ran.source),
                 script,
                 results: Results::default(),
-                changes: Changes::default(),
+                may_have_changed: false,
                 grids: vec![],
                 notices: ListState::new(0, ListAlignment::Top, px(200.)),
                 page,
@@ -299,41 +304,23 @@ impl Console {
         })
     }
 
-    fn say_next_did_not_start(&mut self) {
-        let failure = self.shown.as_mut().and_then(|shown| shown.failure.as_mut());
-        if let Some(problem) = failure.or(self.problem.as_mut()) {
-            *problem = problem.clone().next_did_not_start();
-        }
-    }
-
     fn end_run(
         &mut self,
         ended: Result<(Ran, Option<Write>), NotRun>,
         (window, cx): (&mut Window, &mut Context<Self>),
     ) {
-        let next = self.work.take().and_then(Work::into_next);
+        let waiting = self.work.take().and_then(Work::into_next);
         self.refresh_names(cx);
-        let outcome = match ended {
-            Ok((ran, write)) => {
-                let outcome = self.show_ending(&ran, cx);
-                if let (Some(write), Outcome::Known(_)) = (write, &outcome) {
-                    write.settle();
-                }
-                outcome
-            }
-            Err(NotRun::Declined) => Outcome::Known(None),
+        let next = match ended {
+            Ok((ran, write)) => self.finish((&ran, write, waiting), cx),
+            Err(NotRun::Declined) => waiting,
             Err(NotRun::Problem(problem)) => {
-                self.problem = Some(problem);
-                Outcome::Known(None)
+                self.say(problem);
+                waiting
             }
         };
-        match (next, outcome) {
-            (None, _) => {}
-            (Some(_), Outcome::Unknown | Outcome::CutOff) => self.say_next_did_not_start(),
-            (Some(next), Outcome::Known(said)) => {
-                self.run_asked(next, (window, cx));
-                self.said = said;
-            }
+        if let Some(next) = next {
+            self.run_asked(next, (window, cx));
         }
         cx.notify();
     }
@@ -346,28 +333,58 @@ impl Console {
         link.names.update(cx, |names, cx| names.refresh(stale, cx));
     }
 
-    fn show_ending(&mut self, ran: &Ran, cx: &mut Context<Self>) -> Outcome {
+    /// Gives back the run that waited if it may start. After a change it may not: it could change
+    /// the same data again, and only the person can see what the first one did.
+    fn finish(
+        &mut self,
+        (ran, write, mut waiting): (&Ran, Option<Write>, Option<Asked>),
+        cx: &mut Context<Self>,
+    ) -> Option<Asked> {
+        let shown = self.shown_run(ran, cx);
+        let ending = shown.results.end();
+        let may_have_changed =
+            shown.may_have_changed || matches!(ending, Ending::Failed(RunError::NoAnswer));
+        let held_up = waiting.take_if(|_| may_have_changed);
+        let is_settled = match &ending {
+            _ if !may_have_changed => true,
+            Ending::Finished(_) => true,
+            _ if held_up.is_some() => false,
+            Ending::Cancelled => true,
+            Ending::Failed(error) => !error.leaves_open(),
+        };
+        if let Some(write) = write.filter(|_| is_settled) {
+            write.settle();
+        }
+        let problem = match (held_up, &ending) {
+            (Some(_), ending) => Some(Problem::next_did_not_start(ending)),
+            (None, Ending::Failed(error)) => Some(Problem::of_run(error)),
+            (None, Ending::Finished(_) | Ending::Cancelled) => None,
+        };
+        self.show_ending((ran, ending, problem), cx);
+        waiting
+    }
+
+    fn show_ending(
+        &mut self,
+        (ran, ending, problem): (&Ran, Ending, Option<Problem>),
+        cx: &mut Context<Self>,
+    ) {
         let shown = self.shown_run(ran, cx);
         shown.finished = Some(Instant::now());
-        let ending = shown.results.end();
-        let outcome = shown.changes.outcome((&ending, ran.returns));
-        let problem = Problem::of_ending((&ending, &outcome));
-        match &shown.script {
-            Some(script) => {
-                script.end(cx);
+        if let Some(script) = &shown.script {
+            script.end(cx);
+            if matches!(ending, Ending::Failed(_)) {
                 shown.failure.clone_from(&problem);
-                shown.page = shown.page_at_end();
             }
-            None => {
-                shown.page = shown.page_at_end();
-                self.problem.clone_from(&problem);
-            }
+        }
+        shown.page = shown.page_at_end();
+        if shown.failure.is_none() && problem.is_some() {
+            self.problem.clone_from(&problem);
         }
         if let (Ending::Failed(error), Some(problem)) = (ending, problem) {
             self.underline_failed((&error, ran, &problem.message), cx);
         }
         self.redraw_in_a_minute(cx);
-        outcome
     }
 
     /// "Ran just now" does not stay true.
