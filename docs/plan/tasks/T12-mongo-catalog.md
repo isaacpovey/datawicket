@@ -29,9 +29,9 @@ Work out a schema for data that does not declare one.
 
 ## Known limits
 
-- Sorting by a field other than `_id` sorts every document that the filter finds, for each page, unless there is no filter and an index has the order of the field. An index does not help through `mongos`, for a field inside the `_id`, for a path with a number in it, or after a value that is an array, `undefined` or larger than 1 MB.
+- Sorting by a field other than `_id` sorts every document that the filter finds, for each page, unless there is no filter and an index has the order of the field. An index does not help through `mongos`, for a field inside the `_id`, for a path with a number in it, or for a page that starts after a value that is an array, `undefined` or larger than 1 MB. The same goes for a page that has such a value at its edge, also the first one.
 - With an index, a page on which a value of millions of documents ends still reads them all, unless there is an index on the field and then `_id`. The page takes seconds then. So does the one on which such a value starts, when documents with other values come before it in the order of the `_id`.
-- An index that gets its first array while a page is read can show a document twice, until the next reload.
+- With an index, a document can show up twice until the next reload, when its value changes while a page is read, or when it gives the index its first array then.
 - Sorting by `a.0` finds a field named `0`, but not the first item of an array, unlike `sort()` in a script.
 - MongoDB 6 refuses to sort by a field inside the `_id` when an `_id` is larger than about 12 MB.
 - `browse_source()` cannot ask the server, so it does not know a time series from any other collection. Without a sort it gives a script without one. A page says what it is sorted by at first, and "Open as query" passes that on.

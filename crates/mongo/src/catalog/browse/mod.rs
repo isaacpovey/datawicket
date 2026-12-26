@@ -1,4 +1,3 @@
-mod by_index;
 mod cell_filter;
 mod count;
 mod filter;

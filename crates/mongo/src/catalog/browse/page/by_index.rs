@@ -1,11 +1,11 @@
-use mongodb::bson::{Bson, Document, doc};
+use std::ops::ControlFlow;
 
-use super::{
-    order::{Between, ByField, Equals, Nth, Order, Start, can_narrow},
-    page::Answers,
-};
+use mongodb::bson::{Bson, Document, RawDocument, doc};
+
+use super::Answers;
 use crate::{
     catalog::{
+        browse::order::{Between, ByField, Equals, Nth, Order, Start, can_narrow},
         error::{CatalogError, if_offered},
         namespace::Namespace,
         read::{Command, Reader},
@@ -22,6 +22,18 @@ enum Edge {
     End,
     /// No index can be asked for this value, or it cannot be sent back as it is.
     Unclear,
+}
+
+impl Edge {
+    fn of(found: &RawDocument) -> Result<Self, CatalogError> {
+        if !can_narrow(found) {
+            return Ok(Self::Unclear);
+        }
+        let value = found.get(EDGE).ok().flatten();
+        let value = to_value(value.ok_or(CatalogError::Malformed)?);
+        let value = value.and_then(|value| to_bson(&value));
+        Ok(value.map_or(Self::Unclear, Self::At))
+    }
 }
 
 /// Reads one page.
@@ -67,7 +79,7 @@ impl PageReader<'_> {
                 limit: answers.room(),
             };
             self.add(&mut answers, field.equal_to(rest)).await?;
-            if answers.has_more() {
+            if answers.has_more {
                 return Ok(Some(answers));
             }
         }
@@ -96,7 +108,7 @@ impl PageReader<'_> {
             Edge::Unclear => return Ok(None),
         };
         self.add(&mut answers, parts).await?;
-        let is_whole = answers.has_more() || matches!(edge, Edge::End);
+        let is_whole = answers.has_more || matches!(edge, Edge::End);
         Ok(is_whole.then_some(answers))
     }
 
@@ -126,17 +138,14 @@ impl PageReader<'_> {
         let nth = field.nth(nth).into_iter().chain([value]).collect();
         let document = self.aggregate(nth, doc! {});
         let database = &self.namespace.database;
-        let found = self.reader.all(Command { database, document }).await?;
-        let Some(found) = found.first() else {
-            return Ok(Edge::End);
-        };
-        if !can_narrow(found) {
-            return Ok(Edge::Unclear);
-        }
-        let value = found.get(EDGE).ok().flatten();
-        let value = to_value(value.ok_or(CatalogError::Malformed)?);
-        let value = value.and_then(|value| to_bson(&value));
-        Ok(value.map_or(Edge::Unclear, Edge::At))
+        let mut edge = Ok(Edge::End);
+        self.reader
+            .each(Command { database, document }, |found| {
+                edge = Edge::of(found);
+                ControlFlow::Break(())
+            })
+            .await?;
+        edge
     }
 
     /// Adds the first of what these stages find.
@@ -156,7 +165,8 @@ impl PageReader<'_> {
         let command = Command { database, document };
         self.reader
             .each(command, |answer| answers.take(answer))
-            .await
+            .await?;
+        answers.check_last_key()
     }
 
     fn aggregate(self, stages: Vec<Document>, cursor: Document) -> Document {

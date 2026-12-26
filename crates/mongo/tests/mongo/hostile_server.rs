@@ -6,7 +6,7 @@ use std::sync::{
 };
 
 use datawicket_core::{
-    browse::{BrowseRequest, PageContent, Sort},
+    browse::{BrowseRequest, PageContent, PageKey, Sort},
     catalog::{ObjectKind, ObjectRef},
     connection::HostPort,
     edit::{RowChange, RowEdit},
@@ -283,43 +283,53 @@ async fn a_save_is_only_lost_once_an_edit_was_sent() {
     assert!(matches!(before, Err(EngineError::Unreachable { .. })));
 }
 
-/// The page after 1, where another one follows. The last command of the index finds no more than
-/// that, as when somebody deletes the document at the edge right before it.
-async fn page_with_edge(edge: Bson) -> (Vec<Value>, u32) {
-    let asked = Arc::new(AtomicU32::new(0));
-    let count = Arc::clone(&asked);
-    let found = |n: i32| [doc! { "_id": n }, doc! { "value": n, "id": n }];
-    let session = connected(move |command| {
-        let sent = Document::try_from(command).unwrap().to_string();
-        match name_of(command) {
-            "listCollections" => documents(vec![listed("carts")]),
-            "explain" => {
-                let scan = doc! { "stage": "IXSCAN", "multiKeyPaths": { "n": [] } };
-                doc! { "ok": 1, "queryPlanner": { "winningPlan": scan } }
-            }
-            _ if sent.contains("$unionWith") => {
-                count.fetch_add(1, Ordering::Relaxed);
-                documents(found(1).to_vec())
-            }
-            _ if sent.contains("$skip") => documents(vec![doc! { "edge": &edge }]),
-            _ => documents([found(1), found(3)].concat()),
-        }
-    })
-    .await;
-    let carts = ObjectRef {
-        kind: ObjectKind::Collection,
-        ..view("carts")
-    };
+/// The first page of `carts` by `n`, which the server says has an index.
+fn page_by_n() -> BrowseRequest {
     let sort = Sort {
         path: vec!["n".to_owned()],
         descending: false,
     };
-    let page = BrowseRequest {
-        object: carts,
+    BrowseRequest {
+        object: ObjectRef {
+            kind: ObjectKind::Collection,
+            ..view("carts")
+        },
         sort: Some(sort),
         ..page_of("carts")
-    };
-    let page = session.browse(&page).await.unwrap();
+    }
+}
+
+fn plan_with_index() -> Document {
+    let scan = doc! { "stage": "IXSCAN", "multiKeyPaths": { "n": [] } };
+    doc! { "ok": 1, "queryPlanner": { "winningPlan": scan } }
+}
+
+fn key(n: i32) -> Document {
+    doc! { "value": n, "id": n }
+}
+
+/// A page with 1, where another one follows. The last command of the index finds no more than
+/// that, as when somebody deletes the document at the edge right before it.
+async fn page_with_edge(edge: Document) -> (Vec<Value>, u32) {
+    let asked = Arc::new(AtomicU32::new(0));
+    let count = Arc::clone(&asked);
+    let found = |n: i32| [doc! { "_id": n }, key(n)];
+    let session = connected(move |command| {
+        let sent = Document::try_from(command).unwrap().to_string();
+        match name_of(command) {
+            "listCollections" => documents(vec![listed("carts")]),
+            "explain" => plan_with_index(),
+            "getMore" => panic!("asked for more than the edge"),
+            _ if sent.contains("$unionWith") => {
+                count.fetch_add(1, Ordering::Relaxed);
+                documents(found(1).to_vec())
+            }
+            _ if sent.contains("$skip") => edge.clone(),
+            _ => documents([found(1), found(3)].concat()),
+        }
+    })
+    .await;
+    let page = session.browse(&page_by_n()).await.unwrap();
     assert!(page.next.is_some());
     let PageContent::Documents(documents) = page.content else {
         panic!("not documents");
@@ -327,16 +337,65 @@ async fn page_with_edge(edge: Bson) -> (Vec<Value>, u32) {
     (documents, asked.load(Ordering::Relaxed))
 }
 
+fn edge(value: Bson) -> Document {
+    documents(vec![doc! { "edge": value }])
+}
+
+fn only_the_first() -> Vec<Value> {
+    vec![Value::Document(vec![("_id".to_owned(), Value::Int32(1))])]
+}
+
 #[tokio::test]
 async fn a_document_that_goes_before_the_page_is_read_does_not_end_it() {
-    let first = vec![Value::Document(vec![("_id".to_owned(), Value::Int32(1))])];
-    assert_eq!(page_with_edge(Bson::Int32(2)).await, (first.clone(), 1));
-    // Nothing is asked with these
-    for edge in [
+    let page = page_with_edge(edge(Bson::Int32(2))).await;
+    assert_eq!(page, (only_the_first(), 1));
+}
+
+#[tokio::test]
+async fn an_edge_that_no_index_can_be_asked_for_leads_to_a_full_sort() {
+    for value in [
         Bson::Undefined,
         Bson::Array(vec![]),
         Bson::String("x".repeat(2 * MEGABYTE)),
     ] {
-        assert_eq!(page_with_edge(edge).await, (first.clone(), 0));
+        let page = page_with_edge(edge(value)).await;
+        assert_eq!(page, (only_the_first(), 0));
     }
+}
+
+#[tokio::test]
+async fn nothing_after_the_edge_is_read() {
+    for (value, asked) in [(Bson::Int32(2), 1), (Bson::Undefined, 0)] {
+        let mut more = edge(value);
+        more.get_document_mut("cursor").unwrap().insert("id", 7_i64);
+        assert_eq!(page_with_edge(more).await, (only_the_first(), asked));
+    }
+}
+
+/// The key that is missing in the first answer comes at the start of the last one.
+#[tokio::test]
+async fn a_key_that_comes_with_the_next_answer_is_refused() {
+    let session = connected(|command| {
+        let sent = Document::try_from(command).unwrap().to_string();
+        match name_of(command) {
+            "listCollections" => documents(vec![listed("carts")]),
+            "explain" => plan_with_index(),
+            _ if sent.contains("$skip") => documents(vec![]),
+            _ if sent.contains("$gt\": [\"$n\"") => {
+                documents(vec![key(2), doc! { "_id": 3 }, key(3)])
+            }
+            _ => documents(vec![doc! { "_id": 2 }]),
+        }
+    })
+    .await;
+    let page = BrowseRequest {
+        after: Some(PageKey(vec![Value::Int32(1), Value::Int32(1)])),
+        limit: 5.try_into().unwrap(),
+        ..page_by_n()
+    };
+    let refused = session.browse(&page).await;
+    assert!(
+        matches!(refused, Err(EngineError::Driver(_))),
+        "{refused:?}"
+    );
 }

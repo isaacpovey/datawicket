@@ -1,3 +1,5 @@
+mod by_index;
+
 use std::ops::ControlFlow;
 
 use datawicket_core::{
@@ -10,7 +12,6 @@ use datawicket_core::{
 use mongodb::bson::{Document, RawDocument, RawDocumentBuf};
 
 use super::{
-    by_index::PageReader,
     filter,
     order::{Last, Order, order_at_first},
 };
@@ -25,6 +26,7 @@ use crate::{
     script::{Label, filter_label},
     value::{plain_name, to_shell_text, to_value},
 };
+use by_index::PageReader;
 
 /// Room for the largest document. Decoded, small values take several times as much.
 const MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -41,7 +43,7 @@ struct Reading<'a> {
     order: Order,
 }
 
-pub(super) struct Answers {
+struct Answers {
     limit: usize,
     kept: Vec<RawDocumentBuf>,
     /// Of what is kept.
@@ -165,7 +167,7 @@ pub(super) fn shell_text(document: &Document) -> Result<String, CatalogError> {
 }
 
 impl Answers {
-    pub(super) fn up_to(limit: usize, order: &Order) -> Self {
+    fn up_to(limit: usize, order: &Order) -> Self {
         Self {
             limit,
             kept: vec![],
@@ -178,16 +180,12 @@ impl Answers {
         }
     }
 
-    pub(super) fn has_more(&self) -> bool {
-        self.has_more
-    }
-
     /// One more than fits says whether there is another page.
-    pub(super) fn room(&self) -> i64 {
+    fn room(&self) -> i64 {
         i64::try_from(self.limit - self.kept.len()).map_or(i64::MAX, |left| left.saturating_add(1))
     }
 
-    pub(super) fn take(&mut self, answer: &RawDocument) -> ControlFlow<()> {
+    fn take(&mut self, answer: &RawDocument) -> ControlFlow<()> {
         if self.keys.is_next {
             self.keys.last = Some(answer.to_owned());
             self.keys.is_next = false;
@@ -205,10 +203,15 @@ impl Answers {
         ControlFlow::Continue(())
     }
 
-    fn page(self, order: &Order) -> Result<Page, CatalogError> {
-        if self.keys.is_next {
-            return Err(CatalogError::Malformed);
+    /// For the end of each cursor. The next one would start with what is taken for the key.
+    fn check_last_key(&self) -> Result<(), CatalogError> {
+        match self.keys.is_next {
+            true => Err(CatalogError::Malformed),
+            false => Ok(()),
         }
+    }
+
+    fn page(self, order: &Order) -> Result<Page, CatalogError> {
         let next = match self.kept.last() {
             Some(document) if self.has_more => {
                 let key = self.keys.last.as_deref();
@@ -291,8 +294,7 @@ mod tests {
             for answer in sent {
                 assert!(answers.take(answer).is_continue());
             }
-            let page = answers.page(&order);
-            assert_eq!(page.is_ok(), is_whole, "{page:?}");
+            assert_eq!(answers.check_last_key().is_ok(), is_whole, "{sent:?}");
         }
     }
 
