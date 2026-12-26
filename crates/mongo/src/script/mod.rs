@@ -27,7 +27,7 @@ mod writes;
 
 use std::sync::{Arc, atomic::Ordering};
 
-use datawicket_core::engine::{EngineError, RunEvent, RunHandle, RunRequest, RunSummary};
+use datawicket_core::engine::{EngineError, RunEvent, RunHandle, RunRequest, RunSummary, Stop};
 use datawicket_js::{Global, ScriptError, ScriptEvent, ScriptRequest};
 use mongodb::Client;
 use tokio::{
@@ -53,6 +53,7 @@ pub(crate) use statements::Reach;
 use crate::error::Failures;
 use database::{Database, can_be_chosen};
 use events::{EVENT_BUFFER, Events};
+use kill::OnServer;
 use operations::Operations;
 use raw_cursors::RawCursors;
 use results::Results;
@@ -172,7 +173,7 @@ impl Script {
             outcome = relay.until_finished() => outcome,
             never = self.watch(&sender) => never,
         };
-        self.run.end_on_server().await;
+        let on_server = self.run.end_on_server().await;
         self.run.close_raw_cursors().await;
         self.run.operations.close_all().await;
         let outcome = match outcome {
@@ -180,6 +181,7 @@ impl Script {
             outcome => outcome,
         };
         let outcome = outcome.map_err(|error| explain((error, &self.closed)));
+        let outcome = conclude((on_server, outcome));
         last_event.send(RunEvent::Finished(outcome.map(|()| RunSummary {
             returned: results.returned,
             truncated: results.truncated || self.run.truncated.load(Ordering::Relaxed),
@@ -237,6 +239,20 @@ fn explain((error, closed): (ScriptError, &CancellationToken)) -> EngineError {
         }
         ScriptError::TimedOut(limit) => EngineError::TimedOut(limit),
         ScriptError::StoppedByHost(error) => error,
+    }
+}
+
+/// What is known of a run once its script and its work on the server were ended.
+fn conclude((on_server, outcome): (OnServer, Result<(), EngineError>)) -> Result<(), EngineError> {
+    match (on_server, outcome) {
+        (OnServer::Ended, outcome) => outcome,
+        (OnServer::MayGoOn, Err(EngineError::Cancelled)) => {
+            Err(EngineError::StopUnconfirmed(Stop::Cancelled))
+        }
+        (OnServer::MayGoOn, Err(EngineError::TimedOut(limit))) => {
+            Err(EngineError::StopUnconfirmed(Stop::TimedOut(limit)))
+        }
+        (OnServer::MayGoOn, _) => Err(EngineError::Lost),
     }
 }
 

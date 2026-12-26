@@ -5,7 +5,10 @@ use std::{
 };
 
 use datawicket_core::engine::EngineError;
-use mongodb::{error::ErrorKind, event::sdam::SdamEvent};
+use mongodb::{
+    error::{ErrorKind, SYSTEM_OVERLOADED_ERROR},
+    event::sdam::SdamEvent,
+};
 
 /// The driver reports most failures as "no server found in time", so the reasons are collected
 /// on the side.
@@ -52,6 +55,14 @@ impl Failures {
         }
     }
 
+    /// For a command that may have reached the server, which may have done it then.
+    pub(crate) fn explain_command(&self, error: &mongodb::error::Error) -> EngineError {
+        match may_have_been_sent(error) {
+            true => EngineError::Lost,
+            false => self.explain(error),
+        }
+    }
+
     /// The driver's own words may hold host names, so they are never passed on.
     #[expect(
         clippy::wildcard_enum_match_arm,
@@ -93,6 +104,23 @@ impl Failures {
 
 pub(crate) fn malformed_answer() -> EngineError {
     EngineError::Driver("the server gave an answer the driver cannot use".to_owned())
+}
+
+/// Whether the connection broke, and not clearly before the command was on it. The driver marks
+/// most of what goes wrong while it connects, but not a sign-in, nor that connecting took too long,
+/// nor which commands a cleared pool cut off.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "the driver's list of kinds is open, and all others are answers or come before sending"
+)]
+fn may_have_been_sent(error: &mongodb::error::Error) -> bool {
+    match &*error.kind {
+        ErrorKind::Io(_) => {
+            !error.contains_label(SYSTEM_OVERLOADED_ERROR) && !is_certificate(error)
+        }
+        ErrorKind::ConnectionPoolCleared { .. } => true,
+        _ => false,
+    }
 }
 
 fn is_certificate(error: &mongodb::error::Error) -> bool {

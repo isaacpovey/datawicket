@@ -73,7 +73,7 @@ They live in [`crates/core`](../../crates/core) and [`crates/access`](../../crat
 2. For agents, the broker decides on those before running anything.
 3. `session.run` calls `gate.admit(&operation)` immediately before each operation reaches the server. Only the fixed commands in [02-security.md](02-security.md) skip it.
 4. Events go through a bounded channel (64 events, and 16 MB of decoded rows for Postgres), so a slow reader slows the server cursor instead of filling memory.
-5. The last event is always `Finished`.
+5. The last event is always `Finished`. A run that was stopped does not wait for its reader, so rows can be missing. Which operations started still arrives before `Finished`, because it says whether the run may have changed data.
 
 People and agents take the same path with different gates:
 
@@ -121,7 +121,7 @@ People and agents take the same path with different gates:
 - A page sorted by a field other than `_id` is sorted by a key that the server works out for each document. A filter's `$gt` only finds values of one type, so paging with it would skip every other type. The price is that no index helps: a page of a million documents takes about a second.
 
 - The code of a script runs in `datawicket-script`. Its database methods, such as `find`, run in the app, in `datawicket-mongo`. Each method builds the commands it needs: one, or several for a large `insertMany` or a `bulkWrite`. The label, the gate and the server all get those same documents, so there is no second description of the work that could be wrong. What the commands of one method do is one operation, with the highest of their labels.
-- Every command of a run carries a comment that is unique to it. When the run ends while the server still works on one of them, however it ends, that work is found by the comment and killed. Cursors that the script left open are closed. If the server does not stop within 5 seconds, or does not let us stop it, the connections are dropped.
+- Every command of a run carries a comment that is unique to it. When the run ends while the server still works on one of them, however it ends, that work is found by the comment and killed. Cursors that the script left open are closed. If the server does not stop within 5 seconds, or does not let us stop it, the connections are dropped and the run ends as `StopUnconfirmed`. A connection that breaks once a command may have been sent ends the run as `Lost`.
 - A preview is a script that we write from the parsed arguments. It runs read-only and through the gate, like any other script.
 - Edits use a transaction on a replica set or through `mongos`. A single server has none, so there `PartlySaved` says how many were saved. A delete or a replacement compares the whole document, but not how an equal number is written: a decimal `1.0` that became `1.00`, `0.0` that became `-0.0`, or an integer inside an object that became the same `double`.
 

@@ -5,7 +5,8 @@ use std::{
 
 use datawicket_core::{
     connection::ConnectionId,
-    engine::{EditRequest, EngineError, RunRequest},
+    engine::{EditRequest, EngineError, RunEvent, RunRequest},
+    operation::Risk,
 };
 use datawicket_store::{History, HistoryEntry, RunOutcome};
 use futures_util::FutureExt;
@@ -69,6 +70,28 @@ async fn a_run_that_succeeds_after_all_says_that_rows_are_missing() {
     soon(changes.recv()).await.unwrap();
     assert!(outcome(&mut events).await.unwrap().truncated);
     assert_eq!(entries(&world).await[0].outcome, RunOutcome::Succeeded);
+}
+
+/// Otherwise nobody could tell that this run may still change data.
+#[tokio::test]
+async fn a_reader_that_fell_behind_still_hears_that_a_change_started() {
+    let world = World::new().await;
+    let key = world.save(direct()).await;
+    let session = world.open(key).await.unwrap();
+    let flood = request("flood and change");
+    let cancel = flood.cancel.clone();
+    let mut events = run(&session, flood).await;
+    eventually(|| events.len() == 1).await;
+    let mut changes = world.store.changes();
+    cancel.cancel();
+    soon(changes.recv()).await.unwrap();
+    let mut started = vec![];
+    while let Some(event) = soon(events.recv()).await {
+        if let RunEvent::Started { operation, .. } = event {
+            started.push(operation.risk);
+        }
+    }
+    assert_eq!(started, [Risk::Read, Risk::Change]);
 }
 
 #[tokio::test]

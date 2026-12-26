@@ -138,6 +138,8 @@ struct Shown {
     /// Only when a script ran.
     script: Option<Script>,
     results: Results,
+    /// Whether anything started that is more than a plain read.
+    may_have_changed: bool,
     /// One for each statement. `None` when it returned no rows.
     grids: Vec<Option<Entity<Grid>>>,
     notices: ListState,
@@ -343,7 +345,11 @@ impl Console {
                 self.clear(cx);
                 self.connect_to((id, None), cx);
                 cx.emit(ContentChanged);
-                self.problem = was_stopped.then_some(changed);
+                // What an earlier change of the settings stopped may still be going, too.
+                let is_worth_saying = was_stopped || self.writes.may_still_happen();
+                if is_worth_saying {
+                    self.say(changed);
+                }
             }
             None => {
                 self.link = None;
@@ -351,6 +357,7 @@ impl Console {
                     .update(cx, |completion, cx| completion.suggest_from(None, cx));
                 self.clear(cx);
                 cx.emit(ContentChanged);
+                self.warn_of_connection_left();
             }
         }
     }
@@ -367,6 +374,7 @@ impl Console {
         self.clear(cx);
         self.connect_to((connection, None), cx);
         cx.emit(ContentChanged);
+        self.warn_of_connection_left();
         cx.notify();
     }
 
@@ -435,6 +443,19 @@ impl Console {
         self.access() == Some(Access::ReadOnly) && self.writes.are_running()
     }
 
+    /// Takes the place of what was said before, but not of what a run left open.
+    fn say(&mut self, problem: Problem) {
+        self.problem = Some(match self.writes.may_still_happen() {
+            true => problem.may_still_change_data(),
+            false => problem,
+        });
+    }
+
+    fn warn_of_connection_left(&mut self) {
+        let is_worth_saying = self.writes.may_still_happen();
+        self.problem = is_worth_saying.then(Problem::connection_left);
+    }
+
     fn toggle_access(&mut self, cx: &mut Context<Self>) {
         let Some(link) = &mut self.link else {
             return;
@@ -442,7 +463,7 @@ impl Console {
         link.access = link.access.toggled();
         self.unstarted = None;
         if link.access == Access::ReadOnly
-            && let Some(work) = &self.work
+            && let Some(work) = &mut self.work
             && work.may_write()
         {
             work.cancel();

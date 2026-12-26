@@ -3,7 +3,7 @@ use datawicket_runtime::ConnectionError;
 use datawicket_ui::Severity;
 use gpui::SharedString;
 
-use super::{export::ExportError, run_error::RunError, words::time_taken};
+use super::{export::ExportError, results::Ending, run_error::RunError, words::time_taken};
 
 /// The server writes some of this text, and laying out a lot of it would hold up the window.
 const MESSAGE_CHARACTERS: usize = 2_000;
@@ -54,6 +54,41 @@ impl Problem {
             "The run was stopped",
             "It was started in another database. Run it again for the one that is chosen now.",
         )
+    }
+
+    /// The tab went to another connection, or its own one was deleted.
+    pub fn connection_left() -> Self {
+        Self::needs_attention(
+            "The run was stopped",
+            "It was started on a connection that this tab is no longer on.",
+        )
+        .may_still_change_data()
+    }
+
+    pub fn may_still_change_data(self) -> Self {
+        self.adding(
+            "If the earlier run was changing data, that may have happened, or may still happen.",
+        )
+    }
+
+    /// About a run that may have changed data, and the one that waited for its end.
+    pub fn next_did_not_start(ending: &Ending) -> Self {
+        let before = match ending {
+            Ending::Finished(_) => "The one before it finished, and may have changed data.",
+            Ending::Cancelled | Ending::Failed(_) => {
+                "The one before it did not finish, and some of its changes may have been saved. \
+                 Look at the data first."
+            }
+        };
+        let refused = Self::needs_attention("The next run did not start", before)
+            .adding("Press Run again if you still want it.");
+        match ending {
+            // Last, because it can be long.
+            Ending::Failed(error) => {
+                refused.adding(&format!("Its error: {}", Self::of_run(error).message))
+            }
+            Ending::Finished(_) | Ending::Cancelled => refused,
+        }
     }
 
     /// The worker behind the tab stopped without an answer.
@@ -125,6 +160,13 @@ impl Problem {
             | ExportError::Incomplete => sentence(&error.to_string()),
         };
         Self::failed("Export failed", message)
+    }
+
+    fn adding(self, sentence: &str) -> Self {
+        Self {
+            message: format!("{} {sentence}", self.message).into(),
+            ..self
+        }
     }
 
     fn titled(self, title: &'static str) -> Self {

@@ -13,6 +13,19 @@ pub enum RunError {
     NoAnswer,
 }
 
+impl RunError {
+    /// Whether the server may still be at work.
+    pub fn leaves_open(&self) -> bool {
+        matches!(
+            self,
+            Self::NoAnswer
+                | Self::Connection(ConnectionError::Engine(
+                    EngineError::Lost | EngineError::StopUnconfirmed(_)
+                ))
+        )
+    }
+}
+
 impl From<EngineError> for RunError {
     fn from(error: EngineError) -> Self {
         Self::Connection(error.into())

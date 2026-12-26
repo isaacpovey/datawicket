@@ -1,7 +1,9 @@
 mod access;
 mod aws;
 mod fields;
+mod on_mongo;
 mod on_postgres;
+mod run_again;
 mod scripts;
 mod suggestions;
 
@@ -129,6 +131,18 @@ impl Open<'_> {
     fn switch_to(&mut self, connection: ConnectionId) {
         self.console
             .update(self.cx, |console, cx| console.switch_to(connection, cx));
+    }
+
+    /// The first one.
+    #[track_caller]
+    fn delete_connection(&mut self) {
+        let saved = ConnectionStore::new(self.world.store.clone());
+        let deleting = saved.delete(self.world.connections[0].id);
+        self.world.block_on(deleting).unwrap();
+        let console = self.console.clone();
+        wait_until(self.cx, |cx| {
+            console.read_with(cx, |console, cx| console.connection(cx).is_none())
+        });
     }
 
     /// Of the first connection.
@@ -414,14 +428,8 @@ fn closing_reads_only_the_start_of_a_blank_text(cx: &mut TestAppContext) {
 fn a_tab_whose_connection_was_deleted_keeps_its_text(cx: &mut TestAppContext) {
     let world = World::new(&[Environment::Development]);
     let mut open = open(&world, "select 1", cx);
-    let saved = ConnectionStore::new(world.store.clone());
-    world
-        .block_on(saved.delete(world.connections[0].id))
-        .unwrap();
+    open.delete_connection();
     let console = open.console.clone();
-    wait_until(open.cx, |cx| {
-        console.read_with(cx, |console, cx| console.connection(cx).is_none())
-    });
     open.console.update_in(open.cx, |console, window, cx| {
         console.run(Scope::Statement, (window, cx))
     });

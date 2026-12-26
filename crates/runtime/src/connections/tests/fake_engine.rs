@@ -222,6 +222,13 @@ fn operation(source: &str) -> Operation {
     }
 }
 
+fn started((index, source): (usize, &str)) -> RunEvent {
+    RunEvent::Started {
+        index,
+        operation: operation(source),
+    }
+}
+
 async fn send_forever(events: &mpsc::Sender<RunEvent>) {
     while events.send(RunEvent::Rows(vec![])).await.is_ok() {}
 }
@@ -231,6 +238,13 @@ impl FakeSession {
         tokio::select! {
             () = request.cancel.cancelled() => {}
             () = self.closed.cancelled() => {}
+        }
+    }
+
+    async fn flood(&self, request: &RunRequest, events: &mpsc::Sender<RunEvent>) {
+        tokio::select! {
+            () = self.stopped(request) => {}
+            () = send_forever(events) => {}
         }
     }
 
@@ -261,11 +275,7 @@ impl FakeSession {
             return Some(Err(refusal.into()));
         }
         self.sent.lock().unwrap().push(request.source.clone());
-        let started = RunEvent::Started {
-            index: 0,
-            operation,
-        };
-        events.send(started).await.ok();
+        events.send(started((0, &request.source))).await.ok();
         match request.source.as_str() {
             "rows" => {
                 let rows = vec![vec![Value::Text("secret".to_owned())]; 3];
@@ -280,17 +290,16 @@ impl FakeSession {
                 return Some(Err(EngineError::StopUnconfirmed(Stop::Cancelled)));
             }
             "flood" => {
-                tokio::select! {
-                    () = self.stopped(request) => {}
-                    () = send_forever(events) => {}
-                }
+                self.flood(request, events).await;
                 return Some(Err(EngineError::Cancelled));
             }
             "flood until it is done" => {
-                tokio::select! {
-                    () = self.stopped(request) => {}
-                    () = send_forever(events) => {}
-                }
+                self.flood(request, events).await;
+            }
+            "flood and change" => {
+                self.flood(request, events).await;
+                events.send(started((1, "change"))).await.ok();
+                return Some(Err(EngineError::StopUnconfirmed(Stop::Cancelled)));
             }
             "deaf" => std::future::pending().await,
             "fail" => {

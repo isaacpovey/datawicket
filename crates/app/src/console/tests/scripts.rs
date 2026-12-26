@@ -50,7 +50,7 @@ impl Open<'_> {
         self.cx.update(|_, cx| console.content(cx).database)
     }
 
-    fn choose_database(&mut self, name: &str) {
+    pub(super) fn choose_database(&mut self, name: &str) {
         self.console.update(self.cx, |console, cx| {
             console.choose_database(name.to_owned(), cx);
         });

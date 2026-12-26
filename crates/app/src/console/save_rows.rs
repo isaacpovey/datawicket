@@ -32,12 +32,16 @@ struct Origin {
 type Written = Result<Result<u64, ExportError>, RecvError>;
 
 impl Console {
-    /// Asks where to, then runs what is on screen again and writes everything it gives back.
+    /// Asks where to, then runs what is on screen again and writes everything it gives back. Not
+    /// while a run may change data, whose end would go unseen.
     pub(super) fn export(
         &mut self,
         (format, subject): (&'static dyn RowFormat, Subject),
         (window, cx): (&mut Window, &mut Context<Self>),
     ) {
+        if self.work.as_ref().is_some_and(Work::may_write) {
+            return;
+        }
         let Some(origin) = self.origin_on_screen() else {
             return;
         };
@@ -78,6 +82,10 @@ impl Console {
     }
 
     fn write_file(&mut self, (target, origin): (Target, Origin), cx: &mut Context<Self>) {
+        // Somebody pressed Run while the folder was chosen.
+        if self.work.as_ref().is_some_and(Work::may_write) {
+            return;
+        }
         let Origin {
             source,
             database,
@@ -86,7 +94,7 @@ impl Console {
         self.end_work(cx);
         let link = self.link.as_ref();
         let Some(link) = link.filter(|link| is_same_place(&link.connection, &connection)) else {
-            self.problem = Some(Problem::other_connection());
+            self.say(Problem::other_connection());
             return cx.notify();
         };
         let cancel = link.runner.cancellation();
@@ -134,8 +142,8 @@ impl Console {
                 self.exported = Some(format!("Exported {} to {name}", count(rows, noun)));
             }
             Ok(Err(_)) if was_cancelled => {}
-            Ok(Err(error)) => self.problem = Some(Problem::of_export(&error)),
-            Err(_) => self.problem = Some(Problem::no_answer()),
+            Ok(Err(error)) => self.say(Problem::of_export(&error)),
+            Err(_) => self.say(Problem::no_answer()),
         }
         cx.notify();
     }

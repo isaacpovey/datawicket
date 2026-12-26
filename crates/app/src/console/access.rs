@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{mem, sync::Arc};
 
 use datawicket_core::{
     connection::{Connection, Environment, TabId},
@@ -85,29 +85,63 @@ pub fn is_same_place(one: &Connection, other: &Connection) -> bool {
 
 /// Counts the runs of one tab that may change data and have not ended on the server.
 #[derive(Clone, Default)]
-pub struct Writes(watch::Sender<usize>);
+pub struct Writes(watch::Sender<Pending>);
+
+#[derive(Debug, Default)]
+pub struct Pending {
+    running: usize,
+    /// One ended, and nobody knows or heard how.
+    has_unknown: bool,
+}
 
 /// One of them, until it is dropped.
-pub struct Write(watch::Sender<usize>);
+#[derive(Debug)]
+pub struct Write {
+    pending: watch::Sender<Pending>,
+    is_settled: bool,
+}
 
 impl Writes {
     pub fn start(&self) -> Write {
-        self.0.send_modify(|count| *count += 1);
-        Write(self.0.clone())
+        self.0.send_modify(|pending| pending.running += 1);
+        Write {
+            pending: self.0.clone(),
+            is_settled: false,
+        }
     }
 
     pub fn are_running(&self) -> bool {
-        *self.0.borrow() > 0
+        self.0.borrow().running > 0
     }
 
-    pub fn changes(&self) -> watch::Receiver<usize> {
+    pub fn may_still_happen(&self) -> bool {
+        self.are_running() || self.0.borrow().has_unknown
+    }
+
+    /// For a person who saw what there was to say about those that ended, and ran something new.
+    pub fn forget_unknown(&self) {
+        self.0
+            .send_if_modified(|pending| mem::take(&mut pending.has_unknown));
+    }
+
+    pub fn changes(&self) -> watch::Receiver<Pending> {
         self.0.subscribe()
+    }
+}
+
+impl Write {
+    /// For whoever knows what became of it.
+    pub fn settle(mut self) {
+        self.is_settled = true;
     }
 }
 
 impl Drop for Write {
     fn drop(&mut self) {
-        self.0.send_modify(|count| *count -= 1);
+        self.pending.send_modify(|pending| {
+            pending.running -= 1;
+            pending.has_unknown |= !self.is_settled;
+        });
     }
 }
 

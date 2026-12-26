@@ -15,7 +15,7 @@ use datawicket_core::{
     engine::{
         Column, ConnectRequest, DatabaseChoice, EditRequest, Engine, EngineDescriptor, EngineError,
         IamRegion, Language, ParsedUrl, Prepared, Preview, PreviewRequest, Returned, Returns,
-        RunEvent, RunHandle, RunRequest, RunSummary, ServerInfo, Session, SpecError,
+        RunEvent, RunHandle, RunRequest, RunSummary, ServerInfo, Session, SpecError, Stop,
     },
     operation::{Operation, Risk, Trait},
     value::Value,
@@ -81,7 +81,7 @@ impl FakeDatabase {
     }
 
     async fn stop(&self, statement: &str) -> EngineError {
-        if statement == "linger" {
+        if matches!(statement, "linger" | "dawdle") {
             self.while_slow().await;
         }
         *self.cancelled.lock().unwrap() += 1;
@@ -183,7 +183,7 @@ fn operation(source: &str) -> Operation {
         source: source.to_owned(),
         risk: match source.split(' ').next() {
             Some("drop") => Risk::High,
-            Some("update" | "linger" | "call") => Risk::Change,
+            Some("update" | "linger" | "call" | "insist" | "ignore" | "spoil") => Risk::Change,
             _ => Risk::Read,
         },
         objects: vec![],
@@ -306,18 +306,33 @@ async fn end_early(
     (source, start): (&str, usize),
 ) -> Result<(), EngineError> {
     match source.split(' ').next() {
-        Some("fail") => Err(EngineError::Query {
-            message: "no such column".to_owned(),
-            code: Some("42703".to_owned()),
-            position: Some(start + "fail ".len()),
-        }),
+        Some(word @ ("fail" | "spoil")) => {
+            if word == "spoil" {
+                request.cancel.cancelled().await;
+            }
+            Err(EngineError::Query {
+                message: "no such column".to_owned(),
+                code: Some("42703".to_owned()),
+                position: Some(start + "fail ".len()),
+            })
+        }
         Some("hold") => {
             database.while_slow().await;
             Ok(())
         }
-        Some(word @ ("wait" | "linger")) => {
+        Some(word @ ("wait" | "linger" | "dawdle")) => {
             request.cancel.cancelled().await;
             Err(database.stop(word).await)
+        }
+        // Too late to stop it.
+        Some("insist") => {
+            request.cancel.cancelled().await;
+            Ok(())
+        }
+        // One of them reads.
+        Some("ignore" | "ignored") => {
+            request.cancel.cancelled().await;
+            Err(EngineError::StopUnconfirmed(Stop::Cancelled))
         }
         _ => Ok(()),
     }

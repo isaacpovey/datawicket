@@ -11,7 +11,8 @@
 - Run the statement under the cursor, the selection, or everything. The button names the environment on production.
 - With writes on, every change on production asks once, showing the summary. For a High risk one the question also says why it is High.
 - Taking writes away stops every run that may write. The pill says "Stopping writes" until the last of them has ended, and only then "Read only".
-- A run belongs to the connection as it was when the run was planned. When its server, user or environment changes, the run stops, the pill goes back to where it starts for that environment, and rows already shown cannot be exported. A new name or folder changes nothing.
+- Pressing Run cancels the run before. If that one may write, the tab follows it to its end. When it started nothing but plain reads, what was asked for last starts then, once. After anything else it does not start, however the first one ended, and Run has to be pressed again: running a change twice can change the data twice, and no engine knows for sure what a change left behind. The message says so, and to look at the data first unless the run finished.
+- A run belongs to the connection as it was when the run was planned. When its server, user or environment changes, the run stops, the pill goes back to where it starts for that environment, and rows already shown cannot be exported. A new name or folder changes nothing. The switch does not wait for the server. While it has not confirmed the stop, the message says that the run may still change data. The same goes for choosing another database, moving the tab to another connection and deleting the connection, and for a run whose end left that open. The warning stays until a new run has started something.
 - While running: time so far, rows so far, Cancel.
 - Errors show below the editor and underline the position.
 - Several statements give several result tabs, up to 50. Statements after those still run and their rows are counted, and the console says that only the first results are shown. Notices have their own tab.
@@ -22,7 +23,7 @@
 - Column widths come from the first 100 rows and can be dragged. Headers show the type.
 - `null` is dim and italic, so it differs from the text "null". Long values are cut; `Space` opens the row in the details panel, with JSON formatted and up to 10,000 characters of each value. Copying a cell gives all of it.
 - Select cells, rows, columns and ranges. Copy as tab-separated, CSV, JSON or SQL `insert`.
-- Export to a file streams from the database again rather than from the grid, so it is not cut by the row limit. It always runs read only. The file appears once it is complete. Until then its rows are in a file beside it that only its owner can read, which goes away when the export fails or the app quits.
+- Export to a file streams from the database again rather than from the grid, so it is not cut by the row limit. It always runs read only. It does not start while a run may change data, because it takes the place of that run and its end. The file appears once it is complete. Until then its rows are in a file beside it that only its owner can read, which goes away when the export fails or the app quits.
 - Table and JSON views.
 
 ## Done when

@@ -18,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     Console, FORMATS, Page, Shown,
-    access::{Access, Run},
+    access::{Access, Run, Write},
     problem::Problem,
     question::Question,
     results::{Ending, Results},
@@ -108,12 +108,20 @@ impl From<RunError> for NotRun {
 }
 
 impl Console {
-    /// Cancels a run that is still going. An export can take minutes, so only Cancel ends one.
+    /// Cancels a run that is still going, and waits for its end if it may change data. An export
+    /// can take minutes, so only Cancel ends one.
     pub fn run(&mut self, scope: Scope, (window, cx): (&mut Window, &mut Context<Self>)) {
         if self.work.as_ref().is_some_and(Work::is_export) {
             return;
         }
-        self.run_asked(self.asked(scope, cx), (window, cx));
+        let asked = self.asked(scope, cx);
+        match self.work.as_mut().filter(|work| work.may_write()) {
+            Some(work) => {
+                work.make_way_for(asked);
+                cx.notify();
+            }
+            None => self.run_asked(asked, (window, cx)),
+        }
     }
 
     pub(super) fn run_asked(
@@ -131,7 +139,9 @@ impl Console {
             let ended = follow(&console, plan, cx).await;
             // The tab was closed.
             console
-                .update(cx, |console, cx| console.end_run(ended, cx))
+                .update_in(cx, |console, window, cx| {
+                    console.end_run(ended, (window, cx))
+                })
                 .unwrap_or(());
         });
         let start = Start {
@@ -178,8 +188,8 @@ impl Console {
         })
     }
 
-    pub(super) fn cancel(&self, cx: &mut Context<Self>) {
-        if let Some(work) = &self.work {
+    pub(super) fn cancel(&mut self, cx: &mut Context<Self>) {
+        if let Some(work) = &mut self.work {
             work.cancel();
             cx.notify();
         }
@@ -188,7 +198,10 @@ impl Console {
     /// Makes room for other work, and leaves the results it gave on screen.
     pub(super) fn end_work(&mut self, cx: &mut App) {
         self.work = None;
-        self.problem = None;
+        // A warning stays until something new has started.
+        if !self.writes.may_still_happen() {
+            self.problem = None;
+        }
         self.unstarted = None;
         self.exported = None;
         if let Some(shown) = &mut self.shown
@@ -211,6 +224,7 @@ impl Console {
         match update {
             Update::Event(event) => self.take_event((event, ran), (window, cx)),
             Update::Failed(error) => self.shown_run(ran, cx).results.ending = Some(error.into()),
+            Update::Ended(_) => {}
         }
         cx.notify();
     }
@@ -221,13 +235,18 @@ impl Console {
         (window, cx): (&mut Window, &mut Context<Self>),
     ) {
         self.unstarted = None;
-        if let RunEvent::Started { operation, .. } = &event
-            && may_change_names((operation, ran.returns))
-        {
-            self.stale = Stale::Everything;
+        if let RunEvent::Started { operation, .. } = &event {
+            self.problem = None;
+            self.writes.forget_unknown();
+            if may_change_names((operation, ran.returns)) {
+                self.stale = Stale::Everything;
+            }
         }
         let (layout, documents_as) = (self.layout, self.documents_as);
         let shown = self.shown_run(ran, cx);
+        if let RunEvent::Started { operation, .. } = &event {
+            shown.may_have_changed |= !operation.is_plain_read();
+        }
         let event = match &mut shown.script {
             Some(script) => script.take(event, (documents_as, cx)),
             None => Some(event),
@@ -274,6 +293,7 @@ impl Console {
                 source: Arc::clone(&ran.source),
                 script,
                 results: Results::default(),
+                may_have_changed: false,
                 grids: vec![],
                 notices: ListState::new(0, ListAlignment::Top, px(200.)),
                 page,
@@ -284,13 +304,23 @@ impl Console {
         })
     }
 
-    fn end_run(&mut self, ended: Result<Ran, NotRun>, cx: &mut Context<Self>) {
-        self.work = None;
+    fn end_run(
+        &mut self,
+        ended: Result<(Ran, Option<Write>), NotRun>,
+        (window, cx): (&mut Window, &mut Context<Self>),
+    ) {
+        let waiting = self.work.take().and_then(Work::into_next);
         self.refresh_names(cx);
-        match ended {
-            Ok(ran) => self.show_ending(&ran, cx),
-            Err(NotRun::Declined) => {}
-            Err(NotRun::Problem(problem)) => self.problem = Some(problem),
+        let next = match ended {
+            Ok((ran, write)) => self.finish((&ran, write, waiting), cx),
+            Err(NotRun::Declined) => waiting,
+            Err(NotRun::Problem(problem)) => {
+                self.say(problem);
+                waiting
+            }
+        };
+        if let Some(next) = next {
+            self.run_asked(next, (window, cx));
         }
         cx.notify();
     }
@@ -303,24 +333,51 @@ impl Console {
         link.names.update(cx, |names, cx| names.refresh(stale, cx));
     }
 
-    fn show_ending(&mut self, ran: &Ran, cx: &mut Context<Self>) {
+    /// Gives back the run that waited if it may start. After a change it may not: it could change
+    /// the same data again, and only the person can see what the first one did.
+    fn finish(
+        &mut self,
+        (ran, write, mut waiting): (&Ran, Option<Write>, Option<Asked>),
+        cx: &mut Context<Self>,
+    ) -> Option<Asked> {
         let shown = self.shown_run(ran, cx);
-        shown.finished = Some(Instant::now());
-        let error = match shown.results.end() {
+        let ending = shown.results.end();
+        let may_have_changed =
+            shown.may_have_changed || matches!(ending, Ending::Failed(RunError::NoAnswer));
+        let held_up = waiting.take_if(|_| may_have_changed);
+        let is_settled = match &ending {
+            _ if !may_have_changed => true,
+            Ending::Finished(_) => true,
+            _ if held_up.is_some() => false,
+            Ending::Cancelled => true,
+            Ending::Failed(error) => !error.leaves_open(),
+        };
+        if let Some(write) = write.filter(|_| is_settled) {
+            write.settle();
+        }
+        let refused = held_up.map(|_| Problem::next_did_not_start(&ending));
+        self.show_ending((ran, ending), cx);
+        if refused.is_some() {
+            self.problem = refused;
+        }
+        waiting
+    }
+
+    fn show_ending(&mut self, (ran, ending): (&Ran, Ending), cx: &mut Context<Self>) {
+        let error = match ending {
             Ending::Finished(_) | Ending::Cancelled => None,
             Ending::Failed(error) => Some(error),
         };
         let problem = error.as_ref().map(Problem::of_run);
-        match &shown.script {
-            Some(script) => {
-                script.end(cx);
-                shown.failure.clone_from(&problem);
-                shown.page = shown.page_at_end();
-            }
-            None => {
-                shown.page = shown.page_at_end();
-                self.problem.clone_from(&problem);
-            }
+        let shown = self.shown_run(ran, cx);
+        shown.finished = Some(Instant::now());
+        if let Some(script) = &shown.script {
+            script.end(cx);
+            shown.failure.clone_from(&problem);
+        }
+        shown.page = shown.page_at_end();
+        if shown.script.is_none() && problem.is_some() {
+            self.problem.clone_from(&problem);
         }
         if let (Some(error), Some(problem)) = (error, problem) {
             self.underline_failed((&error, ran, &problem.message), cx);
@@ -388,7 +445,7 @@ async fn follow(
     console: &WeakEntity<Console>,
     plan: Plan,
     cx: &mut AsyncWindowContext,
-) -> Result<Ran, NotRun> {
+) -> Result<(Ran, Option<Write>), NotRun> {
     let cancel = plan.cancel.clone();
     let source = cancel
         .run_until_cancelled(agree_on_source((console, &plan), cx))
@@ -415,13 +472,16 @@ async fn follow(
         runner.run(plan.access, run)
     })?;
     while let Some(update) = updates.recv().await {
+        if let Update::Ended(write) = update {
+            return Ok((ran, Some(write)));
+        }
         console
             .update_in(cx, |console, window, cx| {
                 console.take((update, &ran), (window, cx));
             })
             .or(Err(NotRun::Declined))?;
     }
-    Ok(ran)
+    Ok((ran, None))
 }
 
 async fn agree_on_source(

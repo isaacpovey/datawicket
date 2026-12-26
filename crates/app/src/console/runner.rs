@@ -10,7 +10,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use super::{
-    access::{Access, Run, Writes, is_same_place},
+    access::{Access, Run, Write, Writes, is_same_place},
     export::{ExportError, Target},
     question::{Dangers, dangers},
     run_error::RunError,
@@ -36,6 +36,8 @@ pub enum Update {
     Event(RunEvent),
     /// The run did not start. The last update.
     Failed(RunError),
+    /// The last update of a run that could write, for whoever reads how it ended.
+    Ended(Write),
 }
 
 pub struct Export {
@@ -204,20 +206,28 @@ impl Worker {
     async fn start(
         &mut self,
         (access, run): (Access, Run),
-    ) -> Result<mpsc::Receiver<RunEvent>, RunError> {
+    ) -> Result<(Option<Write>, mpsc::Receiver<RunEvent>), RunError> {
         let session = self.session(&run.cancel).await?;
-        Ok(session.run(access.request(self.tab, run)).await?.events)
+        // Counted before the engine looks at `cancel`. Whoever cancels and then finds nothing
+        // counted knows that nothing will be sent.
+        let write = (access == Access::Writable).then(|| self.writes.start());
+        match session.run(access.request(self.tab, run)).await {
+            Ok(started) => Ok((write, started.events)),
+            Err(error) => {
+                if let Some(write) = write {
+                    write.settle();
+                }
+                Err(error.into())
+            }
+        }
     }
 
     /// Reads every event, also when nobody looks at them any more. The next run in this tab
     /// cannot start before that.
     async fn run(&mut self, (access, run): (Access, Run), updates: mpsc::Sender<Update>) {
-        // Counted before the engine looks at `cancel`. Whoever cancels and then finds nothing
-        // counted knows that nothing will be sent.
-        let _write = (access == Access::Writable).then(|| self.writes.start());
         let cancel = run.cancel.clone();
-        let mut events = match self.start((access, run)).await {
-            Ok(events) => events,
+        let (write, mut events) = match self.start((access, run)).await {
+            Ok(started) => started,
             Err(error) => {
                 // The tab moved on.
                 return updates.send(Update::Failed(error)).await.unwrap_or(());
@@ -229,6 +239,10 @@ impl Worker {
             if !matches!(self.alive.run_until_cancelled(sent).await, Some(Ok(()))) {
                 cancel.cancel();
             }
+        }
+        if let Some(write) = write {
+            let sent = updates.send(Update::Ended(write));
+            drop(self.alive.run_until_cancelled(sent).await);
         }
     }
 
@@ -253,7 +267,7 @@ impl Worker {
     /// exporting what an `insert … returning` returned does not insert it twice.
     async fn export(&mut self, export: Export) -> Result<u64, ExportError> {
         let cancel = export.run.cancel.clone();
-        let mut events = self.start((Access::ReadOnly, export.run)).await?;
+        let (_, mut events) = self.start((Access::ReadOnly, export.run)).await?;
         let source = (&mut events, &export.progress);
         let written = export.target.write(source, &cancel).await;
         if written.is_err() {
