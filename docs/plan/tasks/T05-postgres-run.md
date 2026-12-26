@@ -26,7 +26,7 @@ Implement `Engine` and the connecting and running half of `Session`.
 - Read rows as text through a portal, with SQL `fetch` in batches of 500, up to the row or byte limit. The driver only reads portals in binary, which some types do not have. Set `truncated` when there was more.
 - Decode every type in the dbflux list to `Value`. Unknown types keep the server's text and become `Tagged`.
 - `numeric` stays text. `infinity` dates and years past 9999 become `Tagged`, not an error.
-- Cancel sends a real cancel request over the same TLS and tunnel settings. The tab's connection works afterwards.
+- Cancel sends a real cancel request over the same TLS and tunnel settings. It then waits until the server hangs up, for at most 2 s, because a cancel that is still on its way could stop the next statement. The tab's connection works afterwards.
 - Server errors keep the message, SQLSTATE and position. Turn Postgres's character position into a byte offset.
 - `raise notice` becomes `RunEvent::Notice`.
 - Known limit: a query with no columns, such as `select from t`, reports an affected count instead of empty rows.

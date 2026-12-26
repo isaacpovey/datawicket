@@ -56,7 +56,7 @@ impl Console {
         }
     }
 
-    async fn sees(&self, (condition, expected): (&str, i64)) {
+    pub async fn sees(&self, (condition, expected): (&str, i64)) {
         let count = format!("select count(*) from pg_stat_activity where {condition}");
         let reached = async {
             while self.value(&count).await != Value::Int64(expected) {

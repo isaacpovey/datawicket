@@ -8,6 +8,7 @@ mod generated;
 mod ignored_cancel;
 mod in_session;
 mod labels;
+mod late_cancel;
 mod memory;
 mod notices;
 mod preview;
