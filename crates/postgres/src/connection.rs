@@ -211,7 +211,7 @@ impl Connection {
         let driver = self.link.driver.as_ref().map(JoinHandle::abort_handle);
         let stopped = async {
             // Without the cancel, the statement runs until it ends by itself.
-            self.link.cancel_statement().await.unwrap_or(());
+            drop(self.link.canceller.send().await);
             self.close().await;
         };
         if timeout(CONNECT_TIMEOUT, stopped).await.is_err()

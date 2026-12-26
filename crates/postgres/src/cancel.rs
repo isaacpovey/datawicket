@@ -36,7 +36,7 @@ impl Canceller {
     /// The server hangs up once it has told the statement to stop. Before that, the cancel could
     /// still hit the next one.
     pub(crate) async fn cancel(&self) -> Result<(), PostgresError> {
-        let Ok(Ok(mut socket)) = timeout(CONNECT_TIMEOUT, self.ask()).await else {
+        let Ok(Ok(mut socket)) = timeout(CONNECT_TIMEOUT, self.send()).await else {
             return Err(PostgresError::Unresponsive);
         };
         // However this ends, the request was sent.
@@ -45,7 +45,7 @@ impl Canceller {
     }
 
     /// The driver drops the socket it gets, so this gives back a second handle.
-    async fn ask(&self) -> io::Result<TcpStream> {
+    pub(crate) async fn send(&self) -> io::Result<TcpStream> {
         let socket = TcpStream::connect(self.server).await?.into_std()?;
         socket.set_nodelay(true)?;
         let second = TcpStream::from_std(socket.try_clone()?)?;

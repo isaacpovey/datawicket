@@ -18,16 +18,21 @@ on_each_version!(
     the_next_statement_waits_for_the_cancel,
     the_next_statement_waits_for_the_cancel_over_tls,
     a_cancel_that_never_ends,
+    a_cancel_that_comes_too_late,
     a_cancel_that_cannot_be_sent,
 );
 
 /// Far less than the client waits for a hang up.
 const HELD_BACK: Duration = Duration::from_millis(500);
 const SLEEP: &str = "select pg_sleep(60)";
+const NAP: &str = "select pg_sleep(3)";
 const CONNECTION: &str = "select pg_backend_pid()";
 
-async fn asleep((server, console): (&Server, &Console)) -> (RunHandle, CancellationToken) {
-    let started = console.start(SLEEP).await;
+async fn asleep(
+    (server, console): (&Server, &Console),
+    source: &str,
+) -> (RunHandle, CancellationToken) {
+    let started = console.start(source).await;
     let watcher = Console::open(server).await;
     watcher.sees(("wait_event = 'PgSleep'", 1)).await;
     started
@@ -36,7 +41,7 @@ async fn asleep((server, console): (&Server, &Console)) -> (RunHandle, Cancellat
 async fn check((server, relay): (&Server, &Relay), request: ConnectRequest) {
     let console = Console::connect(request).await.unwrap();
     let before = console.value(CONNECTION).await;
-    let (sleeping, cancel) = asleep((server, &console)).await;
+    let (sleeping, cancel) = asleep((server, &console), SLEEP).await;
     let (next, _) = console.start(CONNECTION).await;
     cancel.cancel();
     relay.holds_a_hang_up().await;
@@ -67,7 +72,7 @@ async fn a_cancel_that_never_ends(server: Server) {
     let relay = Relay::before((&server, Silent::AtHangUp)).await;
     let console = relay.console(&server).await;
     let before = console.value(CONNECTION).await;
-    let (sleeping, cancel) = asleep((&server, &console)).await;
+    let (sleeping, cancel) = asleep((&server, &console), SLEEP).await;
     cancel.cancel();
     relay.holds_a_hang_up().await;
     let sleeping = timeout(Duration::from_secs(30), Outcome::of(sleeping)).await;
@@ -75,11 +80,22 @@ async fn a_cancel_that_never_ends(server: Server) {
     assert_eq!(console.value(CONNECTION).await, before);
 }
 
+async fn a_cancel_that_comes_too_late(server: Server) {
+    let relay = Relay::before((&server, Silent::Never)).await;
+    let console = relay.console(&server).await;
+    let before = console.value(CONNECTION).await;
+    let (napping, cancel) = asleep((&server, &console), NAP).await;
+    cancel.cancel();
+    let napping = Outcome::of(napping).await;
+    assert_eq!(napping.result, Err(EngineError::Cancelled));
+    assert_eq!(console.value(CONNECTION).await, before);
+}
+
 async fn a_cancel_that_cannot_be_sent(server: Server) {
     let relay = Relay::before((&server, Silent::Never)).await;
     let console = relay.console(&server).await;
     console.setup("select 1").await;
-    let (sleeping, cancel) = asleep((&server, &console)).await;
+    let (sleeping, cancel) = asleep((&server, &console), SLEEP).await;
     relay.stop_listening().await;
     cancel.cancel();
     let sleeping = Outcome::of(sleeping).await;
