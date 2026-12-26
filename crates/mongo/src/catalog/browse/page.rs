@@ -1,3 +1,5 @@
+mod by_index;
+
 use std::ops::ControlFlow;
 
 use datawicket_core::{
@@ -7,7 +9,7 @@ use datawicket_core::{
     operation::{Operation, Trait},
     value::Value,
 };
-use mongodb::bson::{Document, RawDocument, RawDocumentBuf, doc};
+use mongodb::bson::{Document, RawDocument, RawDocumentBuf};
 
 use super::{
     filter,
@@ -18,12 +20,13 @@ use crate::{
         Catalog,
         error::CatalogError,
         namespace::{CollectionKind, Namespace},
-        read::{Command, Reader},
+        read::Reader,
         view::{JavaScript, javascript},
     },
     script::{Label, filter_label},
     value::{plain_name, to_shell_text, to_value},
 };
+use by_index::PageReader;
 
 /// Room for the largest document. Decoded, small values take several times as much.
 const MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -70,28 +73,18 @@ impl Catalog {
         let operation = self.operation(&reading, javascript(reader, &namespace, kind).await?)?;
         gate.admit(&operation).await?;
 
-        let Reading { filter, order, .. } = reading;
-        // One more says whether there is another page
-        let rows = i64::from(request.limit.get()) + 1;
-        let pipeline: Vec<_> = [doc! { "$match": filter }]
-            .into_iter()
-            .chain(order.stages(start, rows))
-            .collect();
-        let document = doc! {
-            "aggregate": &namespace.collection,
-            "pipeline": pipeline,
-            "cursor": { "batchSize": if order.sends_keys() { 2 * rows } else { rows } },
+        let page = PageReader {
+            reader,
+            namespace: &namespace,
+            filter: &reading.filter,
+            order: &reading.order,
+            start: &start,
+            limit: usize::try_from(request.limit.get()).unwrap_or(usize::MAX),
         };
-        let command = Command {
-            database: &namespace.database,
-            document,
-        };
-        let limit = usize::try_from(request.limit.get()).unwrap_or(usize::MAX);
-        let mut answers = Answers::up_to(limit, &order);
-        reader.each(command, |answer| answers.take(answer)).await?;
+        let answers = page.answers().await?;
         Ok(Page {
             order_at_first: order_at_first(kind),
-            ..answers.page(&order)?
+            ..answers.page(&reading.order)?
         })
     }
 
@@ -187,6 +180,11 @@ impl Answers {
         }
     }
 
+    /// One more than fits says whether there is another page.
+    fn room(&self) -> i64 {
+        i64::try_from(self.limit - self.kept.len()).map_or(i64::MAX, |left| left.saturating_add(1))
+    }
+
     fn take(&mut self, answer: &RawDocument) -> ControlFlow<()> {
         if self.keys.is_next {
             self.keys.last = Some(answer.to_owned());
@@ -205,10 +203,15 @@ impl Answers {
         ControlFlow::Continue(())
     }
 
-    fn page(self, order: &Order) -> Result<Page, CatalogError> {
-        if self.keys.is_next {
-            return Err(CatalogError::Malformed);
+    /// For the end of each cursor. The next one would start with what is taken for the key.
+    fn check_last_key(&self) -> Result<(), CatalogError> {
+        match self.keys.is_next {
+            true => Err(CatalogError::Malformed),
+            false => Ok(()),
         }
+    }
+
+    fn page(self, order: &Order) -> Result<Page, CatalogError> {
         let next = match self.kept.last() {
             Some(document) if self.has_more => {
                 let key = self.keys.last.as_deref();
@@ -291,8 +294,7 @@ mod tests {
             for answer in sent {
                 assert!(answers.take(answer).is_continue());
             }
-            let page = answers.page(&order);
-            assert_eq!(page.is_ok(), is_whole, "{page:?}");
+            assert_eq!(answers.check_last_key().is_ok(), is_whole, "{sent:?}");
         }
     }
 
