@@ -11,7 +11,7 @@ mod tests;
 mod view;
 mod ways;
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 use datawicket_core::connection::ConnectionId;
 use datawicket_store::{History, SavedQueryId};
@@ -33,6 +33,7 @@ pub use self::{
 };
 use crate::{
     alert::{self, Afterwards},
+    console::SHOWN_AFTER,
     error::AppError,
     search_list::{Cursor, Step},
     services::Services,
@@ -51,7 +52,9 @@ pub struct Palette {
     shown: Shown,
     cursor: Cursor<RowId>,
     searching: Task<()>,
+    opened: Instant,
     _loading_runs: Task<()>,
+    _progress: Task<()>,
     _subscriptions: [Subscription; 4],
 }
 
@@ -78,6 +81,18 @@ enum Shown {
     Nothing,
     Found(Vec<Found>),
     Commands(Vec<FoundCommand>),
+}
+
+/// Why there are no rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Blank {
+    /// To say anything.
+    TooEarly,
+    /// The names that were saved are still being read.
+    Loading,
+    NoConnections,
+    NothingFound,
+    NoCommand,
 }
 
 impl Found {
@@ -133,7 +148,12 @@ impl Palette {
                 cx.observe(&services.names, |palette, _, cx| palette.collect(cx)),
                 cx.observe(&services.queries, |palette, _, cx| palette.collect(cx)),
             ],
+            opened: Instant::now(),
             _loading_runs: load_runs(&services, cx),
+            _progress: cx.spawn(async |palette, cx| {
+                cx.background_executor().timer(SHOWN_AFTER).await;
+                palette.update(cx, |_, cx| cx.notify()).unwrap_or(());
+            }),
             services,
             look_for,
             runs: Runs::default(),
@@ -190,6 +210,25 @@ impl Palette {
         });
         self.shown = shown;
         cx.notify();
+    }
+
+    fn blank(&self, cx: &App) -> Blank {
+        let has_connections = !self.services.known.read(cx).tree.is_empty();
+        match &self.shown {
+            Shown::Nothing => Blank::TooEarly,
+            Shown::Commands(_) => Blank::NoCommand,
+            Shown::Found(_) if !has_connections => Blank::NoConnections,
+            Shown::Found(_) if !self.waits_for_names(cx) => Blank::NothingFound,
+            Shown::Found(_) if self.opened.elapsed() < SHOWN_AFTER => Blank::TooEarly,
+            Shown::Found(_) => Blank::Loading,
+        }
+    }
+
+    fn waits_for_names(&self, cx: &App) -> bool {
+        match self.look_for {
+            LookFor::Everything { .. } => self.services.names.read(cx).is_reading(),
+            LookFor::ConnectionFor(_) => false,
+        }
     }
 
     fn rows(&self) -> usize {

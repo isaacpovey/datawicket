@@ -48,10 +48,12 @@ pub fn init(layout: watch::Sender<SavedLayout>, services: Services, cx: &mut App
     cx.set_activation_policy(activation_policy(&MainWindow::Closed));
     cx.on_window_closed(|cx, closed| {
         let state = cx.global_mut::<MainWindowState>();
+        let services = state.services.clone();
         if matches!(state.window, MainWindow::Open(window) if window.window_id() == closed) {
             state.window = MainWindow::Closed;
+            services.names.update(cx, |names, cx| names.let_go(cx));
         }
-        let services = state.services.clone();
+        let state = cx.global::<MainWindowState>();
         let policy = activation_policy(&state.window);
         cx.set_activation_policy(policy);
         if cx.windows().is_empty() && !is_open(cx) {
@@ -180,6 +182,7 @@ fn open_new(cx: &mut App) {
     state.window = MainWindow::Opening;
     let layout = state.layout.clone();
     let services = state.services.clone();
+    services.names.update(cx, |names, cx| names.load(cx));
     let options = window_options(&layout.borrow(), cx);
     let opening = cx.open_window(options, move |window, cx| {
         let shell = cx.new(|cx| Shell::new((layout, services), window, cx));
@@ -195,7 +198,10 @@ fn open_new(cx: &mut App) {
                 show_page(window, cx);
             }
             Err(error) => {
-                cx.global_mut::<MainWindowState>().window = MainWindow::Closed;
+                let state = cx.global_mut::<MainWindowState>();
+                state.window = MainWindow::Closed;
+                let names = state.services.names.clone();
+                names.update(cx, |names, cx| names.let_go(cx));
                 cx.set_activation_policy(activation_policy(&MainWindow::Closed));
                 alert::show(AppError::window(&error), Afterwards::KeepRunning, cx);
             }

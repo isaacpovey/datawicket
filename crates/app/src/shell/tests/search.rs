@@ -17,6 +17,7 @@ use super::{
     *,
 };
 use crate::{
+    palette::Palette,
     sidebar::{EditedConnection, person, tests::Status},
     test_world::{FakeDatabase, press_at_once, with_postgres::Server},
 };
@@ -26,6 +27,12 @@ impl Opened<'_> {
     fn found(&mut self) -> Option<Vec<String>> {
         self.shell.read_with(self.cx, |shell, cx| {
             Some(shell.palette.as_ref()?.palette.read(cx).listed())
+        })
+    }
+
+    fn palette<T>(&mut self, read: impl FnOnce(&Palette, &App) -> T) -> T {
+        self.shell.read_with(self.cx, |shell, cx| {
+            read(shell.palette.as_ref().unwrap().palette.read(cx), cx)
         })
     }
 
@@ -115,6 +122,29 @@ fn a_closed_connection_is_searched_without_opening_it(cx: &mut TestAppContext) {
     it.wait_for_structures((&["orders"], 0));
     assert_eq!(it.found(), None);
     assert_eq!(it.consoles(), []);
+}
+
+#[gpui::test]
+fn a_search_waits_for_names_that_are_still_being_read(cx: &mut TestAppContext) {
+    let mut it = open_with_orders(cx);
+    let names = it
+        .shell
+        .read_with(it.cx, |shell, _| shell.services.names.clone());
+    it.wait_for(
+        |it| names.read_with(it.cx, |names, _| names.is_reading()),
+        &false,
+    );
+    let held = names.update(it.cx, |names, cx| {
+        let held = names.hold_reading();
+        names.load(cx);
+        held
+    });
+    it.search("ord");
+    it.wait_for(|it| it.palette(Palette::says_that_it_is_loading), &true);
+    drop(held);
+    it.wait_for_found(&["orders*", "orders.status"]);
+    it.cx.simulate_input("x");
+    it.wait_for(|it| it.palette(Palette::says_that_nothing_was_found), &true);
 }
 
 #[gpui::test]
