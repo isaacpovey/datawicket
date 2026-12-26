@@ -47,8 +47,9 @@ fn exact(ty: &Type, text: &str) -> Option<Value> {
         Type::INT8 | Type::OID | Type::XID | Type::CID | Type::XID8 => {
             text.parse().ok().map(Value::Int64)
         }
-        Type::FLOAT4 => text.parse::<f32>().ok().map(f64::from).map(Value::Double),
-        Type::FLOAT8 => text.parse().ok().map(Value::Double),
+        // Not through `f32`: widened, 0.1 becomes 0.10000000149011612. The server reads the short
+        // text back as the same `float4`.
+        Type::FLOAT4 | Type::FLOAT8 => text.parse().ok().map(Value::Double),
         Type::NUMERIC => Some(Value::Decimal(text.to_owned())),
         Type::TEXT | Type::VARCHAR | Type::BPCHAR | Type::NAME | Type::CHAR => {
             Some(Value::Text(text.to_owned()))
