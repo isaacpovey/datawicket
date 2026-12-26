@@ -18,7 +18,7 @@ Open an issue before you start, so that we can agree on the scope. Read the [arc
 
 | Method | What to know |
 |---|---|
-| `descriptor` | What the interface asks instead of the engine's name: language, URL schemes, port, ways to sign in, routes, whether results are rows or documents, and whether a query can choose its database. The `id` is saved with each connection, so it can never change |
+| `descriptor` | What the interface asks instead of the engine's name: language, URL schemes, port, ways to sign in, routes, whether results are rows or documents, and whether a query can choose its database or its schema. The `id` is saved with each connection, so it can never change |
 | `parse_url` | Turns a pasted URL into fields. Return the password on its own, never among the options, which are saved as plain text |
 | `validate` | Refuses combinations that cannot work or are not safe, such as AWS IAM without a checked certificate |
 | `statements` | Where each statement starts and ends, also for those with mistakes in them. A script is one range |

@@ -68,7 +68,11 @@ impl Operations {
         let index = ledger.next;
         ledger.next += 1;
         ledger.open.insert(index, OpenOperation::default());
-        room.send(RunEvent::Started { index, operation });
+        room.send(RunEvent::Started {
+            index,
+            operation,
+            on: None,
+        });
         Ok(index)
     }
 

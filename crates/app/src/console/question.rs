@@ -119,7 +119,7 @@ pub fn dangers(prepared: &Prepared) -> Option<Dangers> {
 }
 
 impl Console {
-    /// Names the server and, where a run can start in any of its databases, that one as well.
+    /// Does not name the schema, because the source can use tables from anywhere.
     pub(super) fn question(&self, cx: &App) -> String {
         let name = self.connection(cx).map(|it| it.face.name.as_ref());
         let name = name.unwrap_or_default();
@@ -222,6 +222,7 @@ mod tests {
                 })
                 .collect(),
             complete: true,
+            on: None,
         }
     }
 

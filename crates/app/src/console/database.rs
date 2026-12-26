@@ -1,19 +1,40 @@
 use std::ops::Not;
 
-use datawicket_core::catalog::{CatalogObject, ObjectKind};
+use datawicket_core::catalog::ObjectKind;
 use datawicket_runtime::{ConnectionError, Connections, SessionKey};
 use datawicket_ui::PickerChip;
 use gpui::{
-    App, Context, IntoElement, ParentElement, SharedString, Styled, WeakEntity, Window, div, px,
+    App, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder, px,
 };
-use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
+use gpui_component::{
+    menu::{DropdownMenu, PopupMenu, PopupMenuItem},
+    tooltip::Tooltip,
+};
 
 use super::{
     Console, ContentChanged,
     problem::{Problem, sentence},
     runner::session_key,
+    schema::DEFAULT_SCHEMA,
+    work::Work,
 };
-use crate::grid::one_line;
+use crate::{complete::Stale, grid::one_line};
+
+/// What a run can start out in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Place {
+    Database,
+    Schema,
+}
+
+/// What a menu is about.
+struct Choice {
+    place: Place,
+    /// Before anything in the menu is clicked.
+    chosen: Option<String>,
+    console: WeakEntity<Console>,
+}
 
 /// What the picker offers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,20 +51,7 @@ impl Console {
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         let database = self.database(cx)?;
-        let label = div().max_w(px(200.)).truncate().child(one_line(&database));
-        let console = cx.weak_entity();
-        Some(
-            PickerChip::new("Database", label).dropdown_menu(move |menu, window, cx| {
-                let known = console.read_with(cx, |console, _| {
-                    Some(console.link.as_ref()?.databases.clone())
-                });
-                let known = known.ok().flatten().unwrap_or_default();
-                let offer = known.is_empty().not().then_some(Offer::Names(known));
-                let offer = offer.unwrap_or(Offer::Loading);
-                refresh((&console, offer.clone()), (window, cx));
-                with_offer(menu, (&offer, &console))
-            }),
-        )
+        Some(picker((Place::Database, Some(database)), cx))
     }
 
     /// Where the next run starts out.
@@ -71,17 +79,24 @@ impl Console {
         Some(chosen.cloned().unwrap_or(default))
     }
 
-    /// Ends a run, which was meant for the database before. An export is of results that say
-    /// where they came from.
-    pub(super) fn choose_database(&mut self, name: String, cx: &mut Context<Self>) {
-        let is_other = self.database(cx).is_some_and(|before| before != name);
-        if is_other && self.work.as_ref().is_some_and(|work| !work.is_export()) {
+    /// Ends a run, which was meant for the place before. An export is of results that say where
+    /// they came from.
+    pub(super) fn leave(&mut self, place: Place, cx: &mut Context<Self>) {
+        if self.work.as_ref().is_some_and(|work| !work.is_export()) {
+            // Nobody hears any more what it changes.
+            if self.work.as_ref().is_some_and(Work::may_write) {
+                self.stale = Stale::Everything;
+            }
             self.end_work(cx);
             self.refresh_names(cx);
-            self.say(Problem::database_changed());
+            self.say(Problem::place_changed(place));
         }
-        if is_other {
-            self.unstarted = None;
+        self.unstarted = None;
+    }
+
+    pub(super) fn choose_database(&mut self, name: String, cx: &mut Context<Self>) {
+        if self.database(cx).is_some_and(|before| before != name) {
+            self.leave(Place::Database, cx);
         }
         if let Some(link) = &mut self.link {
             link.database = Some(name);
@@ -92,16 +107,43 @@ impl Console {
     }
 }
 
-/// Reads the names again each time the menu opens, because a script can make a database.
-fn refresh(
-    (console, shown): (&WeakEntity<Console>, Offer),
-    (window, cx): (&mut Window, &mut Context<PopupMenu>),
-) {
-    let console = console.clone();
-    let names = console.read_with(cx, |console, _| {
+pub(super) fn picker(
+    (place, chosen): (Place, Option<String>),
+    cx: &mut Context<Console>,
+) -> impl IntoElement + use<> {
+    let name = place.label(chosen.as_deref());
+    let label = div()
+        .id("chosen")
+        .max_w(px(200.))
+        .truncate()
+        .child(name.clone())
+        .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx));
+    let console = cx.weak_entity();
+    PickerChip::new(place.name(), label).dropdown_menu(move |menu, window, cx| {
+        let known = console.read_with(cx, |console, _| {
+            console.link.as_ref()?.places.get(&place).cloned()
+        });
+        let known = known.ok().flatten().unwrap_or_default();
+        let offer = known.is_empty().not().then_some(Offer::Names(known));
+        let offer = offer.unwrap_or(Offer::Loading);
+        let choice = Choice {
+            place,
+            chosen: chosen.clone(),
+            console: console.clone(),
+        };
+        let menu = with_offer(menu, (&offer, &choice));
+        refresh((choice, offer), (window, cx));
+        menu
+    })
+}
+
+/// Reads the names again each time the menu opens, because a script can make another one.
+fn refresh((choice, shown): (Choice, Offer), (window, cx): (&mut Window, &mut Context<PopupMenu>)) {
+    let place = choice.place;
+    let names = choice.console.read_with(cx, |console, _| {
         let key = session_key(&console.link.as_ref()?.connection);
-        let connections = console.services.connections.clone();
-        Some((key, console.services.bridge.run(names(connections, key))))
+        let names = names(console.services.connections.clone(), (key, place));
+        Some((key, console.services.bridge.run(names)))
     });
     let Some((key, names)) = names.ok().flatten() else {
         return;
@@ -113,8 +155,9 @@ fn refresh(
         };
         if let Ok(names) = &names {
             // The tab was closed.
-            console
-                .update(cx, |console, _| console.remember_databases(key, names))
+            choice
+                .console
+                .update(cx, |console, _| console.remember((key, place), names))
                 .unwrap_or(());
         }
         let offer = match names {
@@ -125,7 +168,7 @@ fn refresh(
             return;
         }
         let build =
-            |menu, _: &mut Window, _: &mut Context<PopupMenu>| with_offer(menu, (&offer, &console));
+            |menu, _: &mut Window, _: &mut Context<PopupMenu>| with_offer(menu, (&offer, &choice));
         // The menu was closed.
         menu.update_in(cx, |menu, window, cx| menu.rebuild(window, cx, build))
             .unwrap_or(());
@@ -134,47 +177,87 @@ fn refresh(
 }
 
 impl Console {
-    fn remember_databases(&mut self, key: SessionKey, names: &[String]) {
+    fn remember(&mut self, (key, place): (SessionKey, Place), names: &[String]) {
         if let Some(link) = &mut self.link
             && session_key(&link.connection) == key
         {
-            link.databases = names.to_vec();
+            link.places.insert(place, names.to_vec());
         }
     }
 }
 
-async fn names(connections: Connections, key: SessionKey) -> Result<Vec<String>, ConnectionError> {
+async fn names(
+    connections: Connections,
+    (key, place): (SessionKey, Place),
+) -> Result<Vec<String>, ConnectionError> {
     let catalog = connections.open(key).await?.catalog().await;
-    Ok(databases(&catalog.map_err(ConnectionError::from)?))
-}
-
-fn databases(catalog: &[CatalogObject]) -> Vec<String> {
-    let databases = catalog
-        .iter()
-        .filter(|it| it.object.kind == ObjectKind::Database);
-    databases
+    let found = catalog.map_err(ConnectionError::from)?;
+    let found = found.iter().filter(|it| it.object.kind == place.kind());
+    Ok(found
         .filter_map(|it| it.object.path.last().cloned())
-        .collect()
+        .collect())
 }
 
-fn with_offer(menu: PopupMenu, (offer, console): (&Offer, &WeakEntity<Console>)) -> PopupMenu {
+impl Place {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Database => "Database",
+            Self::Schema => "Schema",
+        }
+    }
+
+    fn kind(self) -> ObjectKind {
+        match self {
+            Self::Database => ObjectKind::Database,
+            Self::Schema => ObjectKind::Schema,
+        }
+    }
+
+    /// `None` where one of the names is always chosen.
+    fn none_chosen(self) -> Option<&'static str> {
+        match self {
+            Self::Database => None,
+            Self::Schema => Some(DEFAULT_SCHEMA),
+        }
+    }
+
+    fn label(self, name: Option<&str>) -> SharedString {
+        match (name, self.none_chosen()) {
+            (None, words) => words.unwrap_or_default().into(),
+            // One that really has this name.
+            (Some(name), Some(words)) if name == words => format!("{name:?}").into(),
+            (Some(name), _) => one_line(name),
+        }
+    }
+}
+
+fn with_offer(menu: PopupMenu, (offer, choice): (&Offer, &Choice)) -> PopupMenu {
+    let place = choice.place;
+    let menu = menu.when(place.none_chosen().is_some(), |menu| {
+        menu.item(item(None, choice)).separator()
+    });
     let words = |words: SharedString| PopupMenuItem::new(words).disabled(true);
     match offer {
         Offer::Loading => menu.item(words("Loading…".into())),
         Offer::Failed(reason) => menu.item(words(reason.clone())),
-        Offer::Names(names) if names.is_empty() => menu.item(words("No databases yet".into())),
+        Offer::Names(names) if names.is_empty() => menu.item(words(
+            format!("No {}s yet", place.name().to_lowercase()).into(),
+        )),
         Offer::Names(names) => names
             .iter()
-            .map(|name| item(name.clone(), console.clone()))
+            .map(|name| item(Some(name.clone()), choice))
             .fold(menu.scrollable(true).max_h(px(400.)), PopupMenu::item),
     }
 }
 
-fn item(name: String, console: WeakEntity<Console>) -> PopupMenuItem {
-    PopupMenuItem::new(one_line(&name)).on_click(move |_, _, cx| {
-        // The tab was closed.
-        console
-            .update(cx, |console, cx| console.choose_database(name.clone(), cx))
-            .unwrap_or(());
-    })
+fn item(name: Option<String>, choice: &Choice) -> PopupMenuItem {
+    let (place, console) = (choice.place, choice.console.clone());
+    PopupMenuItem::new(place.label(name.as_deref()))
+        .checked(name == choice.chosen)
+        .on_click(move |_, _, cx| {
+            // The tab was closed.
+            console
+                .update(cx, |console, cx| console.choose((place, name.clone()), cx))
+                .unwrap_or(());
+        })
 }

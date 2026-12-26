@@ -212,6 +212,7 @@ impl AgentFailure {
             EngineError::Refused(_)
             | EngineError::EditConflict { .. }
             | EngineError::PartlySaved { .. }
+            | EngineError::Reconnected
             | EngineError::Driver(_) => Self::Internal,
         }
     }

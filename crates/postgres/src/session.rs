@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    num::NonZeroU64,
     pin::pin,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
@@ -12,12 +13,16 @@ use datawicket_core::{
     connection::TabId,
     edit::{PlannedEdit, RowEdit},
     engine::{
-        Before, EditRequest, EngineError, Matched, Prepared, Preview, PreviewRequest, RunHandle,
-        RunRequest, ServerInfo, Session,
+        Before, EditRequest, EngineError, Limits, Matched, Place, PrepareRequest, Prepared,
+        Preview, PreviewRequest, RunHandle, RunRequest, ServerInfo, Session,
     },
 };
-use tokio::time::{Instant, timeout, timeout_at};
+use tokio::{
+    sync::oneshot,
+    time::{Instant, timeout, timeout_at},
+};
 use tokio_postgres::Client;
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     catalog::{
@@ -28,10 +33,10 @@ use crate::{
     connection::{CONNECT_TIMEOUT, Connection, Connector},
     edits,
     error::during_own_query,
-    outbox::Channel,
+    outbox::{Channel, Outbox},
     preview,
     shared::Shared,
-    tab::Tab,
+    tab::{Purpose, Tab},
 };
 
 /// For looking up the names in a source.
@@ -112,13 +117,33 @@ impl PostgresSession {
         Ok(outcome.await?)
     }
 
-    fn run_in_tab(&self, run: (RunRequest, Channel)) -> Result<RunHandle, EngineError> {
+    fn queue(
+        &self,
+        (request, outbox, purpose): (RunRequest, Outbox, Purpose),
+    ) -> Result<(), EngineError> {
         let mut connections = self.connections();
         let tabs = &mut connections.as_mut().ok_or(EngineError::Lost)?.tabs;
         let tab = tabs
-            .entry(run.0.tab)
+            .entry(request.tab)
             .or_insert_with(|| Tab::new(Arc::clone(&self.connector)));
-        tab.run(run)
+        tab.queue((request, outbox, purpose))
+    }
+
+    /// On the connection that the run would use, because an earlier run may have changed there
+    /// what a name stands for.
+    async fn prepare_in(
+        &self,
+        (source, place): (&str, Place<'_>),
+    ) -> Result<Prepared, EngineError> {
+        // Closed once this is dropped, which stops the question.
+        let Channel {
+            outbox,
+            events: _events,
+            ..
+        } = Channel::open().await.or(Err(EngineError::Lost))?;
+        let (answer, answered) = oneshot::channel();
+        self.queue((question(source, place), outbox, Purpose::Question(answer)))?;
+        answered.await.or(Err(EngineError::Lost))?
     }
 
     /// Nothing in here can be left half changed by a panic.
@@ -126,6 +151,25 @@ impl PostgresSession {
         self.connections
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// It is only labelled, never run.
+fn question(source: &str, Place { tab, schema }: Place<'_>) -> RunRequest {
+    RunRequest {
+        tab,
+        source: source.to_owned(),
+        database: None,
+        schema: schema.map(str::to_owned),
+        on: None,
+        limits: Limits {
+            rows: NonZeroU64::MIN,
+            bytes: None,
+            time: LABEL_TIMEOUT,
+        },
+        read_only: true,
+        gate: Arc::new(ReadsOnly),
+        cancel: CancellationToken::new(),
     }
 }
 
@@ -195,7 +239,15 @@ impl Session for PostgresSession {
         Ok(filter_source(request)?)
     }
 
-    async fn prepare(&self, source: &str) -> Result<Prepared, EngineError> {
+    async fn prepare(
+        &self,
+        PrepareRequest { source, place }: PrepareRequest<'_>,
+    ) -> Result<Prepared, EngineError> {
+        if let Some(place) = place {
+            return timeout(LABEL_TIMEOUT, self.prepare_in((source, place)))
+                .await
+                .or(Err(EngineError::TimedOut(LABEL_TIMEOUT)))?;
+        }
         let labels = self.pick(|open| &open.labels)?;
         let statements = statements(source.to_owned()).await;
         let operations = timeout(LABEL_TIMEOUT, label_all(statements, &labels))
@@ -205,13 +257,17 @@ impl Session for PostgresSession {
         Ok(Prepared {
             operations,
             complete: true,
+            on: None,
         })
     }
 
     async fn run(&self, request: RunRequest) -> Result<RunHandle, EngineError> {
         stay_in_database(request.database.as_deref())?;
         let channel = Channel::open().await.or(Err(EngineError::Lost))?;
-        self.run_in_tab((request, channel))
+        self.queue((request, channel.outbox, Purpose::Run(channel.finished)))?;
+        Ok(RunHandle {
+            events: channel.events,
+        })
     }
 
     async fn preview(&self, request: PreviewRequest) -> Result<Preview, EngineError> {

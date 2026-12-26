@@ -69,7 +69,7 @@ They live in [`crates/core`](../../crates/core) and [`crates/access`](../../crat
 
 ### Path of a query
 
-1. `session.prepare(source)` returns the operations it can see.
+1. `session.prepare(request)` returns the operations it can see. The request has the source and, for a person, the tab it would run in.
 2. For agents, the broker decides on those before running anything.
 3. `session.run` calls `gate.admit(&operation)` immediately before each operation reaches the server. Only the fixed commands in [02-security.md](02-security.md) skip it.
 4. Events go through a bounded channel (64 events, and 16 MB of decoded rows for Postgres), so a slow reader slows the server cursor instead of filling memory.
@@ -102,7 +102,7 @@ People and agents take the same path with different gates:
 
   | For | Opens | Used by |
   |---|---|---|
-  | Labels | With the session | Everyone at once |
+  | Labels for agents and previews | With the session | Everyone at once |
   | Catalog | With the first call | One call at a time |
   | Pages of tables | With the first page | One page at a time |
   | Exact counts | With the first count | One count at a time |
@@ -110,6 +110,9 @@ People and agents take the same path with different gates:
 
   So labels wait for none of the others, the catalog does not wait for a slow page and neither does an edit, and nothing but another count waits for a count. A preview may wait for an edit, and that counts towards its 3 seconds.
 - Dropping a call on one of the last four cancels its statement and closes its connection, because a late cancel could stop whatever ran there next. So does running out of time or memory, and any failed preview or edit. Closing the session does the same, once the call is polled again. The next call opens a new connection once the old one is closed, or after 15 seconds. A call that is dropped while its connection opens can leave a sixth one for a moment.
+- The connection of a tab belongs to the schema that the tab chose, or to none. Right after connecting, SQL with a bound value makes that schema the whole `search_path`, because RDS Proxy refuses startup options, and `current_schema()` has to be exactly that name. So `$user`, `pg_temp` and a schema that is gone are refused. After that Postgres behaves as it always does: a `set search_path` stays until the person changes it or chooses another schema. A run in another schema closes the connection as if the tab was closed and opens a new one, so temporary tables and settings are lost. While a transaction is open the run is refused instead, and the transaction stays as it was. A tab that never chose a schema opens and sends nothing extra.
+- Each server connection has an id. `Prepared` and `RunEvent::Started` say which one it was, and a run that names one fails with `Reconnected` when the tab has another or none, before a new one opens. That does not end the session, which other tabs can have transactions in. The console names it for every run that it prepared, and for exports. A connection that a dropped question lost answers `Lost` until somebody heard it. MongoDB has no such id.
+- The question before a change on production is labelled on the tab's connection, so that it sees the real path, role, settings and temporary objects. It waits for its turn like a run, and the wait counts towards its 10 seconds. Dropping it stops it. In an open transaction it looks names up behind a savepoint, because a lookup that is stopped would fail the transaction. It asks the server nothing when no label depends on it. Two things are left behind in a transaction: its first snapshot, so `set transaction` in the next source comes too late when that one also needs a lookup, and locks on the catalogs that were read.
 - Catalog calls, pages and counts read in read-only transactions. Each call has 30 seconds, and a page or a count waits for its turn within them. Each transaction has 64 MiB. A lookup for a label has 10 seconds, on the server too, so one that was dropped does not hold up the next.
 - `Session::browse` and `Session::count` are given no gate, and both can run functions that a read-only transaction does not stop, such as `pg_terminate_backend`. So each is labelled in the transaction it runs in, and only a `Read` is sent. Views that call a function which may change data, and tables with a column whose type does, cannot be opened. The error says why, and that a query in a tab still can.
 - SQL that we write is built as a tree, turned into text by `pg_query`, and must parse back to the same tree.

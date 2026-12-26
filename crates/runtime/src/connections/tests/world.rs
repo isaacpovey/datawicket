@@ -296,6 +296,8 @@ pub fn request(source: &str) -> RunRequest {
         tab: TabId::generate(),
         source: source.to_owned(),
         database: None,
+        schema: None,
+        on: None,
         limits: Limits {
             rows: 500.try_into().unwrap(),
             bytes: None,

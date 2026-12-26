@@ -7,7 +7,7 @@ use datawicket_core::{
 };
 use datawicket_runtime::{ConnectionError, ConnectionState, Connections};
 use datawicket_store::{History, StoreError};
-use gpui::{AppContext, Context, Entity, EventEmitter, Subscription, Task, WeakEntity};
+use gpui::{App, AppContext, Context, Entity, EventEmitter, Subscription, Task, WeakEntity};
 use thiserror::Error;
 use tokio::{sync::Semaphore, task::JoinError};
 
@@ -38,17 +38,21 @@ pub struct Suggesting {
     pub bridge: Bridge,
 }
 
-/// What can be suggested on each connection that a tab is on.
+/// What can be suggested on each connection, and in each chosen schema, that a tab is on.
 pub struct SuggestedNames {
     sources: Suggesting,
     /// They are gone with the last tab on their connection.
-    open: HashMap<ConnectionId, WeakEntity<Names>>,
+    open: HashMap<(ConnectionId, Option<String>), WeakEntity<Names>>,
 }
 
-/// What can be suggested on one connection. Shared by the tabs on it.
+/// What can be suggested on one connection. Shared by the tabs on it that chose the same schema.
 pub struct Names {
     connection: Connection,
     language: Language,
+    /// The only one whose tables need no schema, once somebody chose it.
+    schema: Option<String>,
+    /// As the server gave them, for the tabs that choose another schema.
+    found: Option<Arc<CompletionData>>,
     sources: Suggesting,
     pub known: Known,
     pub usage: Arc<Usage>,
@@ -99,32 +103,46 @@ impl SuggestedNames {
 
     pub fn on(
         &mut self,
-        (connection, language): (&Connection, Language),
+        (connection, language, schema): (&Connection, Language, Option<String>),
         cx: &mut Context<Self>,
     ) -> Entity<Names> {
-        let open = self.open.get(&connection.id).and_then(WeakEntity::upgrade);
+        let place = (connection.id, schema);
+        let open = self.open.get(&place).and_then(WeakEntity::upgrade);
         if let Some(names) = open
             && is_same_place(&names.read(cx).connection, connection)
         {
             return names;
         }
-        let names =
-            cx.new(|cx| Names::new((connection.clone(), language), self.sources.clone(), cx));
-        self.open.insert(connection.id, names.downgrade());
+        let found = self.found_on(connection, cx);
+        let on = (connection.clone(), language, place.1.clone());
+        let names = cx.new(|cx| Names::new((on, found), self.sources.clone(), cx));
+        self.open.insert(place, names.downgrade());
         names
+    }
+
+    /// For another schema, which only changes how the same names are written.
+    fn found_on(&self, connection: &Connection, cx: &App) -> Option<Arc<CompletionData>> {
+        let open = self.open.values().filter_map(WeakEntity::upgrade);
+        let mut same = open.filter(|it| is_same_place(&it.read(cx).connection, connection));
+        same.find_map(|names| names.read(cx).found.clone())
     }
 }
 
 impl Names {
     /// Never opens the connection, because typing should not make anybody sign in.
     fn new(
-        (connection, language): (Connection, Language),
+        ((connection, language, schema), found): (
+            (Connection, Language, Option<String>),
+            Option<Arc<CompletionData>>,
+        ),
         sources: Suggesting,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut names = Self {
             known: Known::new(CompletionData::default(), language),
             language,
+            schema,
+            found: None,
             usage: Arc::default(),
             problem: None,
             details: Details::default(),
@@ -138,10 +156,14 @@ impl Names {
             connection,
             sources,
         };
-        // Otherwise they come once it opens.
-        if names.is_open() {
-            let known = names.sources.known.read(cx);
-            known.fetch_again(names.connection.id);
+        match found {
+            Some(found) => names.read(found, cx),
+            None if names.is_open() => {
+                let known = names.sources.known.read(cx);
+                known.fetch_again(names.connection.id);
+            }
+            // They come once it opens.
+            None => {}
         }
         names.refresh(Stale::Usage, cx);
         names
@@ -156,12 +178,22 @@ impl Names {
         if fetched.connection != self.connection.id {
             return;
         }
-        let found = match &fetched.names {
-            Ok(found) => Arc::clone(found),
-            Err(error) => return self.fail(error.clone().into(), cx),
+        match &fetched.names {
+            Ok(found) => self.read(Arc::clone(found), cx),
+            Err(error) => self.fail(error.clone().into(), cx),
+        }
+    }
+
+    fn read(&mut self, found: Arc<CompletionData>, cx: &Context<Self>) {
+        self.found = Some(Arc::clone(&found));
+        let (language, schema) = (self.language, self.schema.clone());
+        let building = async move {
+            let mut found = Arc::unwrap_or_clone(found);
+            if let Some(schema) = schema {
+                found.search_path = vec![schema];
+            }
+            Known::new(found, language)
         };
-        let language = self.language;
-        let building = async move { Known::new(Arc::unwrap_or_clone(found), language) };
         let building = self.sources.bridge.run(building);
         self._reading_catalog = cx.spawn(async move |names, cx| {
             let built = building.await;

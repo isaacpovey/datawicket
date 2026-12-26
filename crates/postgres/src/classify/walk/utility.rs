@@ -23,13 +23,13 @@ use pg_query::{
         DropdbStmt, ExecuteStmt, FetchStmt, GrantRoleStmt, GrantStmt, ImportForeignSchemaStmt,
         IndexStmt, ListenStmt, LoadStmt, LockStmt, NotifyStmt, ObjectType, PrepareStmt, RangeVar,
         ReassignOwnedStmt, RefreshMatViewStmt, ReindexStmt, RenameStmt, RuleStmt, SecLabelStmt,
-        TransactionStmt, TruncateStmt, UnlistenStmt, VacuumStmt, VariableSetKind, VariableSetStmt,
-        ViewStmt,
+        TransactionStmt, TransactionStmtKind, TruncateStmt, UnlistenStmt, VacuumStmt,
+        VariableSetKind, VariableSetStmt, ViewStmt,
     },
 };
 
 use super::Walk;
-use crate::classify::contents::{Action, Contents, Kind, Name, name_of, plain, text};
+use crate::classify::contents::{Action, Contents, Kind, Name, NamesAfter, name_of, plain, text};
 
 /// One statement a client can send that is always high risk.
 struct Utility<'a> {
@@ -198,7 +198,6 @@ utilities! {
     RefreshMatViewStmt "refresh" relation;
     LockStmt "lock" relations;
     CheckPointStmt "write a checkpoint";
-    DiscardStmt "discard session state";
     ConstraintsSetStmt "change when constraints are checked";
     ClosePortalStmt "close cursor";
     DeallocateStmt "forget prepared statement";
@@ -222,6 +221,14 @@ macro_rules! with_query {
 with_query! {
     DeclareCursorStmt "open cursor" None;
     PrepareStmt "prepare a statement" None;
+}
+
+impl Walk for DiscardStmt {
+    fn walk(&self, contents: &mut Contents) {
+        contents.add_risk(Risk::High);
+        contents.add_effect("discard session state".to_owned());
+        contents.names_after = Some(NamesAfter::MayDiffer);
+    }
 }
 
 impl Walk for ViewStmt {
@@ -257,6 +264,7 @@ impl Walk for TruncateStmt {
         }
         .add_to(contents);
         add_cascade(contents, self.behavior());
+        contents.names_after = Some(NamesAfter::TheSame);
     }
 }
 
@@ -404,12 +412,26 @@ impl Walk for TransactionStmt {
         let kind = self.kind().as_str_name().trim_start_matches("TRANS_STMT_");
         contents.add_risk(Risk::High);
         contents.add_effect(kind.to_lowercase().replace('_', " "));
+        if matches!(
+            self.kind(),
+            TransactionStmtKind::TransStmtCommit
+                | TransactionStmtKind::TransStmtRollback
+                | TransactionStmtKind::TransStmtRollbackTo
+                | TransactionStmtKind::TransStmtPrepare
+        ) {
+            contents.names_after = Some(NamesAfter::TheSameOutsideTransaction);
+        }
     }
 }
 
 impl Walk for VariableSetStmt {
     fn walk(&self, contents: &mut Contents) {
         contents.add_risk(Risk::High);
+        let leads_names = |it: &&str| it.eq_ignore_ascii_case(&self.name);
+        let settings = ["search_path", "role", "session_authorization"];
+        if self.kind() == VariableSetKind::VarResetAll || settings.iter().any(leads_names) {
+            contents.names_after = Some(NamesAfter::MayDiffer);
+        }
         contents.add_effect(match self.kind() {
             VariableSetKind::VarReset => format!("reset {}", plain(&self.name)),
             VariableSetKind::VarResetAll => "reset every setting".to_owned(),

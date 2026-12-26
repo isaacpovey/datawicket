@@ -3,7 +3,9 @@ use datawicket_runtime::ConnectionError;
 use datawicket_ui::Severity;
 use gpui::SharedString;
 
-use super::{export::ExportError, results::Ending, run_error::RunError, words::time_taken};
+use super::{
+    database::Place, export::ExportError, results::Ending, run_error::RunError, words::time_taken,
+};
 
 /// The server writes some of this text, and laying out a lot of it would hold up the window.
 const MESSAGE_CHARACTERS: usize = 2_000;
@@ -42,6 +44,14 @@ impl Problem {
         )
     }
 
+    /// With what an earlier `set search_path` left there, the same words could mean other tables.
+    pub fn rows_left_behind() -> Self {
+        Self::needs_attention(
+            "Nothing was exported",
+            "The server connection that these rows came from is gone. Run it again first.",
+        )
+    }
+
     pub fn connection_changed() -> Self {
         Self::needs_attention(
             "The run was stopped",
@@ -49,10 +59,13 @@ impl Problem {
         )
     }
 
-    pub fn database_changed() -> Self {
+    pub(super) fn place_changed(place: Place) -> Self {
+        let place = place.name().to_lowercase();
         Self::needs_attention(
             "The run was stopped",
-            "It was started in another database. Run it again for the one that is chosen now.",
+            format!(
+                "It was started in another {place}. Run it again for the one that is chosen now."
+            ),
         )
     }
 
@@ -152,6 +165,9 @@ impl Problem {
             ExportError::Run(RunError::Connection(ConnectionError::Engine(
                 EngineError::Refused(_),
             ))) => "An export runs this again, and it may change data.".to_owned(),
+            ExportError::Run(RunError::Connection(ConnectionError::Engine(
+                EngineError::Reconnected,
+            ))) => return Self::rows_left_behind(),
             ExportError::Run(error) => return Self::of_run(error).titled("Export failed"),
             ExportError::File(_)
             | ExportError::NoRows
@@ -210,6 +226,11 @@ fn of_engine(error: &EngineError) -> Problem {
         }
         EngineError::AwsSessionExpired { profile } => Problem::session_expired(profile),
         EngineError::Lost => Problem::failed("The connection was lost", MAY_HAVE_FINISHED),
+        EngineError::Reconnected => Problem::needs_attention(
+            "Nothing was run",
+            "The server connection was replaced since the question. An open transaction was \
+             rolled back, and what was set for the session is gone.",
+        ),
         EngineError::StopUnconfirmed(stop) => stop_unconfirmed(*stop),
         EngineError::TimedOut(_) => {
             Problem::failed("The run took too long", sentence(&error.to_string()))

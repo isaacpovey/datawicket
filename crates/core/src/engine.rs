@@ -9,7 +9,9 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     browse::{BrowseRequest, CountRequest, FilterRequest, Page},
     catalog::{CatalogObject, CompletionData, ObjectDetail, ObjectRef, TypeShare},
-    connection::{Connection, EngineId, RouteKind, SignIn, SignInKind, TabId, Target, Tls},
+    connection::{
+        Connection, EngineId, RouteKind, ServerConnectionId, SignIn, SignInKind, TabId, Target, Tls,
+    },
     edit::{PlannedEdit, RowEdit},
     operation::Operation,
     value::Value,
@@ -35,6 +37,7 @@ pub struct EngineDescriptor {
     pub iam_region: IamRegion,
     pub returns: Returns,
     pub databases: DatabaseChoice,
+    pub schemas: SchemaChoice,
 }
 
 /// Whether signing in with AWS IAM depends on a region.
@@ -76,6 +79,14 @@ impl DatabaseChoice {
             }
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchemaChoice {
+    /// A request that names a schema is refused.
+    None,
+    /// Each run can name one. Another one than before starts the tab afresh.
+    OnePerTab,
 }
 
 /// One database type. Adding a type means implementing this and [`Session`],
@@ -162,8 +173,9 @@ pub trait Session: Send + Sync {
     /// conditions. Refuses a field that no filter can name and a value that none can hold.
     fn filter_source(&self, request: &FilterRequest) -> Result<String, EngineError>;
 
-    /// What this source will do, as far as can be known without running it.
-    async fn prepare(&self, source: &str) -> Result<Prepared, EngineError>;
+    /// What this source will do, as far as can be known without running it. In a tab it waits for
+    /// its turn like a run, and leaves the tab as it was. Dropping it stops it.
+    async fn prepare(&self, request: PrepareRequest<'_>) -> Result<Prepared, EngineError>;
 
     /// Calls `gate.admit` before every operation it sends to the server, for one at a time. Once
     /// it is admitted, [`RunEvent::Started`] tells about it before the gate is asked about the
@@ -192,6 +204,20 @@ pub struct ServerInfo {
     pub signed_in_as: Option<String>,
 }
 
+pub struct PrepareRequest<'a> {
+    pub source: &'a str,
+    /// `None` for a run that gets a tab of its own, where no earlier run changed anything.
+    pub place: Option<Place<'a>>,
+}
+
+/// The tab a run would use, whose `set` and temporary objects decide what a name stands for.
+#[derive(Debug, Clone, Copy)]
+pub struct Place<'a> {
+    pub tab: TabId,
+    /// As in the [`RunRequest`] that may follow.
+    pub schema: Option<&'a str>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prepared {
     /// Of a script, the first stands for all of it. The others are changes that its text names,
@@ -200,6 +226,8 @@ pub struct Prepared {
     /// False for scripts, where later operations depend on earlier results.
     /// The gate sees the real operations while the script runs.
     pub complete: bool,
+    /// Of the tab, where an engine keeps one for it.
+    pub on: Option<ServerConnectionId>,
 }
 
 pub struct PreviewRequest {
@@ -245,6 +273,13 @@ pub struct RunRequest {
     pub source: String,
     /// Where the source starts out. `None` is the connection's own.
     pub database: Option<String>,
+    /// The only one, besides the server's own, where a tab looks for a name without a schema when
+    /// it starts. Naming another one than the run before ends the tab's server connection and
+    /// starts a new one, but is refused while a transaction is open. `None` is as the server has it.
+    pub schema: Option<String>,
+    /// From [`Prepared::on`] or [`RunEvent::Started`]. Once the tab has another one or none, where
+    /// the same names can mean something else, the run fails with [`EngineError::Reconnected`].
+    pub on: Option<ServerConnectionId>,
     pub limits: Limits,
     pub read_only: bool,
     pub gate: Arc<dyn Gate>,
@@ -285,6 +320,8 @@ pub enum RunEvent {
     Started {
         index: usize,
         operation: Operation,
+        /// As in [`Prepared::on`].
+        on: Option<ServerConnectionId>,
     },
     Columns(Vec<Column>),
     Rows(Vec<Vec<Value>>),
@@ -472,6 +509,9 @@ pub enum EngineError {
     Unsupported(String),
     #[error("the connection was lost")]
     Lost,
+    /// The run was meant for [`RunRequest::on`]. Nothing of it was sent, and the session goes on.
+    #[error("this tab has another server connection now")]
+    Reconnected,
     /// The connection was given up, because the server did not confirm that it stopped. As with
     /// [`Self::Lost`], it may have finished the run.
     #[error("the server did not confirm that it stopped")]

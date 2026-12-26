@@ -145,6 +145,7 @@ impl Trouble {
             | EngineError::Refused(_)
             | EngineError::Query { .. }
             | EngineError::PartlySaved { .. }
+            | EngineError::Reconnected
             | EngineError::Unsupported(_)
             | EngineError::Driver(_) => failed(title),
         }

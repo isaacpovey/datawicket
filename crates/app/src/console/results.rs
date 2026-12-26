@@ -202,6 +202,7 @@ mod tests {
                 objects: vec![],
                 traits: BTreeSet::new(),
             },
+            on: None,
         }
     }
 

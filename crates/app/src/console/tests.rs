@@ -4,17 +4,19 @@ mod fields;
 mod on_mongo;
 mod on_postgres;
 mod run_again;
+mod schema;
 mod scripts;
 mod suggestions;
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use datawicket_core::connection::{Connection, ConnectionId, Environment};
 use datawicket_store::Connections as ConnectionStore;
 use gpui::{AppContext, Entity, EntityInputHandler, Focusable, TestAppContext, VisualTestContext};
 use gpui_component::{Root, WindowExt};
+use tokio_util::sync::CancellationToken;
 
-use super::{Access, Console, Page, export::Subject, results::Ending, run::Scope};
+use super::{Access, Console, Page, export::Subject, results::Ending, run::Scope, runner::Prepare};
 use crate::{
     actions,
     shell::{SavedTab, TabKind, View},
@@ -86,6 +88,12 @@ impl Open<'_> {
     fn has_problem(&mut self) -> bool {
         self.console
             .read_with(self.cx, |console, _| console.problem.is_some())
+    }
+
+    /// The title of the one before a change.
+    fn question(&mut self) -> String {
+        self.console
+            .read_with(self.cx, |console, cx| console.question(cx))
     }
 
     /// Cancel has the focus at first.

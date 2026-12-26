@@ -282,6 +282,7 @@ fn outcome_to_save(outcome: &Outcome) -> RunOutcome {
             | EngineError::Query { .. }
             | EngineError::EditConflict { .. }
             | EngineError::PartlySaved { .. }
+            | EngineError::Reconnected
             | EngineError::Unsupported(_)
             | EngineError::Driver(_),
         ) => RunOutcome::Failed,

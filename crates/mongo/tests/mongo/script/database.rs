@@ -3,7 +3,8 @@
 use std::sync::{Arc, Mutex};
 
 use datawicket_core::{
-    engine::{Before, EngineError, Matched, PreviewRequest, RunRequest},
+    connection::TabId,
+    engine::{Before, EngineError, Matched, Place, PrepareRequest, PreviewRequest, RunRequest},
     operation::Operation,
 };
 use mongodb::bson::doc;
@@ -60,6 +61,26 @@ async fn a_name_no_database_can_have_is_refused() {
             "{name}"
         );
     }
+}
+
+#[tokio::test]
+async fn there_is_no_schema_to_choose() {
+    let session = on_server(only_plain_collections).await;
+    let request = RunRequest {
+        schema: Some("public".to_owned()),
+        ..request("1", Arc::new(Allowing::default()))
+    };
+    let refused = session.run(request).await.err();
+    assert!(matches!(refused, Some(EngineError::Unsupported(_))));
+    let request = PrepareRequest {
+        source: "1",
+        place: Some(Place {
+            tab: TabId::generate(),
+            schema: Some("public"),
+        }),
+    };
+    let refused = session.prepare(request).await.err();
+    assert!(matches!(refused, Some(EngineError::Unsupported(_))));
 }
 
 #[tokio::test]

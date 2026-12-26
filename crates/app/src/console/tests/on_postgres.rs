@@ -1,20 +1,27 @@
 //! The labels the console asks about come from the real engine here.
 
-use std::sync::Arc;
+use std::path::Path;
 
 use datawicket_core::{engine::Engine, operation::Trait};
 use datawicket_postgres::PostgresEngine;
 use tokio::runtime::Runtime;
-use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::{
-    console::{question::Danger, runner::Prepare},
+    console::question::Danger,
     test_world::{FakeDatabase, with_postgres::Server},
 };
 
 const ORDERS: &str = "create table orders (id int, status text);
     insert into orders values (1, 'paid'), (2, 'open')";
+const TIDY: &str = "create schema harmless; create schema sales;
+    create function harmless.tidy() returns int language sql stable as 'select 1';
+    create function sales.tidy() returns int language sql volatile
+        as $$ update public.orders set status = 'tidy'; select 1 $$";
+const ARCHIVE: &str = "create schema archive;
+    create table sales.orders (note text); insert into sales.orders values ('from sales');
+    create table archive.orders (note text);
+    insert into archive.orders values ('from the archive')";
 const UPDATE: &str = "update orders set status = 'sent' where id = 1";
 const SLOW_UPDATE: &str =
     "update orders set status = 'late' where id = 2 and pg_sleep(600) is not null";
@@ -42,6 +49,19 @@ impl Production<'_> {
         self.open.run_all();
     }
 
+    fn show_second_result(&mut self) {
+        self.open.console.update(self.open.cx, |console, cx| {
+            console.show_page(Page::Statement(1), cx);
+        });
+    }
+
+    /// On every connection of the app, as when a tunnel breaks.
+    fn hang_up(&self) {
+        let hang_up = "select pg_terminate_backend(pid) from pg_stat_activity
+            where application_name = 'DataWicket'";
+        self.runtime.block_on(self.server.execute(hang_up));
+    }
+
     fn statuses(&self) -> Vec<String> {
         let select = "select status from orders order by id";
         self.runtime.block_on(self.server.texts(select))
@@ -57,13 +77,14 @@ impl Production<'_> {
     fn dangers(&mut self, text: &str) -> Vec<Danger> {
         let prepare = Prepare {
             source: Arc::new(text.to_owned()),
+            schema: None,
             cancel: CancellationToken::new(),
         };
         let answer = self.open.console.read_with(self.open.cx, |console, _| {
-            console.link.as_ref().unwrap().runner.dangers(prepare)
+            console.link.as_ref().unwrap().runner.prepare(prepare)
         });
         let answer = self.runtime.block_on(answer).unwrap();
-        answer.unwrap().unwrap().changes()
+        answer.unwrap().dangers.unwrap().changes()
     }
 }
 
@@ -90,6 +111,92 @@ fn changes_on_production_need_a_yes(version: &str, cx: &mut TestAppContext) {
     names_why_a_statement_is_dangerous(&mut production);
     asks_before_a_change(&mut production);
     stops_a_write_that_was_sent(&mut production);
+    asks_about_what_the_chosen_schema_makes_of_it(&mut production);
+    exports_the_table_that_the_run_read(&mut production);
+    stays_on_the_connection_it_was_on(&mut production);
+}
+
+/// The second statement only finds this table after the first.
+fn exports_the_table_that_the_run_read(production: &mut Production) {
+    let server = production.server;
+    production.runtime.block_on(server.execute(ARCHIVE));
+    let folder = tempfile::TempDir::new().unwrap();
+    let path = folder.path().join("orders.csv");
+    production.open.choose_schema(Some("sales"));
+    production.run("set search_path to archive; select * from orders");
+    production.open.say_yes();
+    production.open.wait_for_end();
+    production.show_second_result();
+    assert_eq!(production.open.cell_count(), 1);
+    assert!(production.open.export());
+    let chosen = path.clone();
+    production
+        .open
+        .cx
+        .simulate_new_path_selection(move |_| Some(chosen));
+    production.open.wait_for_end();
+    assert!(!production.open.has_problem());
+    let written = std::fs::read_to_string(path).unwrap();
+    assert!(written.contains("from the archive"));
+}
+
+/// A new one has the default path again, where `orders` is the table in `public`.
+fn stays_on_the_connection_it_was_on(production: &mut Production) {
+    let folder = tempfile::TempDir::new().unwrap();
+    production.open.choose_schema(None);
+    let before = production.statuses();
+    for asks in [true, false] {
+        production.run("set search_path to archive; select * from orders");
+        production.open.say_yes();
+        production.open.wait_for_end();
+        assert!(!production.open.has_problem());
+        if asks {
+            production.run("delete from orders");
+            production.open.wait_for_question();
+            production.hang_up();
+            production.open.say_yes();
+        } else {
+            production.show_second_result();
+            production.hang_up();
+            assert!(production.open.export());
+            let path = folder.path().join("orders.csv");
+            let chosen = move |_: &Path| Some(path);
+            production.open.cx.simulate_new_path_selection(chosen);
+            production.open.cx.run_until_parked();
+        }
+        production.open.wait_for_end();
+        assert!(production.open.has_problem());
+        assert_eq!(production.statuses(), before);
+    }
+}
+
+/// The same text only reads in one schema and changes data in the other.
+fn asks_about_what_the_chosen_schema_makes_of_it(production: &mut Production) {
+    let server = production.server;
+    production.runtime.block_on(server.execute(TIDY));
+    if production.open.access() == Some(Access::ReadOnly) {
+        production.open.toggle_access();
+    }
+    for schema in [Some("harmless"), Some("sales"), Some("harmless")] {
+        production.open.choose_schema(schema);
+        production.run("select tidy()");
+        if schema == Some("sales") {
+            production.open.wait_for_question();
+            production.open.cx.simulate_keystrokes("escape");
+            production.open.wait_until_question_is_gone();
+            assert_eq!(production.statuses(), ["sent", "open"]);
+            production.open.run_all();
+            production.open.say_yes();
+        }
+        production.open.wait_for_end();
+        assert!(!production.open.has_problem());
+        assert_eq!(production.open.cell_count(), 1);
+        let is_changed = production.statuses() == ["tidy", "tidy"];
+        assert_eq!(is_changed, schema == Some("sales"));
+        let undo = "update orders set status = 'sent' where id = 1;
+            update orders set status = 'open' where id = 2";
+        production.runtime.block_on(server.execute(undo));
+    }
 }
 
 fn asks_before_a_change(production: &mut Production) {

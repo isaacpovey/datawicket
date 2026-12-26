@@ -4,7 +4,7 @@ use std::{
 };
 
 use datawicket_core::{
-    engine::{Column, EngineError, RunEvent, RunRequest, RunSummary, Stop},
+    engine::{Column, EngineError, Prepared, RunEvent, RunRequest, RunSummary, Stop},
     operation::Operation,
 };
 use tokio::time::{sleep, timeout};
@@ -14,7 +14,7 @@ use tokio_postgres::{
 use uuid::Uuid;
 
 use crate::{
-    classify::{Parsed, statements},
+    classify::{Parsed, distrust_moved_names, label_all, statements},
     connection::{CONNECT_TIMEOUT, Connection, Link},
     decode::type_name,
     error::{Attempt, PostgresError},
@@ -34,13 +34,7 @@ impl Run {
     ) -> Result<RunSummary, EngineError> {
         let started = Instant::now();
         let statements = statements(self.request.source.clone()).await;
-        let mut runner = Runner {
-            request: &self.request,
-            reader: &mut self.reader,
-            link: &mut connection.link,
-            budget: Budget::new(&self.request.limits),
-            time_left: self.request.limits.time,
-        };
+        let mut runner = self.runner(&mut connection.link);
         for (index, statement) in statements.into_iter().enumerate() {
             runner
                 .run(&mut connection.client, (index, statement))
@@ -51,6 +45,37 @@ impl Run {
             truncated: runner.budget.truncated,
             took: started.elapsed(),
         })
+    }
+
+    /// Labels what [`Self::on`] would run, and leaves the session as it is.
+    pub(crate) async fn foresee(
+        mut self,
+        connection: &mut Connection,
+    ) -> Result<Prepared, EngineError> {
+        let statements = statements(self.request.source.clone()).await;
+        let mut runner = self.runner(&mut connection.link);
+        let foreseen = runner.foresee(&connection.client, statements).await;
+        foreseen.map_err(|error| runner.fail(&error, ("", 0)))
+    }
+
+    /// Fails when leaving this connection would drop what a transaction has done.
+    pub(crate) async fn may_leave(
+        &mut self,
+        connection: &mut Connection,
+    ) -> Result<(), EngineError> {
+        let mut runner = self.runner(&mut connection.link);
+        let left = runner.may_leave(&connection.client).await;
+        left.map_err(|error| runner.fail(&error, ("", 0)))
+    }
+
+    fn runner<'a>(&'a mut self, link: &'a mut Link) -> Runner<'a> {
+        Runner {
+            request: &self.request,
+            reader: &mut self.reader,
+            link,
+            budget: Budget::new(&self.request.limits),
+            time_left: self.request.limits.time,
+        }
     }
 }
 
@@ -94,7 +119,11 @@ impl Runner<'_> {
         self.admit(&operation).await?;
         let source = operation.source.clone();
         self.reader
-            .send(RunEvent::Started { index, operation })
+            .send(RunEvent::Started {
+                index,
+                operation,
+                on: Some(self.link.id),
+            })
             .await
             .or(Err(EngineError::Cancelled))?;
         let started = Instant::now();
@@ -123,6 +152,59 @@ impl Runner<'_> {
         self.watch(Notices::Drop, statement.label(client))
             .await
             .map_err(|error| self.fail(&error, ("", start)))
+    }
+
+    async fn may_leave(&mut self, client: &Client) -> Result<(), PostgresError> {
+        match self.settle(pin!(is_in_transaction(client))).await {
+            Ok(false) => Ok(()),
+            Ok(true) => Err(PostgresError::OpenTransactionElsewhere),
+            Err(PostgresError::Server(error))
+                if error.code() == Some(&SqlState::IN_FAILED_SQL_TRANSACTION) =>
+            {
+                Err(PostgresError::OpenTransactionElsewhere)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Asks the server only when a label needs it, so that a lone `rollback` has one in a failed
+    /// transaction. A lookup that is stopped would fail the transaction it is in, so there it
+    /// gets a savepoint.
+    async fn foresee(
+        &mut self,
+        client: &Client,
+        mut statements: Vec<Parsed>,
+    ) -> Result<Prepared, PostgresError> {
+        if !statements.iter().any(Parsed::needs_facts) {
+            return self.look_ahead(client, statements).await;
+        }
+        let is_in_transaction = self.settle(pin!(is_in_transaction(client))).await?;
+        distrust_moved_names((&mut statements, is_in_transaction));
+        if !is_in_transaction {
+            return self.look_ahead(client, statements).await;
+        }
+        let start = client.batch_execute("savepoint datawicket_question");
+        self.settle(pin!(start)).await?;
+        let outcome = self.look_ahead(client, statements).await;
+        if self.link.is_cut() {
+            return outcome;
+        }
+        let end = "rollback to savepoint datawicket_question;
+            release savepoint datawicket_question";
+        self.end_with((client.batch_execute(end), outcome)).await
+    }
+
+    async fn look_ahead(
+        &mut self,
+        client: &Client,
+        statements: Vec<Parsed>,
+    ) -> Result<Prepared, PostgresError> {
+        let labels = label_all(statements, client);
+        Ok(Prepared {
+            operations: self.watch(Notices::Drop, labels).await?,
+            complete: true,
+            on: Some(self.link.id),
+        })
     }
 
     fn fail(&mut self, error: &PostgresError, (source, start): (&str, usize)) -> EngineError {

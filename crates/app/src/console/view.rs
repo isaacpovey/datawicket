@@ -60,6 +60,7 @@ impl View for Entity<Console> {
         Content {
             connection: console.connection(cx).map(|connection| connection.id),
             database: console.link.as_ref().and_then(|it| it.database.clone()),
+            schema: console.schema(cx),
             text: console.text(cx).clone(),
             saved_query: console.being_added.or(console.saved_query),
         }
@@ -231,6 +232,7 @@ impl Console {
                     .gap(px(8.))
                     .child(self.connection_picker(cx))
                     .children(self.database_picker(cx))
+                    .children(self.schema_picker(cx))
                     .children(self.access_pill(cx)),
             )
             .child(self.run_button(window, cx))

@@ -14,9 +14,9 @@ use datawicket_core::{
     edit::{PlannedEdit, RowEdit},
     engine::{
         Before, Column, ConnectRequest, DatabaseChoice, EditRequest, Engine, EngineDescriptor,
-        EngineError, IamRegion, Language, Limits, Matched, ParsedUrl, Prepared, Preview,
-        PreviewRequest, PreviewRow, Returns, RunEvent, RunHandle, RunRequest, RunSummary,
-        ServerInfo, Session, SpecError, Stop,
+        EngineError, IamRegion, Language, Limits, Matched, ParsedUrl, PrepareRequest, Prepared,
+        Preview, PreviewRequest, PreviewRow, Returns, RunEvent, RunHandle, RunRequest, RunSummary,
+        SchemaChoice, ServerInfo, Session, SpecError, Stop,
     },
     operation::{Operation, Risk, Trait},
     value::Value,
@@ -104,6 +104,7 @@ impl Database {
                 iam_region: IamRegion::Unused,
                 returns: Returns::Documents,
                 databases: DatabaseChoice::OnePerRun { default: "test" },
+                schemas: SchemaChoice::None,
             },
         }
     }
@@ -317,7 +318,12 @@ impl Script {
 
     async fn start(&self, (index, source): (usize, &str)) {
         let operation = operation(source);
-        self.tell(RunEvent::Started { index, operation }).await;
+        self.tell(RunEvent::Started {
+            index,
+            operation,
+            on: None,
+        })
+        .await;
     }
 
     async fn perform(&self, (index, source): (usize, &str)) -> Step {
@@ -438,11 +444,15 @@ impl Session for ClientSession {
         unsupported()
     }
 
-    async fn prepare(&self, source: &str) -> Result<Prepared, EngineError> {
+    async fn prepare(
+        &self,
+        PrepareRequest { source, .. }: PrepareRequest<'_>,
+    ) -> Result<Prepared, EngineError> {
         self.0.database.is_asked().await;
         Ok(Prepared {
             operations: source.lines().filter_map(foreseen).collect(),
             complete: !source.contains("surprise"),
+            on: None,
         })
     }
 

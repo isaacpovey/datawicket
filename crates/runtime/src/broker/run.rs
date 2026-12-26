@@ -171,6 +171,8 @@ impl Supervised {
             tab,
             source: self.request.source.clone(),
             database: DATABASE,
+            schema: None,
+            on: None,
             limits: self.request.limits,
             read_only: self.covers.is_read_only(),
             gate: Arc::new(AgentGate(Arc::clone(self))),
@@ -212,7 +214,9 @@ impl Supervised {
         while let Some(event) = events.recv().await {
             match event {
                 RunEvent::Finished(finished) => return finished,
-                RunEvent::Started { index, operation } => {
+                RunEvent::Started {
+                    index, operation, ..
+                } => {
                     self.journal().started((index, &operation));
                 }
                 RunEvent::OperationDone {

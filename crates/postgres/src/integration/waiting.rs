@@ -18,10 +18,10 @@ use super::{
 on_each_version!(cancelled_before_its_turn, tab_closed_before_its_turn);
 
 /// More than the server can send before somebody reads it.
-const NEVER_ENDS_UNREAD: &str = "select repeat('x', 100000) from generate_series(1, 1000)";
+pub const NEVER_ENDS_UNREAD: &str = "select repeat('x', 100000) from generate_series(1, 1000)";
 
 /// What waits for the front run would take for ever.
-async fn soon<T>(work: impl Future<Output = T>) -> T {
+pub async fn soon<T>(work: impl Future<Output = T>) -> T {
     timeout(Duration::from_secs(20), work)
         .await
         .expect("it must not wait for the run in front")

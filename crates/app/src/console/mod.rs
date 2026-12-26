@@ -15,6 +15,7 @@ mod run;
 mod run_error;
 mod runner;
 mod save_rows;
+mod schema;
 mod script_view;
 mod statement;
 #[cfg(test)]
@@ -25,11 +26,11 @@ mod words;
 mod work;
 mod workers;
 
-use std::{sync::Arc, time::Instant};
+use std::{collections::HashMap, sync::Arc, time::Instant};
 
 use datawicket_core::{
     catalog::ObjectRef,
-    connection::{Connection, ConnectionId},
+    connection::{Connection, ConnectionId, ServerConnectionId},
     engine::{Language, Returns},
 };
 use datawicket_runtime::ConnectionState;
@@ -49,6 +50,7 @@ use tokio::sync::watch;
 pub use self::run::Scope;
 use self::{
     access::Writes,
+    database::Place,
     insert::SqlInsert,
     problem::Problem,
     results::Results,
@@ -120,8 +122,10 @@ struct Link {
     connection: Connection,
     /// Where a run starts out. `None` leaves it to the connection.
     database: Option<String>,
+    /// Where a name without a schema is looked for. `None` leaves it to the server.
+    schema: Option<String>,
     /// The names on the server, as far as they were read.
-    databases: Vec<String>,
+    places: HashMap<Place, Vec<String>>,
     access: Access,
     runner: Runner,
     state: watch::Receiver<ConnectionState>,
@@ -134,6 +138,8 @@ struct Shown {
     /// Where they came from.
     connection: Option<Connection>,
     database: Option<String>,
+    schema: Option<String>,
+    on: Option<ServerConnectionId>,
     source: Arc<String>,
     /// Only when a script ran.
     script: Option<Script>,
@@ -223,7 +229,8 @@ impl Console {
             _subscriptions: [edits, known, queries, suggestions, tables, hints, closed],
         };
         if let Some(connection) = saved.connection {
-            console.connect_to((connection, saved.database.clone()), cx);
+            let place = (saved.database.clone(), saved.schema.clone());
+            console.connect_to((connection, place), cx);
         }
         console
     }
@@ -343,7 +350,7 @@ impl Console {
                 // The run can have ended because of this change before it was known here
                 let was_stopped = self.work.is_some() || self.problem.as_ref() == Some(&changed);
                 self.clear(cx);
-                self.connect_to((id, None), cx);
+                self.connect_to((id, (None, None)), cx);
                 cx.emit(ContentChanged);
                 // What an earlier change of the settings stopped may still be going, too.
                 let is_worth_saying = was_stopped || self.writes.may_still_happen();
@@ -372,7 +379,7 @@ impl Console {
             return;
         }
         self.clear(cx);
-        self.connect_to((connection, None), cx);
+        self.connect_to((connection, (None, None)), cx);
         cx.emit(ContentChanged);
         self.warn_of_connection_left();
         cx.notify();
@@ -394,7 +401,7 @@ impl Console {
     /// Nothing is opened before the first run.
     fn connect_to(
         &mut self,
-        (connection, database): (ConnectionId, Option<String>),
+        (connection, (database, schema)): (ConnectionId, (Option<String>, Option<String>)),
         cx: &mut Context<Self>,
     ) {
         let Some(known) = self.services.known.read(cx).find(connection) else {
@@ -407,17 +414,14 @@ impl Console {
         });
         let runner = Runner::start(&self.services, connection.clone(), self.writes.clone());
         let state = self.services.connections.state(session_key(&connection));
-        let suggested = &self.services.suggested;
-        let names = suggested.update(cx, |all, cx| all.on((&connection, language), cx));
+        let names = self.suggest_on((&connection, language, schema.clone()), cx);
         self.stale = Stale::Usage;
-        self.completion.update(cx, |completion, cx| {
-            completion.suggest_from(Some(names.clone()), cx);
-        });
         self.link = Some(Link {
             access: Access::at_first(connection.environment),
             connection,
             database,
-            databases: vec![],
+            schema,
+            places: HashMap::new(),
             _changes: [
                 redraw_on_change(state.clone(), cx),
                 redraw_on_change(runner.user.clone(), cx),
@@ -445,10 +449,14 @@ impl Console {
 
     /// Takes the place of what was said before, but not of what a run left open.
     fn say(&mut self, problem: Problem) {
-        self.problem = Some(match self.writes.may_still_happen() {
+        self.problem = Some(self.with_what_is_open(problem));
+    }
+
+    fn with_what_is_open(&self, problem: Problem) -> Problem {
+        match self.writes.may_still_happen() {
             true => problem.may_still_change_data(),
             false => problem,
-        });
+        }
     }
 
     fn warn_of_connection_left(&mut self) {

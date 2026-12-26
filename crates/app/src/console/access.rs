@@ -1,7 +1,7 @@
 use std::{mem, sync::Arc};
 
 use datawicket_core::{
-    connection::{Connection, Environment, TabId},
+    connection::{Connection, Environment, ServerConnectionId, TabId},
     engine::{Limits, RunRequest},
 };
 use datawicket_runtime::ConsoleGate;
@@ -19,6 +19,9 @@ pub enum Access {
 pub struct Run {
     pub source: Arc<String>,
     pub database: Option<String>,
+    pub schema: Option<String>,
+    /// As in the [`RunRequest`].
+    pub on: Option<ServerConnectionId>,
     pub limits: Limits,
     pub cancel: CancellationToken,
 }
@@ -51,6 +54,8 @@ impl Access {
             tab,
             source: Arc::unwrap_or_clone(run.source),
             database: run.database,
+            schema: run.schema,
+            on: run.on,
             limits: run.limits,
             read_only: self == Self::ReadOnly,
             gate: self.gate(),

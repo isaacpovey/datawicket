@@ -79,6 +79,15 @@ pub(crate) enum Answer {
     MayDiffer,
 }
 
+/// What the names in a later statement of the source stand for, once this one ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NamesAfter {
+    TheSame,
+    /// It ends a transaction or goes back in it, and so undoes a `set local`.
+    TheSameOutsideTransaction,
+    MayDiffer,
+}
+
 /// How many rows a value makes out of one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Makes {
@@ -95,6 +104,8 @@ pub(crate) struct Contents {
     pub names: Vec<Name>,
     pub execution: Execution,
     pub answer: Answer,
+    /// Where its kind says more than the traits.
+    pub names_after: Option<NamesAfter>,
     seen: HashSet<Name>,
     /// What it does besides reading, in plain words.
     effects: Vec<String>,
@@ -112,6 +123,7 @@ impl Contents {
             names: vec![],
             execution: Execution::Runs,
             answer: Answer::TheSame,
+            names_after: None,
             seen: HashSet::new(),
             effects: vec![],
             common_tables: vec![],
@@ -137,6 +149,21 @@ impl Contents {
 
     pub(crate) fn add_unknown(&mut self) {
         self.add_high(Trait::NotUnderstood);
+    }
+
+    pub(crate) fn names_after(&self) -> NamesAfter {
+        let moves = [
+            Trait::ChangesSchema,
+            Trait::HiddenEffects,
+            Trait::NotUnderstood,
+        ];
+        let sets = |it: &Name| it.kind == Kind::Function && it.name == "set_config";
+        let may_differ =
+            moves.iter().any(|it| self.traits.contains(it)) || self.names.iter().any(sets);
+        self.names_after.unwrap_or(match may_differ {
+            true => NamesAfter::MayDiffer,
+            false => NamesAfter::TheSame,
+        })
     }
 
     pub(crate) fn add_effect(&mut self, effect: String) {

@@ -54,7 +54,7 @@ impl Console {
     }
 
     pub async fn operation(&self, source: &str) -> Operation {
-        let prepared = self.session.prepare(source).await.unwrap();
+        let prepared = self.prepare(source).await;
         prepared.operations.into_iter().next().unwrap()
     }
 
@@ -91,7 +91,7 @@ impl Console {
 
     /// What each statement would change, as a console asks for it.
     async fn matched_in_turn(&self, source: &str) -> Vec<Matched> {
-        let operations = self.session.prepare(source).await.unwrap().operations;
+        let operations = self.prepare(source).await.operations;
         let mut matched = vec![];
         for (index, operation) in operations.iter().enumerate() {
             let request = PreviewRequest {

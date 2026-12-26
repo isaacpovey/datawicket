@@ -228,6 +228,7 @@ fn of_engine(error: &EngineError) -> Trouble {
         | EngineError::Cancelled
         | EngineError::EditConflict { .. }
         | EngineError::PartlySaved { .. }
+        | EngineError::Reconnected
         | EngineError::Unsupported(_)
         | EngineError::Lost
         | EngineError::StopUnconfirmed(_)

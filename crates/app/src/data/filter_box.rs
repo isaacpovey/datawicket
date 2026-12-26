@@ -51,7 +51,7 @@ impl FilterBox {
         });
         let completion = cx.new(|cx| Completion::new(editor.clone(), cx));
         let suggested = &services.suggested;
-        let names = suggested.update(cx, |all, cx| all.on((&known.saved, language), cx));
+        let names = suggested.update(cx, |all, cx| all.on((&known.saved, language, None), cx));
         completion.update(cx, |completion, cx| {
             completion.complete_after(start);
             completion.set_database(object.path.first().cloned().unwrap_or_default(), cx);

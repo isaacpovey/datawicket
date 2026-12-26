@@ -68,6 +68,7 @@ pub(crate) fn prepare(source: &str) -> Prepared {
     Prepared {
         operations: iter::once(whole).chain(named_changes(source)).collect(),
         complete: false,
+        on: None,
     }
 }
 

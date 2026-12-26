@@ -1,6 +1,9 @@
 use std::{env, num::NonZeroU64, path::PathBuf, sync::Arc};
 
-use datawicket_core::{connection::Connection, engine::Limits};
+use datawicket_core::{
+    connection::{Connection, ServerConnectionId},
+    engine::Limits,
+};
 use gpui::{Context, Window};
 use tokio::sync::{oneshot::error::RecvError, watch};
 
@@ -26,6 +29,8 @@ const EVERY_ROW: Limits = Limits {
 struct Origin {
     source: Arc<String>,
     database: Option<String>,
+    schema: Option<String>,
+    on: Option<ServerConnectionId>,
     connection: Connection,
 }
 
@@ -77,6 +82,8 @@ impl Console {
         Some(Origin {
             source: Arc::clone(source),
             database: shown.database.clone(),
+            schema: shown.schema.clone(),
+            on: shown.on,
             connection: shown.connection.clone()?,
         })
     }
@@ -89,6 +96,8 @@ impl Console {
         let Origin {
             source,
             database,
+            schema,
+            on,
             connection,
         } = origin;
         self.end_work(cx);
@@ -108,6 +117,8 @@ impl Console {
             run: Run {
                 source,
                 database,
+                schema,
+                on,
                 limits: EVERY_ROW,
                 cancel: cancel.clone(),
             },

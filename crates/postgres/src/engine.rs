@@ -5,7 +5,7 @@ use datawicket_core::{
     connection::{Connection, EngineId, Route, RouteKind, SignIn, SignInKind, Tls},
     engine::{
         ConnectRequest, DatabaseChoice, Engine, EngineDescriptor, EngineError, IamRegion, Language,
-        ParsedUrl, Returns, Session, SpecError,
+        ParsedUrl, Returns, SchemaChoice, Session, SpecError,
     },
 };
 
@@ -35,6 +35,7 @@ impl Default for PostgresEngine {
                 iam_region: IamRegion::Used,
                 returns: Returns::Rows,
                 databases: DatabaseChoice::OnePerConnection,
+                schemas: SchemaChoice::OnePerTab,
             },
         }
     }

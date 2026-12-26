@@ -1,8 +1,8 @@
 use std::sync::{Arc, Weak};
 
 use datawicket_core::{
-    connection::{Connection, TabId},
-    engine::{EngineError, RunEvent, Session},
+    connection::{Connection, ServerConnectionId, TabId},
+    engine::{EngineError, Place, PrepareRequest, RunEvent, Session},
 };
 use datawicket_runtime::{ConnectionError, Connections, Owner, SessionKey};
 use datawicket_store::Connections as ConnectionStore;
@@ -49,13 +49,21 @@ pub struct Export {
 
 pub struct Prepare {
     pub source: Arc<String>,
+    pub schema: Option<String>,
     pub cancel: CancellationToken,
+}
+
+pub struct Prepared {
+    /// `None` when nothing needs asking.
+    pub dangers: Option<Dangers>,
+    /// Where the run has to be, or the answer is about something else.
+    pub on: Option<ServerConnectionId>,
 }
 
 type Answer<T> = oneshot::Sender<T>;
 
 enum Job {
-    Prepare(Prepare, Answer<Result<Option<Dangers>, RunError>>),
+    Prepare(Prepare, Answer<Result<Prepared, RunError>>),
     Run(Access, Run, mpsc::Sender<Update>),
     Export(Export, Answer<Result<u64, ExportError>>),
 }
@@ -94,10 +102,7 @@ impl Runner {
     }
 
     /// What a person should know before this runs. The answer is an error when the worker is gone.
-    pub fn dangers(
-        &self,
-        prepare: Prepare,
-    ) -> oneshot::Receiver<Result<Option<Dangers>, RunError>> {
+    pub fn prepare(&self, prepare: Prepare) -> oneshot::Receiver<Result<Prepared, RunError>> {
         let (answer, prepared) = oneshot::channel();
         self.queue(Job::Prepare(prepare, answer));
         prepared
@@ -150,7 +155,7 @@ impl Worker {
             match job {
                 Job::Prepare(prepare, answer) => {
                     // Nobody waits for the answer once the run was cancelled.
-                    answer.send(self.dangers(&prepare).await).unwrap_or(());
+                    answer.send(self.prepare(&prepare).await).unwrap_or(());
                 }
                 Job::Run(access, run, updates) => {
                     self.run((access, run), updates).await;
@@ -193,14 +198,24 @@ impl Worker {
         }
     }
 
-    async fn dangers(&mut self, prepare: &Prepare) -> Result<Option<Dangers>, RunError> {
+    async fn prepare(&mut self, prepare: &Prepare) -> Result<Prepared, RunError> {
         let session = self.session(&prepare.cancel).await?;
+        let request = PrepareRequest {
+            source: &prepare.source,
+            place: Some(Place {
+                tab: self.tab,
+                schema: prepare.schema.as_deref(),
+            }),
+        };
         let prepared = prepare
             .cancel
-            .run_until_cancelled(session.prepare(&prepare.source))
+            .run_until_cancelled(session.prepare(request))
             .await
             .unwrap_or(Err(EngineError::Cancelled))?;
-        Ok(dangers(&prepared))
+        Ok(Prepared {
+            dangers: dangers(&prepared),
+            on: prepared.on,
+        })
     }
 
     async fn start(
@@ -266,8 +281,13 @@ impl Worker {
     /// Runs the statement again without the grid's row limit. Never changes data, so that
     /// exporting what an `insert … returning` returned does not insert it twice.
     async fn export(&mut self, export: Export) -> Result<u64, ExportError> {
-        let cancel = export.run.cancel.clone();
-        let (_, mut events) = self.start((Access::ReadOnly, export.run)).await?;
+        // Cancelling the person's own would make a failure look like their Cancel.
+        let cancel = export.run.cancel.child_token();
+        let run = Run {
+            cancel: cancel.clone(),
+            ..export.run
+        };
+        let (_, mut events) = self.start((Access::ReadOnly, run)).await?;
         let source = (&mut events, &export.progress);
         let written = export.target.write(source, &cancel).await;
         if written.is_err() {

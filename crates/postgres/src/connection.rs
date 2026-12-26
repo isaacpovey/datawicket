@@ -6,7 +6,7 @@ use std::{
 };
 
 use datawicket_core::{
-    connection::{HostPort, SignIn, Target, Tls},
+    connection::{HostPort, ServerConnectionId, SignIn, Target, Tls},
     engine::{ConnectRequest, Credentials, EngineError, ServerInfo, SpecError},
 };
 use secrecy::ExposeSecret;
@@ -16,7 +16,9 @@ use tokio::{
     task::JoinHandle,
     time::timeout,
 };
-use tokio_postgres::{AsyncMessage, CancelToken, Client, Config, config::SslMode};
+use tokio_postgres::{
+    AsyncMessage, CancelToken, Client, Config, config::SslMode, error::SqlState, types::Type,
+};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 use crate::{
@@ -51,6 +53,7 @@ pub(crate) struct Connection {
 
 /// What a run needs next to the client: the server's notices, and a way to interrupt it.
 pub(crate) struct Link {
+    pub id: ServerConnectionId,
     pub notices: mpsc::Receiver<String>,
     canceller: Canceller,
     /// `None` once the socket was dropped.
@@ -98,6 +101,19 @@ impl Connector {
             }))?
     }
 
+    /// The connection looks for names without a schema only in this one, besides the server's own.
+    pub(crate) async fn open_in(&self, schema: Option<&str>) -> Result<Connection, EngineError> {
+        let mut connection = self.open().await?;
+        if let Some(schema) = schema {
+            timeout(CONNECT_TIMEOUT, connection.choose(schema))
+                .await
+                .or(Err(EngineError::Lost))?
+                .map_err(|error| while_connecting(&error, &self.host))?
+                .ok_or_else(|| no_schema(schema))?;
+        }
+        Ok(connection)
+    }
+
     async fn connect(&self, config: &Config) -> Result<Connection, EngineError> {
         let (client, connection) = config
             .connect(self.tls.clone())
@@ -106,6 +122,7 @@ impl Connector {
         let server = server_info(&connection);
         let (sender, notices) = mpsc::channel(NOTICE_BUFFER);
         let mut link = Link {
+            id: ServerConnectionId::generate(),
             notices,
             canceller: Canceller {
                 token: client.cancel_token(),
@@ -124,7 +141,29 @@ impl Connector {
     }
 }
 
+fn no_schema(name: &str) -> EngineError {
+    EngineError::Query {
+        message: format!("schema {name:?} does not exist, or this user may not use it"),
+        code: Some(SqlState::INVALID_SCHEMA_NAME.code().to_owned()),
+        position: None,
+    }
+}
+
 impl Connection {
+    /// `None` when names are not looked for there, such as for `$user` or one that is gone.
+    async fn choose(&mut self, schema: &str) -> Result<Option<()>, tokio_postgres::Error> {
+        let choose =
+            "select pg_catalog.set_config('search_path', pg_catalog.quote_ident($1), false)";
+        let current = "select pg_catalog.current_schema()::pg_catalog.text";
+        let client = &self.client;
+        let choosing = pin!(async {
+            client.query_typed(choose, &[(&schema, Type::TEXT)]).await?;
+            client.query_typed_one(current, &[]).await?.try_get(0)
+        });
+        let chosen: Option<String> = self.link.discard_notices_during(choosing).await?;
+        Ok((chosen.as_deref() == Some(schema)).then_some(()))
+    }
+
     /// Says goodbye, so the server rolls back an open transaction before this returns.
     pub(crate) async fn close(self) {
         drop(self.client);

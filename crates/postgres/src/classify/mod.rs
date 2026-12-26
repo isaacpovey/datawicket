@@ -9,8 +9,8 @@ use pg_query::NodeEnum;
 use tokio_postgres::Client;
 
 use crate::{error::PostgresError, table::RowSecurity};
-use contents::Contents;
 pub(crate) use contents::{Answer, Makes};
+use contents::{Contents, NamesAfter};
 use facts::Facts;
 pub(crate) use parse::{Parsed, is_quick_to_scan, parse, parse_one, read};
 
@@ -33,14 +33,34 @@ pub(crate) async fn statements(source: String) -> Vec<Parsed> {
 }
 
 impl Parsed {
+    pub(crate) fn needs_facts(&self) -> bool {
+        label::needs_facts(&self.source, &self.contents)
+    }
+
     /// Asks the server what the names in the statement stand for right now. Nothing is kept
     /// for later, because `set search_path` or another session can change the answer.
     pub(crate) async fn label(self, client: &Client) -> Result<Operation, tokio_postgres::Error> {
-        let facts = match label::needs_facts(&self.source, &self.contents) {
+        let facts = match self.needs_facts() {
             true => Some(Facts::look_up(client, &self.contents.names).await?),
             false => None,
         };
         Ok(label::label(&self.source, self.contents, facts.as_ref()))
+    }
+}
+
+/// A later statement cannot be looked up before one that changes the search path, for example.
+pub(crate) fn distrust_moved_names((statements, is_in_transaction): (&mut [Parsed], bool)) {
+    let moves = |it: &Parsed| match it.contents.names_after() {
+        NamesAfter::TheSame => false,
+        NamesAfter::TheSameOutsideTransaction => is_in_transaction,
+        NamesAfter::MayDiffer => true,
+    };
+    let after = statements
+        .iter()
+        .position(moves)
+        .map_or(statements.len(), |it| it + 1);
+    for statement in statements[after..].iter_mut().filter(|it| it.needs_facts()) {
+        statement.contents.add_unknown();
     }
 }
 
@@ -55,6 +75,11 @@ pub(crate) async fn label_all(
         let together: Vec<_> = left.by_ref().take(LOOKED_UP_TOGETHER).collect();
         if together.is_empty() {
             return Ok(operations);
+        }
+        if !together.iter().any(Parsed::needs_facts) {
+            let labelled = together.into_iter();
+            operations.extend(labelled.map(|it| label::label(&it.source, it.contents, None)));
+            continue;
         }
         let names: Vec<_> = together
             .iter()
