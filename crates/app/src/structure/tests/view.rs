@@ -3,6 +3,7 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 use datawicket_core::{
     catalog::{Constraint, Field, ObjectDetail, Relation},
     connection::{Connection, Environment},
+    engine::EngineError,
 };
 use datawicket_postgres::PostgresEngine;
 use gpui::{Modifiers, TestAppContext, VisualTestContext, point};
@@ -12,7 +13,7 @@ use tokio::runtime::Runtime;
 use super::{super::*, orders, table};
 use crate::{
     actions,
-    test_world::{FakeDatabase, World, wait_until, with_postgres::Server},
+    test_world::{FakeDatabase, OpenBrowser, World, wait_until, with_postgres::Server},
 };
 
 /// The structure of "orders" in a window of its own.
@@ -407,4 +408,55 @@ fn a_copied_table_can_be_created_again_on_postgres_14(cx: &mut TestAppContext) {
 #[cfg_attr(not(feature = "integration"), ignore = "it starts a container")]
 fn a_copied_table_can_be_created_again_on_postgres_18(cx: &mut TestAppContext) {
     a_copied_table_can_be_created_again("18", cx);
+}
+
+#[gpui::test]
+fn a_sign_in_to_aws_can_be_cancelled_and_started_again(cx: &mut TestAppContext) {
+    let world = world();
+    *world.database.refuses.lock().unwrap() = Some(EngineError::AwsSessionExpired {
+        profile: "reader".to_owned(),
+    });
+    let mut it = open(world, table("orders"), cx);
+    it.wait_for_answer();
+
+    let browser = OpenBrowser::default();
+    let signs_in = it.read(|view| view.services.sign_in_to_aws.clone());
+    it.view.update(it.cx, |view, _| {
+        view.services.sign_in_to_aws = browser.sign_in()
+    });
+    it.put_right();
+    it.cx.run_until_parked();
+    it.cx.simulate_keystrokes("cmd-r");
+    it.cx.run_until_parked();
+    assert_eq!(browser.waiting(), 1);
+    assert!(it.read(|view| view.signing_in.is_some()));
+    it.cx.simulate_keystrokes("cmd-.");
+    assert!(it.read(|view| view.signing_in.is_none()));
+    wait_until(it.cx, |_| browser.waiting() == 0);
+
+    it.view
+        .update(it.cx, |view, _| view.services.sign_in_to_aws = signs_in);
+    it.put_right();
+    it.wait_for(|view| view.shown.is_some());
+    assert_eq!(it.remedy(), None);
+    assert!(it.read(|view| view.signing_in.is_none()));
+}
+
+#[gpui::test]
+fn a_failed_sign_in_to_aws_is_not_hidden_by_an_earlier_question(cx: &mut TestAppContext) {
+    let world = world();
+    *world.database.refuses.lock().unwrap() = Some(EngineError::AwsSessionExpired {
+        profile: "reader".to_owned(),
+    });
+    let mut it = open(world, table("orders"), cx);
+    it.wait_for_answer();
+    let failed = Err("nobody signed in".to_owned());
+    it.view.update_in(it.cx, |view, window, cx| {
+        view.load((window, cx));
+        view.finish_signing_in(failed, (window, cx));
+    });
+    // Time for the answer to come.
+    std::thread::sleep(Duration::from_millis(50));
+    it.cx.run_until_parked();
+    assert_eq!(it.remedy(), Some(Remedy::LoadAgain));
 }

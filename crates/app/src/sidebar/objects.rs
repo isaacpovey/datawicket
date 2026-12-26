@@ -10,6 +10,7 @@ use crate::console::short_count;
 pub enum Contents {
     Loading,
     NeedsAwsSignIn,
+    WaitingForBrowser,
     Listed(Vec<Object>),
     Failed(SharedString),
 }

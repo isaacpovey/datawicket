@@ -145,7 +145,7 @@ mod tests {
         shell::{SavedLayout, SavedTab, TabKind},
         sidebar::EditedConnection,
         test_world::{
-            World,
+            OpenBrowser, World,
             programs::{signed, soon_enough},
             slow_secrets::SlowSecrets,
             wait_until,
@@ -273,6 +273,21 @@ mod tests {
             .unwrap();
         cx.quit();
         assert_eq!(*world.database.cancelled.lock().unwrap(), 1);
+    }
+
+    #[gpui::test]
+    fn quitting_ends_a_sign_in_that_waits_for_the_browser(cx: &mut TestAppContext) {
+        let world = World::new(&[]);
+        let services = world.services(cx);
+        cx.update(|cx| unfinished(&services, cx).finish_on_quit(&services.bridge, cx));
+        let browser = OpenBrowser::default();
+        let signing_in = (browser.sign_in())("reader".to_owned());
+        let workers = services.workers.clone();
+        let signing_in = async move { workers.until_quit(signing_in).await };
+        let _signing_in = services.bridge.run(signing_in);
+        assert_eq!(browser.waiting(), 1);
+        cx.quit();
+        assert_eq!(browser.waiting(), 0);
     }
 
     #[gpui::test]

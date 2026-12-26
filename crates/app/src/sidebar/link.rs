@@ -76,8 +76,10 @@ impl Link {
 
     /// While the connection is still opening, its own row says so.
     pub fn contents_to_show(&self) -> Option<&Contents> {
-        if matches!(self.status(), Status::NeedsAwsSignIn { .. }) {
-            return Some(&Contents::NeedsAwsSignIn);
+        match self.status() {
+            Status::NeedsAwsSignIn { .. } => return Some(&Contents::NeedsAwsSignIn),
+            Status::WaitingForBrowser => return Some(&Contents::WaitingForBrowser),
+            Status::Closed | Status::Opening(_) | Status::Open | Status::Failed(_) => {}
         }
         let contents = self.contents.as_ref()?;
         let is_open = matches!(*self.state.borrow(), ConnectionState::Open);

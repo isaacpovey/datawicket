@@ -23,7 +23,7 @@ use super::{
     paging::{Next, Total, how_many},
 };
 use crate::{
-    actions::{CancelEdit, EditCell, Find, Refresh, Save},
+    actions::{CancelEdit, CancelRun, EditCell, Find, Refresh, Save},
     complete::with_completion,
     console::Access,
     grid::one_line,
@@ -356,14 +356,17 @@ impl Render for DataView {
         let put_right = cx.listener(|view, remedy: &Remedy, window, cx| {
             view.put_right(remedy, (window, cx));
         });
-        let trouble = self
-            .trouble
-            .as_ref()
-            .map(|trouble| trouble_view(("trouble", trouble), put_right));
+        let signing_in = self.signing_in.as_ref().map(|it| &it.trouble);
+        let trouble = signing_in
+            .or(self.trouble.as_ref())
+            .map(|trouble| trouble_view(("trouble", trouble), put_right, window));
         let measured = cx.weak_entity();
         let has_unsaved = self.has_unsaved();
         let view = Self::with_actions(div().key_context(VIEW), cx);
-        view.when(has_unsaved, |view| {
+        view.when(self.signing_in.is_some(), |view| {
+            view.on_action(cx.listener(|view, _: &CancelRun, _, cx| view.cancel_sign_in(cx)))
+        })
+        .when(has_unsaved, |view| {
             view.on_action(cx.listener(|view, _: &Save, window, cx| view.save((window, cx))))
         })
         .on_prepaint(move |bounds, _, cx| {

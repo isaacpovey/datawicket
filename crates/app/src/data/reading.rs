@@ -15,7 +15,7 @@ use super::{
 use crate::{
     console::SHOWN_AFTER,
     grid::GridEvent,
-    structure::{Remedy, Trouble},
+    structure::{Remedy, SigningIn, Trouble},
     tree::TreeEvent,
 };
 
@@ -297,7 +297,8 @@ impl DataView {
         match remedy {
             Remedy::Reconnect => self.unless_unsaved(Self::reconnect, (window, cx)),
             Remedy::LoadAgain | Remedy::CopyAgain => self.try_again((window, cx)),
-            Remedy::SignInToAws(profile) => self.sign_in_to_aws(profile.clone(), (window, cx)),
+            Remedy::SignInToAws(profile) => self.sign_in_to_aws(profile, (window, cx)),
+            Remedy::CancelSignIn => self.cancel_sign_in(cx),
         }
     }
 
@@ -339,11 +340,10 @@ impl DataView {
     }
 
     /// In the browser. Asks the server again afterwards.
-    fn sign_in_to_aws(&mut self, profile: String, (window, cx): InWindow<'_, '_>) {
-        let signing_in = (self.services.sign_in_to_aws)(profile);
+    fn sign_in_to_aws(&mut self, profile: &str, (window, cx): InWindow<'_, '_>) {
+        let signing_in = (self.services.sign_in_to_aws)(profile.to_owned());
         let signing_in = self.services.bridge.run(signing_in);
-        self.say("Finish signing in in your browser.", cx);
-        self.asking = Some(cx.spawn_in(window, async move |view, cx| {
+        let work = cx.spawn_in(window, async move |view, cx| {
             let signed_in = match signing_in.await {
                 Ok(result) => result.map_err(|error| error.to_string()),
                 Err(panic) => Err(panic.to_string()),
@@ -353,15 +353,28 @@ impl DataView {
                 view.finish_signing_in(signed_in, (window, cx));
             })
             .unwrap_or(());
-        }));
+        });
+        self.signing_in = Some(SigningIn::new(profile, work));
+        cx.notify();
     }
 
-    fn finish_signing_in(&mut self, signed_in: Result<(), String>, (window, cx): InWindow<'_, '_>) {
-        self.notice = None;
+    pub(super) fn cancel_sign_in(&mut self, cx: &mut Context<Self>) {
+        self.signing_in = None;
+        cx.notify();
+    }
+
+    pub(super) fn finish_signing_in(
+        &mut self,
+        signed_in: Result<(), String>,
+        (window, cx): InWindow<'_, '_>,
+    ) {
+        self.signing_in = None;
         cx.notify();
         match signed_in {
             Ok(()) => self.try_again((window, cx)),
             Err(reason) => {
+                // Their answers would only say again that the session has expired.
+                (self.reading, self.asking) = (None, None);
                 self.trouble = Some(Trouble::failed("Could not sign in to AWS", &reason));
             }
         }

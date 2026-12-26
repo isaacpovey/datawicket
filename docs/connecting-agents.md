@@ -142,4 +142,4 @@ What else can happen:
 | An agent you allowed is asked about again | It was not used for a while, or it is unverified and was updated |
 | "This access was changed outside DataWicket" | The saved access does not match its seal, so it does not count. Remove the agent and allow it again. [Why](security.md#on-disk) |
 | The agent says that you did not allow it, but you see no question | You chose **Not now** or did not answer a short while ago. Look for **Answer** on the Agents page, or let the agent try again after ten minutes |
-| A notification that an agent needs you to sign in to AWS | Press **Sign in**, finish in the browser, and tell the agent to go on |
+| A notification that an agent needs you to sign in to AWS | Press **Sign in**, finish in the browser, and tell the agent to go on. The notification then has **Cancel**, and says so if the sign-in failed |

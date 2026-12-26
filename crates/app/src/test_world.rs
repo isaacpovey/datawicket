@@ -1,6 +1,7 @@
 mod fake_database;
 pub mod fake_rows;
 mod late_clock;
+mod open_browser;
 pub mod outline;
 mod pretend;
 pub mod programs;
@@ -39,7 +40,7 @@ use semver::Version;
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
 
-pub use self::fake_database::FakeDatabase;
+pub use self::{fake_database::FakeDatabase, open_browser::OpenBrowser};
 use self::{fake_database::FakeEngine, late_clock::LateClock};
 use crate::{
     agents::{Asking, Guide, KnownAgents, Setup},

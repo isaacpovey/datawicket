@@ -9,15 +9,17 @@ use gpui::{
 use gpui_component::input::Editor;
 
 use super::{
-    Copying, Page, Remedy, SearchBox, Segment, ShowRows, Structure, WaitsFor, keys::LIST, pages,
+    Copying, Page, Remedy, SearchBox, Segment, ShowRows, Structure, Trouble, keys::LIST, pages,
     segments, trouble_view,
 };
 use crate::{
-    actions::{CopyAsSql, Find, Refresh, with_shortcut},
+    actions::{CancelRun, CopyAsSql, Find, Refresh, with_shortcut},
     console::{count, line_numbers},
     search_list::{Leave, OpenSelected, SelectNext, SelectPrevious, Step, key_context, search_box},
     shell::{Content, View},
 };
+
+const ASKING: &str = "Asking the server…";
 
 impl View for Entity<Structure> {
     fn title(&self, cx: &App) -> SharedString {
@@ -116,8 +118,8 @@ impl Structure {
             return Some("Copied".to_owned());
         }
         let shown = self.shown.as_ref()?;
-        if let Some(waits_for) = self.visible_wait() {
-            return Some(words_for(waits_for).to_owned());
+        if self.is_waiting() {
+            return Some(ASKING.to_owned());
         }
         match shown.page {
             Page::Schema => {
@@ -154,7 +156,8 @@ impl Structure {
                 ("Refresh", ButtonKind::Quiet)
             }
         };
-        let availability = match self.visible_wait().is_some() || self.known(cx).is_none() {
+        let is_busy = self.is_waiting() || self.signing_in.is_some();
+        let availability = match is_busy || self.known(cx).is_none() {
             true => Availability::Unavailable,
             false => Availability::Available,
         };
@@ -163,9 +166,20 @@ impl Structure {
             .on_click(cx.listener(|view, _, window, cx| view.load((window, cx))))
     }
 
+    fn troubles(&self) -> Vec<(&'static str, &Trouble)> {
+        if let Some(signing_in) = &self.signing_in {
+            return vec![("trouble", &signing_in.trouble)];
+        }
+        let troubles = [("trouble", &self.trouble), ("not-copied", &self.not_copied)];
+        let troubles = troubles.into_iter();
+        troubles
+            .filter_map(|(id, trouble)| Some((id, trouble.as_ref()?)))
+            .collect()
+    }
+
     fn body(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(shown) = &self.shown else {
-            let words = self.visible_wait().map(words_for);
+            let words = self.is_waiting().then_some(ASKING);
             return div()
                 .p(px(16.))
                 .text_color(cx.tokens().dim)
@@ -194,25 +208,18 @@ impl Structure {
     }
 }
 
-fn words_for(waits_for: WaitsFor) -> &'static str {
-    match waits_for {
-        WaitsFor::Server => "Asking the server…",
-        WaitsFor::Browser => "Finish signing in in your browser",
-    }
-}
-
 impl Render for Structure {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let can_copy = self.can_copy(cx);
         let is_list = self.page().is_some_and(|page| !page.is_text());
-        let troubles = [("trouble", &self.trouble), ("not-copied", &self.not_copied)];
-        let troubles: Vec<_> = troubles
+        let troubles: Vec<_> = self
+            .troubles()
             .into_iter()
-            .filter_map(|(id, trouble)| {
+            .map(|(id, trouble)| {
                 let put_right = cx.listener(|view, remedy: &Remedy, window, cx| {
                     view.put_right(remedy, (window, cx));
                 });
-                Some(trouble_view((id, trouble.as_ref()?), put_right))
+                trouble_view((id, trouble), put_right, window)
             })
             .collect();
         div()
@@ -224,6 +231,9 @@ impl Render for Structure {
             .on_action(cx.listener(|view, _: &Leave, window, cx| view.stop_searching(window, cx)))
             .on_action(cx.listener(|view, _: &Find, window, cx| view.find(window, cx)))
             .on_action(cx.listener(|view, _: &Refresh, window, cx| view.load((window, cx))))
+            .when(self.signing_in.is_some(), |view| {
+                view.on_action(cx.listener(|view, _: &CancelRun, _, cx| view.cancel_sign_in(cx)))
+            })
             .when(can_copy, |view| {
                 view.on_action(cx.listener(|view, _: &CopyAsSql, _, cx| view.copy_as_sql(cx)))
             })

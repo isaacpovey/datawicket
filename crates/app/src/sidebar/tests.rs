@@ -1,7 +1,8 @@
-use gpui::{App, Pixels, Point, point, px};
+use gpui::{App, Context, Pixels, Point, point, px};
 
 pub use super::link::Status;
 use super::{Row, Sidebar, row_view::ROW_HEIGHT, rows::tests::line};
+use crate::services::SignInToAws;
 
 impl Sidebar {
     /// Every row as text, with a star at the selected one.
@@ -15,6 +16,16 @@ impl Sidebar {
                 format!("{}{mark}", line(self.saved(cx), row))
             })
             .collect()
+    }
+
+    pub fn sign_in_with(&mut self, sign_in: SignInToAws) {
+        self.services.sign_in_to_aws = sign_in;
+    }
+
+    /// The line below the first connection.
+    pub fn press_note(&mut self, cx: &mut Context<Self>) {
+        self.select_at(1, cx);
+        self.activate(cx);
     }
 
     pub fn in_front(&self) -> Option<&super::InFront> {

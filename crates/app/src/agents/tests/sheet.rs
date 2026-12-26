@@ -338,16 +338,23 @@ fn nothing_can_be_ticked_before_the_person_looked(cx: &mut TestAppContext) {
 }
 
 pub(super) fn without_window(world: &World, cx: &mut TestAppContext) -> Services {
+    let services = world.services(cx);
+    start_without_window((world, &services), cx);
+    services
+}
+
+pub(super) fn start_without_window(
+    (world, services): (&World, &Services),
+    cx: &mut TestAppContext,
+) {
     prepare(cx);
     cx.update(|cx| cx.set_app_identity("com.example.datawicket", "DataWicket"));
     world.has_said_that_it_keeps_running();
-    let services = world.services(cx);
     cx.update(|cx| {
         let layout = watch::Sender::new(SavedLayout::default());
         main_window::init(layout, services.clone(), cx);
         show_without_main_window(services.clone(), cx);
     });
-    services
 }
 
 /// [`wait_until`] needs a window.
