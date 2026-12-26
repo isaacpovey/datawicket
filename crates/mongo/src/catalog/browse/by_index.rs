@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use mongodb::bson::{Bson, Document, doc};
 
 use super::{
@@ -8,16 +6,12 @@ use super::{
 };
 use crate::{
     catalog::{
-        error::{CatalogError, if_available},
+        error::{CatalogError, if_offered},
         namespace::Namespace,
         read::{Command, Reader},
     },
     value::{to_bson, to_value},
 };
-
-/// In the order of the index, a filter that few documents match reads nearly all of them, one by
-/// one. That can take ten times as long as sorting what it finds.
-const FILTERED_LIMIT: Duration = Duration::from_secs(2);
 
 const EDGE: &str = "edge";
 
@@ -26,7 +20,7 @@ enum Edge {
     At(Bson),
     /// All that is left fits.
     End,
-    /// No index can be asked for this value.
+    /// No index can be asked for this value, or it cannot be sent back as it is.
     Unclear,
 }
 
@@ -43,30 +37,28 @@ pub(super) struct PageReader<'a> {
 
 impl PageReader<'_> {
     pub(super) async fn answers(self) -> Result<Answers, CatalogError> {
-        if let Some(field) = self.order.by_indexable_field() {
-            let reader = match self.filter.is_empty() {
-                true => self.reader,
-                false => self.reader.within(FILTERED_LIMIT),
-            };
-            let by_index = Self { reader, ..self }.by_index(field).await;
-            if let Some(answers) = if_available(by_index)?.flatten() {
-                return Ok(answers);
-            }
+        // With a filter that few documents match, the server would go through nearly the whole
+        // index, one document at a time
+        if self.filter.is_empty()
+            && let Some(field) = self.order.by_indexable_field()
+            && let Some(answers) = if_offered(self.by_index(field).await)?.flatten()
+        {
+            return Ok(answers);
         }
         let mut answers = Answers::up_to(self.limit, self.order);
-        self.add(&mut answers, vec![]).await?;
+        let filter = doc! { "$match": self.filter };
+        self.add(&mut answers, vec![filter]).await?;
         Ok(answers)
     }
 
     /// An index keeps equal values in no order that we can use. So the page is made of three
     /// parts: what is left of the last value, all values that fit as a whole, and the start of
-    /// the one at the edge. `None` when no index helps.
+    /// the one at the edge. `None` when no index helps, or when documents went away meanwhile.
     async fn by_index(self, field: &ByField) -> Result<Option<Answers>, CatalogError> {
-        let last = self.start.after_key();
-        let can_start = last.is_none_or(|(value, id)| can_narrow(value) && can_narrow(id));
-        if !can_start || !self.has_index(field).await? {
+        if !self.start.can_narrow() || !self.has_index(field).await? {
             return Ok(None);
         }
+        let last = self.start.after_key();
         let mut answers = Answers::up_to(self.limit, self.order);
         if let Some((value, id)) = last {
             let rest = Equals {
@@ -97,14 +89,15 @@ impl PageReader<'_> {
                 });
                 let start = doc! { "$unionWith": {
                     "coll": &self.namespace.collection,
-                    "pipeline": self.filtered(start),
+                    "pipeline": start,
                 } };
                 whole(Some(value)).into_iter().chain([start]).collect()
             }
             Edge::Unclear => return Ok(None),
         };
         self.add(&mut answers, parts).await?;
-        Ok(Some(answers))
+        let is_whole = answers.has_more() || matches!(edge, Edge::End);
+        Ok(is_whole.then_some(answers))
     }
 
     /// Asks about the first document, because the answer repeats the question and a value can be
@@ -137,10 +130,13 @@ impl PageReader<'_> {
         let Some(found) = found.first() else {
             return Ok(Edge::End);
         };
+        if !can_narrow(found) {
+            return Ok(Edge::Unclear);
+        }
         let value = found.get(EDGE).ok().flatten();
-        let value = value.ok_or(CatalogError::Malformed)?;
-        let value = to_value(value).and_then(|value| to_bson(&value)).ok();
-        Ok(value.filter(can_narrow).map_or(Edge::Unclear, Edge::At))
+        let value = to_value(value.ok_or(CatalogError::Malformed)?);
+        let value = value.and_then(|value| to_bson(&value));
+        Ok(value.map_or(Edge::Unclear, Edge::At))
     }
 
     /// Adds the first of what these stages find.
@@ -166,13 +162,8 @@ impl PageReader<'_> {
     fn aggregate(self, stages: Vec<Document>, cursor: Document) -> Document {
         doc! {
             "aggregate": &self.namespace.collection,
-            "pipeline": self.filtered(stages),
+            "pipeline": stages,
             "cursor": cursor,
         }
-    }
-
-    fn filtered(self, stages: Vec<Document>) -> Vec<Document> {
-        let filter = doc! { "$match": self.filter };
-        [filter].into_iter().chain(stages).collect()
     }
 }

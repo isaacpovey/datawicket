@@ -11,6 +11,16 @@ use crate::{
 
 /// What the server calls running past `maxTimeMS`.
 const MAX_TIME_EXPIRED: i32 = 50;
+const NOT_OFFERED: [i32; 8] = [
+    13,    // Unauthorized
+    59,    // CommandNotFound
+    115,   // CommandNotSupported
+    323,   // APIStrictError
+    40324, // A stage that the server does not know
+    8000,  // AtlasError, for what a small cluster may not use
+    303,   // Not supported by Amazon DocumentDB
+    304,   // The same, for a stage
+];
 
 #[derive(thiserror::Error)]
 pub(crate) enum CatalogError {
@@ -106,6 +116,17 @@ pub(super) fn if_available<T>(answer: Result<T, CatalogError>) -> Result<Option<
         Ok(answer) => Ok(Some(answer)),
         Err(CatalogError::TimedOut) => Ok(None),
         Err(CatalogError::Server(error)) if matches!(*error.kind, ErrorKind::Command(_)) => {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// `None` when the server does not have the command or a stage of it, or not for this user.
+pub(super) fn if_offered<T>(answer: Result<T, CatalogError>) -> Result<Option<T>, CatalogError> {
+    match answer {
+        Ok(answer) => Ok(Some(answer)),
+        Err(CatalogError::Server(error)) if matches!(&*error.kind, ErrorKind::Command(refusal) if NOT_OFFERED.contains(&refusal.code)) => {
             Ok(None)
         }
         Err(error) => Err(error),

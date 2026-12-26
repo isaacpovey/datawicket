@@ -2,15 +2,15 @@
 
 use std::iter::successors;
 
-use mongodb::bson::{Bson, Document, RawDocument, RawDocumentBuf, doc};
+use mongodb::bson::{Bson, Document, RawBsonRef, RawDocument, RawDocumentBuf, doc};
 
-use super::{ByField, Direction, ID, Next, Order, comes_after, matching};
+use super::{ByField, Direction, ID, Next, Order, Start, comes_after, matching};
 
 /// The types that sort before null.
 const BEFORE_NULL: [&str; 2] = ["minKey", "undefined"];
 
 /// A command has some values up to three times, and the server takes at most 16 MB.
-const MAX_VALUE_BYTES: usize = 1024 * 1024;
+const MAX_VALUES_BYTES: usize = 1024 * 1024;
 
 /// The documents with one value.
 #[derive(Clone, Copy)]
@@ -48,10 +48,24 @@ impl Order {
     }
 }
 
-/// The server uses no index to compare with an array or `undefined`.
-pub(in crate::catalog::browse) fn can_narrow(value: &Bson) -> bool {
-    let size = RawDocumentBuf::try_from(&doc! { "value": value }).map(|it| it.as_bytes().len());
-    !matches!(value, Bson::Undefined | Bson::Array(_)) && size.is_ok_and(|it| it <= MAX_VALUE_BYTES)
+impl Start {
+    pub(in crate::catalog::browse) fn can_narrow(&self) -> bool {
+        self.after_key().is_none_or(|(value, id)| {
+            let sent = RawDocumentBuf::try_from(&doc! { "value": value, "id": id });
+            sent.is_ok_and(|sent| can_narrow(&sent))
+        })
+    }
+}
+
+/// Whether a command can ask for these values. The server uses no index to compare with an array
+/// or `undefined`.
+pub(in crate::catalog::browse) fn can_narrow(values: &RawDocument) -> bool {
+    values.as_bytes().len() <= MAX_VALUES_BYTES
+        && values.into_iter().all(|value| {
+            value.is_ok_and(|(_, value)| {
+                !matches!(value, RawBsonRef::Undefined | RawBsonRef::Array(_))
+            })
+        })
 }
 
 impl ByField {
@@ -113,6 +127,8 @@ impl ByField {
     /// Whether the server reads in the order of an index, and no document has an array there.
     /// Such a document has several places in the index.
     pub(in crate::catalog::browse) fn is_order_of(&self, plan: &RawDocument) -> bool {
+        // Around the stages when the server's newer engine runs them
+        let plan = plan.get_document("queryPlan").unwrap_or(plan);
         let scan = successors(Some(plan), |stage| match stage.get_str("stage") {
             Ok("LIMIT" | "SKIP" | "FETCH") => stage.get_document("inputStage").ok(),
             Ok(_) | Err(_) => None,
@@ -122,5 +138,36 @@ impl ByField {
             .and_then(|scan| scan.get_document("multiKeyPaths").ok())
             .and_then(|arrays| arrays.get_array(&self.path).ok())
             .is_some_and(|arrays| arrays.is_empty())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use datawicket_core::browse::Sort;
+    use mongodb::bson::{RawArrayBuf, rawdoc};
+
+    use super::*;
+    use crate::catalog::namespace::CollectionKind;
+
+    #[test]
+    fn a_plan_in_the_order_of_an_index_is_found_in_both_forms() {
+        let sort = Sort {
+            path: vec!["a".to_owned(), "b".to_owned()],
+            descending: false,
+        };
+        let order = Order::of(Some(&sort), CollectionKind::Collection).unwrap();
+        let field = order.by_indexable_field().unwrap();
+        let scan = |arrays: &[&str]| rawdoc! { "stage": "IXSCAN", "multiKeyPaths": { "a.b": arrays.iter().copied().collect::<RawArrayBuf>() } };
+        let above = |stage: &str, input| rawdoc! { "stage": stage, "inputStage": input };
+        for (plan, expected) in [
+            (above("LIMIT", above("FETCH", scan(&[]))), true),
+            (above("LIMIT", above("FETCH", scan(&["a"]))), false),
+            (above("SORT", above("FETCH", scan(&[]))), false),
+            (rawdoc! { "stage": "COLLSCAN" }, false),
+        ] {
+            assert_eq!(field.is_order_of(&plan), expected, "{plan:?}");
+            let newer = rawdoc! { "queryPlan": plan, "slotBasedPlan": {} };
+            assert_eq!(field.is_order_of(&newer), expected, "{newer:?}");
+        }
     }
 }

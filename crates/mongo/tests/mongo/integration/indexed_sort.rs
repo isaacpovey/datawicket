@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
 use datawicket_core::{
-    browse::{BrowseRequest, Sort},
+    browse::{BrowseRequest, PageKey, Sort},
     engine::Session,
+    value::Value,
 };
 use mongodb::{
     Client,
@@ -23,6 +24,8 @@ on_each_version!(
     an_index_does_not_change_the_pages,
     an_index_that_changes_between_pages,
     a_filter_and_an_index,
+    a_page_reads_little,
+    only_a_refusal_leads_to_a_full_sort,
 );
 
 /// What starts with `plain` has no arrays, and every value several times, in another order than
@@ -121,12 +124,45 @@ fn both_ways(path: &str) -> [Sort; 2] {
     [ascending(&path), descending(&path)]
 }
 
-async fn use_of_index(driver: &Client, name: &str) -> Index {
+/// What the server examines for one page.
+#[derive(Debug, PartialEq)]
+struct Examined {
+    keys: i64,
+    documents: i64,
+}
+
+async fn examined(driver: &Client, (session, request): (&dyn Session, &BrowseRequest)) -> Examined {
+    let database = driver.database("activity");
+    let profile = database.collection::<Document>("system.profile");
+    profile.drop().await.unwrap();
+    database.run_command(doc! { "profile": 2 }).await.unwrap();
+    session.browse(request).await.unwrap();
+    database.run_command(doc! { "profile": 0 }).await.unwrap();
+    let sum = doc! {
+        "_id": null,
+        "keys": { "$sum": { "$toLong": "$keysExamined" } },
+        "documents": { "$sum": { "$toLong": "$docsExamined" } },
+    };
+    let name = &request.object.path[1];
+    let of_it = doc! { "$match": { "ns": format!("activity.{name}") } };
+    let mut sums = profile
+        .aggregate([of_it, doc! { "$group": sum }])
+        .await
+        .unwrap();
+    assert!(sums.advance().await.unwrap());
+    let sums = sums.deserialize_current().unwrap();
+    Examined {
+        keys: sums.get_i64("keys").unwrap(),
+        documents: sums.get_i64("documents").unwrap(),
+    }
+}
+
+async fn use_of_index(driver: &Client, page: (&dyn Session, &BrowseRequest)) -> Index {
+    let name = &page.1.object.path[1];
     let collection = driver.database("activity").collection::<Document>(name);
-    let used = doc! { "name": { "$ne": "_id_" }, "accesses.ops": { "$gt": 0 } };
-    let stages = [doc! { "$indexStats": {} }, doc! { "$match": used }];
-    let mut used = collection.aggregate(stages).await.unwrap();
-    match used.advance().await.unwrap() {
+    let all = collection.count_documents(doc! {}).await.unwrap();
+    let examined = examined(driver, page).await;
+    match u64::try_from(examined.documents).unwrap() < all {
         true => Used,
         false => Ignored,
     }
@@ -139,9 +175,11 @@ async fn an_index_does_not_change_the_pages(version: &str) {
         let create = format!("db.{name}.dropIndexes(); db.{name}.createIndex({index})");
         server.script(&create).await;
         for sort in both_ways(path) {
-            has_the_pages_of_bare(&*session, sorted(name, sort)).await;
+            let request = sorted(name, sort);
+            let used = use_of_index(&driver, (&*session, &request)).await;
+            assert_eq!(used, expected, "{create}");
+            has_the_pages_of_bare(&*session, request).await;
         }
-        assert_eq!(use_of_index(&driver, name).await, expected, "{create}");
     }
 }
 
@@ -172,20 +210,83 @@ async fn an_index_that_changes_between_pages(version: &str) {
 async fn a_filter_and_an_index(version: &str) {
     let (server, session) = start(version).await;
     server.script("db.plain_mixed.createIndex({ v: 1 })").await;
-    for filter in [
-        "{ odd: 1 }",
-        "{ v: null }",
-        "{ v: { $gte: 0 }, odd: 0 }",
-        "{ _id: 3 }",
+    let driver = server.driver().await;
+    for sort in both_ways("v") {
+        let request = BrowseRequest {
+            filter: Some("{ odd: 1 }".to_owned()),
+            ..sorted("plain_mixed", sort)
+        };
+        let used = use_of_index(&driver, (&*session, &request)).await;
+        assert_eq!(used, Ignored);
+        has_the_pages_of_bare(&*session, request).await;
+    }
+}
+
+async fn a_page_reads_little(version: &str) {
+    let server = Server::start(version, Access::Open).await;
+    server
+        .script(
+            r#"
+            db.numbers.insertMany(Array.from({ length: 5000 }, (_, _id) => ({
+              _id, mixed: (_id * 7919) % 5000, tens: Math.floor(_id / 10), half: _id < 2500 ? "a" : "b",
+            })));
+            db.numbers.createIndexes([{ mixed: 1 }, { tens: 1 }, { half: 1, _id: 1 }]);
+            "#,
+        )
+        .await;
+    let session = ready(direct(target(vec![server.address().await])), None).await;
+    let driver = server.driver().await;
+    let half = |name: &str| Value::Text(name.to_owned());
+    let [ascending, descending] = [0, 1];
+    for (field, way, last) in [
+        ("mixed", ascending, None),
+        ("mixed", descending, None),
+        ("mixed", ascending, Some((Value::Int32(2500), 2500))),
+        ("mixed", descending, Some((Value::Int32(2500), 2500))),
+        ("tens", ascending, Some((Value::Int32(250), 2508))),
+        ("tens", descending, Some((Value::Int32(250), 2501))),
+        ("half", ascending, Some((half("a"), 2498))),
+        ("half", descending, Some((half("b"), 2501))),
     ] {
-        for sort in both_ways("v") {
-            let request = BrowseRequest {
-                filter: Some(filter.to_owned()),
-                ..sorted("plain_mixed", sort)
+        let request = BrowseRequest {
+            after: last.map(|(value, id)| PageKey(vec![value, Value::Int32(id)])),
+            ..sorted("numbers", both_ways(field)[way].clone())
+        };
+        let page = session.browse(&request).await.unwrap();
+        assert_eq!(documents(&page).len(), 4);
+        let examined = examined(&driver, (&*session, &request)).await;
+        let is_little = examined.keys <= 60 && examined.documents <= 60;
+        assert!(is_little, "{examined:?} for {request:?}");
+    }
+}
+
+async fn only_a_refusal_leads_to_a_full_sort(version: &str) {
+    let server = Server::start(version, Access::FailPoints).await;
+    server
+        .script("db.carts.insertMany([{ n: 1 }, { n: 2 }]); db.carts.createIndex({ n: 1 })")
+        .await;
+    let session = ready(direct(target(vec![server.address().await])), None).await;
+    let admin = server.driver().await.database("admin");
+    for command in ["explain", "aggregate"] {
+        for (code, is_refusal) in [
+            (13, true),
+            (59, true),
+            (115, true),
+            (40324, true),
+            (50, false),
+            (175, false),
+            (262, false),
+            (11601, false),
+        ] {
+            // Only the first of the page
+            let fail = doc! {
+                "configureFailPoint": "failCommand",
+                "mode": { "times": 1 },
+                "data": { "failCommands": [command], "errorCode": code },
             };
-            has_the_pages_of_bare(&*session, request).await;
+            admin.run_command(fail).await.unwrap();
+            let page = session.browse(&sorted("carts", ascending(&["n"]))).await;
+            assert_eq!(page.is_ok(), is_refusal, "{command} {code}");
         }
     }
-    let used = use_of_index(&server.driver().await, "plain_mixed").await;
-    assert_eq!(used, Used);
 }

@@ -6,7 +6,7 @@ use std::sync::{
 };
 
 use datawicket_core::{
-    browse::BrowseRequest,
+    browse::{BrowseRequest, PageContent, Sort},
     catalog::{ObjectKind, ObjectRef},
     connection::HostPort,
     edit::{RowChange, RowEdit},
@@ -281,4 +281,62 @@ async fn a_save_is_only_lost_once_an_edit_was_sent() {
     assert_eq!(save("insert").await, Err(EngineError::Lost));
     let before = save("hello").await;
     assert!(matches!(before, Err(EngineError::Unreachable { .. })));
+}
+
+/// The page after 1, where another one follows. The last command of the index finds no more than
+/// that, as when somebody deletes the document at the edge right before it.
+async fn page_with_edge(edge: Bson) -> (Vec<Value>, u32) {
+    let asked = Arc::new(AtomicU32::new(0));
+    let count = Arc::clone(&asked);
+    let found = |n: i32| [doc! { "_id": n }, doc! { "value": n, "id": n }];
+    let session = connected(move |command| {
+        let sent = Document::try_from(command).unwrap().to_string();
+        match name_of(command) {
+            "listCollections" => documents(vec![listed("carts")]),
+            "explain" => {
+                let scan = doc! { "stage": "IXSCAN", "multiKeyPaths": { "n": [] } };
+                doc! { "ok": 1, "queryPlanner": { "winningPlan": scan } }
+            }
+            _ if sent.contains("$unionWith") => {
+                count.fetch_add(1, Ordering::Relaxed);
+                documents(found(1).to_vec())
+            }
+            _ if sent.contains("$skip") => documents(vec![doc! { "edge": &edge }]),
+            _ => documents([found(1), found(3)].concat()),
+        }
+    })
+    .await;
+    let carts = ObjectRef {
+        kind: ObjectKind::Collection,
+        ..view("carts")
+    };
+    let sort = Sort {
+        path: vec!["n".to_owned()],
+        descending: false,
+    };
+    let page = BrowseRequest {
+        object: carts,
+        sort: Some(sort),
+        ..page_of("carts")
+    };
+    let page = session.browse(&page).await.unwrap();
+    assert!(page.next.is_some());
+    let PageContent::Documents(documents) = page.content else {
+        panic!("not documents");
+    };
+    (documents, asked.load(Ordering::Relaxed))
+}
+
+#[tokio::test]
+async fn a_document_that_goes_before_the_page_is_read_does_not_end_it() {
+    let first = vec![Value::Document(vec![("_id".to_owned(), Value::Int32(1))])];
+    assert_eq!(page_with_edge(Bson::Int32(2)).await, (first.clone(), 1));
+    // Nothing is asked with these
+    for edge in [
+        Bson::Undefined,
+        Bson::Array(vec![]),
+        Bson::String("x".repeat(2 * MEGABYTE)),
+    ] {
+        assert_eq!(page_with_edge(edge).await, (first.clone(), 0));
+    }
 }
