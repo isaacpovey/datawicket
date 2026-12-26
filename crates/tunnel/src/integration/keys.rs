@@ -78,13 +78,16 @@ impl Agent {
             .kill_on_drop(true)
             .spawn()
             .unwrap();
-        let listening = async {
-            while !socket.exists() {
-                sleep(Duration::from_millis(10)).await;
+        // The socket is there a moment before the agent listens on it.
+        let connected = async {
+            loop {
+                match AgentClient::connect_uds(&socket).await {
+                    Ok(client) => break client,
+                    Err(_) => sleep(Duration::from_millis(10)).await,
+                }
             }
         };
-        timeout(Duration::from_secs(10), listening).await.unwrap();
-        let mut client = AgentClient::connect_uds(&socket).await.unwrap();
+        let mut client = timeout(Duration::from_secs(10), connected).await.unwrap();
         for key in keys {
             let key = load_secret_key(&key.path, None).unwrap();
             client.add_identity(&key, &[]).await.unwrap();
