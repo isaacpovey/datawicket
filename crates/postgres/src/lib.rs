@@ -1,3 +1,4 @@
+mod cancel;
 mod catalog;
 mod classify;
 mod connection;

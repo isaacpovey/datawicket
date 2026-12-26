@@ -1,6 +1,5 @@
 use std::{
     future::poll_fn,
-    io,
     net::SocketAddr,
     pin::{Pin, pin},
     sync::Arc,
@@ -13,27 +12,26 @@ use datawicket_core::{
 };
 use secrecy::ExposeSecret;
 use tokio::{
-    io::{AsyncRead, AsyncWrite, copy, sink},
-    net::{TcpStream, lookup_host},
+    io::{AsyncRead, AsyncWrite},
+    net::lookup_host,
     sync::mpsc,
     task::JoinHandle,
     time::timeout,
 };
 use tokio_postgres::{
-    AsyncMessage, CancelToken, Client, Config, config::SslMode, error::SqlState,
-    tls::MakeTlsConnect, types::Type,
+    AsyncMessage, Client, Config, Socket, config::SslMode, error::SqlState, tls::MakeTlsConnect,
+    types::Type,
 };
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 use crate::{
+    cancel::Canceller,
     error::{PostgresError, while_connecting, while_starting_up},
     tls::client_config,
 };
 
 /// Covers the network, TLS and signing in.
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-/// For a server that takes a request to cancel and does not hang up.
-const HANG_UP_TIMEOUT: Duration = Duration::from_secs(2);
 /// The run's outbox counts bytes, and a notice may be large, so they wait there and not here.
 const NOTICE_BUFFER: usize = 1;
 
@@ -41,6 +39,11 @@ const NOTICE_BUFFER: usize = 1;
 /// then sees the text they asked for.
 const SESSION_SETTINGS: &str =
     "set datestyle to iso; set bytea_output to hex; set extra_float_digits to 1";
+
+type SignedIn = (
+    Client,
+    tokio_postgres::Connection<Socket, <MakeRustlsConnect as MakeTlsConnect<Socket>>::Stream>,
+);
 
 /// Opens server connections, signing in afresh each time.
 pub(crate) struct Connector {
@@ -67,14 +70,6 @@ pub(crate) struct Link {
     canceller: Canceller,
     /// `None` once the socket was dropped.
     driver: Option<JoinHandle<()>>,
-}
-
-#[derive(Clone)]
-struct Canceller {
-    token: CancelToken,
-    tls: MakeRustlsConnect,
-    host: String,
-    server: SocketAddr,
 }
 
 impl Connector {
@@ -134,30 +129,8 @@ impl Connector {
         Ok(connection)
     }
 
-    /// The driver would try them all by itself, but not tell which one a cancel has to go to.
     async fn connect(&self, config: &Config) -> Result<Connection, EngineError> {
-        let addresses = lookup_host(&self.dial).await;
-        let mut failure = self.unreachable();
-        for address in addresses.or(Err(self.unreachable()))? {
-            match self.connect_to((address, config)).await {
-                Ok(connection) => return Ok(connection),
-                Err(error) => failure = error,
-            }
-        }
-        Err(failure)
-    }
-
-    async fn connect_to(
-        &self,
-        (server_address, config): (SocketAddr, &Config),
-    ) -> Result<Connection, EngineError> {
-        let (client, connection) = config
-            .clone()
-            .hostaddr(server_address.ip())
-            .port(server_address.port())
-            .connect(self.tls.clone())
-            .await
-            .map_err(|error| while_starting_up(&error, (&self.host, config)))?;
+        let (server_address, (client, connection)) = self.reach(config).await?;
         let server = server_info(&connection);
         let (sender, notices) = mpsc::channel(NOTICE_BUFFER);
         let mut link = Link {
@@ -179,6 +152,21 @@ impl Connector {
             server,
             link,
         })
+    }
+
+    /// The driver would try them all by itself, but not tell which one a cancel has to go to.
+    async fn reach(&self, config: &Config) -> Result<(SocketAddr, SignedIn), EngineError> {
+        let addresses = lookup_host(&self.dial).await;
+        let mut failure = self.unreachable();
+        for address in addresses.or(Err(self.unreachable()))? {
+            let mut config = config.clone();
+            config.hostaddr(address.ip()).port(address.port());
+            match config.connect(self.tls.clone()).await {
+                Ok(signed_in) => return Ok((address, signed_in)),
+                Err(error) => failure = while_starting_up(&error, (&self.host, &config)),
+            }
+        }
+        Err(failure)
     }
 }
 
@@ -231,32 +219,6 @@ impl Connection {
         {
             driver.abort();
         }
-    }
-}
-
-impl Canceller {
-    /// The server hangs up once it has told the statement to stop. Before that, the cancel could
-    /// still hit the next one.
-    async fn cancel(&self) -> Result<(), PostgresError> {
-        let Ok(Ok(mut socket)) = timeout(CONNECT_TIMEOUT, self.ask()).await else {
-            return Err(PostgresError::Unresponsive);
-        };
-        // However this ends, the server was asked.
-        drop(timeout(HANG_UP_TIMEOUT, copy(&mut socket, &mut sink())).await);
-        Ok(())
-    }
-
-    /// The driver drops the socket it gets, so this gives back a second handle.
-    async fn ask(&self) -> io::Result<TcpStream> {
-        let socket = TcpStream::connect(self.server).await?.into_std()?;
-        socket.set_nodelay(true)?;
-        let second = TcpStream::from_std(socket.try_clone()?)?;
-        let socket = TcpStream::from_std(socket)?;
-        let Ok(tls) =
-            MakeTlsConnect::<TcpStream>::make_tls_connect(&mut self.tls.clone(), &self.host);
-        let asked = self.token.cancel_query_raw(socket, tls).await;
-        asked.map_err(io::Error::other)?;
-        Ok(second)
     }
 }
 

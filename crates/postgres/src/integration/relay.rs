@@ -29,6 +29,7 @@ pub enum Silent {
     /// The server never hears that it should roll back. It does hear requests to cancel.
     AtRollback,
     /// The server hangs up and the client does not hear of it before [`Relay::pass_on_hang_ups`].
+    /// Once the client has nothing more to send, this hangs up at once, like AWS's tunnel program.
     AtHangUp,
 }
 
@@ -168,13 +169,12 @@ impl Line {
             sent += bytes.len();
             matches!(self.silent, Silent::AfterBytes(most) if sent > most)
         });
-        if matches!(self.silent, Silent::AtHangUp) {
-            tokio::join!(asks, async {
-                answers.await;
+        let answers = async {
+            answers.await;
+            if matches!(self.silent, Silent::AtHangUp) {
                 self.hold_hang_up().await;
-            });
-            return;
-        }
+            }
+        };
         tokio::select! {
             () = asks => {}
             () = answers => {}
