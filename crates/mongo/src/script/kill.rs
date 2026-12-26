@@ -17,15 +17,19 @@ const TIME_TO_END: Duration = Duration::from_secs(5);
 pub(super) const TIME_TO_ANSWER: Duration = Duration::from_secs(2);
 const PAUSE: Duration = Duration::from_millis(100);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum OnServer {
+    /// The server answered every command, or never got it.
+    Ended,
+    MayGoOn,
+}
+
 impl Run {
     /// Ends whatever the server still does for this run, and waits for it. A command can still
     /// be on its way, so this looks more than once.
-    pub(super) async fn end_on_server(&self) {
+    pub(super) async fn end_on_server(&self) -> OnServer {
         self.operations.close();
         self.sent.close();
-        if self.sent.is_empty() {
-            return;
-        }
         let killing = async {
             loop {
                 self.kill().await;
@@ -33,12 +37,17 @@ impl Run {
             }
         };
         select! {
+            biased;
             () = self.sent.wait() => {}
             _too_late = timeout(TIME_TO_END, killing) => {
                 // Drops the connections, which the server notices for most commands
                 self.given_up.cancel();
                 self.sent.wait().await;
             }
+        }
+        match self.given_up.is_cancelled() {
+            true => OnServer::MayGoOn,
+            false => OnServer::Ended,
         }
     }
 

@@ -7,18 +7,19 @@ use std::{
 
 use async_trait::async_trait;
 use datawicket_core::{
-    engine::{EngineError, Gate, Limits, Refusal, RunEvent, RunHandle, RunRequest},
+    engine::{EngineError, Gate, Limits, Refusal, RunEvent, RunHandle, RunRequest, Stop},
     operation::Operation,
 };
 use mongodb::bson::{Document, RawDocument, doc};
 use tokio::{
+    runtime::Handle,
     task::block_in_place,
     time::{sleep, timeout},
 };
 use tokio_util::sync::CancellationToken;
 
 use super::{Allowing, on_server, request};
-use crate::hostile_server::{documents, name_of};
+use crate::hostile_server::{Answer, documents, name_of};
 
 const PATIENCE: Duration = Duration::from_secs(5);
 
@@ -212,4 +213,81 @@ async fn a_closed_cursor_is_done_even_if_nobody_reads_until_the_time_is_up() {
         panic!("{events:?}");
     };
     assert_eq!(*outcome, Err(EngineError::TimedOut(TIME_LIMIT)));
+}
+
+/// The write arrives. What happens then is up to `answer`, and nobody finds it to stop it.
+fn taking_an_update(
+    (arrived, answer): (CancellationToken, impl Fn() -> Answer),
+) -> impl Fn(&RawDocument) -> Answer {
+    move |command| match name_of(command) {
+        "update" => {
+            arrived.cancel();
+            answer()
+        }
+        _ => documents(vec![]).into(),
+    }
+}
+
+const UPDATE: &str = "db.carts.updateMany({}, { $inc: { a: 1 } })";
+
+fn last((source, events): (&str, Vec<RunEvent>)) -> Result<(), EngineError> {
+    let done = |event: &RunEvent| matches!(event, RunEvent::OperationDone { .. });
+    assert!(!events.iter().any(done), "{source}: {events:?}");
+    match events.into_iter().last() {
+        Some(RunEvent::Finished(outcome)) => outcome.map(|_| ()),
+        other => panic!("{source}: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_write_that_the_server_does_not_stop_is_not_said_to_have_stopped() {
+    let arrived = CancellationToken::new();
+    let answers = taking_an_update((arrived.clone(), || Answer::Silence));
+    let session = on_server(answers).await;
+    let cancelled = request(UPDATE, Arc::new(Allowing::default()));
+    let cancel = cancelled.cancel.clone();
+    let run = session.run(cancelled).await.unwrap();
+    arrived.cancelled().await;
+    cancel.cancel();
+    let too_slow = within_the_limit(UPDATE, Arc::new(Allowing::default()));
+    let too_slow = session.run(too_slow).await.unwrap();
+    let (cancelled, too_slow) = tokio::join!(rest_of(run), rest_of(too_slow));
+    for (events, stop) in [
+        (cancelled, Stop::Cancelled),
+        (too_slow, Stop::TimedOut(TIME_LIMIT)),
+    ] {
+        let outcome = last((UPDATE, events));
+        assert_eq!(outcome, Err(EngineError::StopUnconfirmed(stop)));
+    }
+}
+
+/// The server had it, so it may have been done. A script cannot catch that and go on.
+#[tokio::test]
+async fn a_write_without_an_answer_is_lost() {
+    let caught = format!("try {{ {UPDATE} }} catch {{}} 1");
+    for source in [UPDATE, &caught] {
+        let answers = taking_an_update((CancellationToken::new(), || Answer::HangUp));
+        let session = on_server(answers).await;
+        let run = request(source, Arc::new(Allowing::default()));
+        let events = rest_of(session.run(run).await.unwrap()).await;
+        assert_eq!(last((source, events)), Err(EngineError::Lost), "{source}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_that_breaks_while_a_write_is_stopped_confirms_nothing() {
+    let arrived = CancellationToken::new();
+    let request = request(UPDATE, Arc::new(Allowing::default()));
+    let cancel = request.cancel.clone();
+    let cancelled = cancel.clone();
+    let hang_up_once_cancelled = move || {
+        block_in_place(|| Handle::current().block_on(cancelled.cancelled()));
+        Answer::HangUp
+    };
+    let session = on_server(taking_an_update((arrived.clone(), hang_up_once_cancelled))).await;
+    let run = session.run(request).await.unwrap();
+    arrived.cancelled().await;
+    cancel.cancel();
+    let outcome = last((UPDATE, rest_of(run).await));
+    assert_eq!(outcome, Err(EngineError::StopUnconfirmed(Stop::Cancelled)));
 }

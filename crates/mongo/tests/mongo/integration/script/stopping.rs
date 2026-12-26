@@ -1,7 +1,7 @@
 use std::{num::NonZeroU64, sync::Arc, time::Duration};
 
 use datawicket_core::{
-    engine::{EngineError, Limits, RunRequest},
+    engine::{EngineError, Limits, RunRequest, Stop},
     operation::Risk,
     value::Value,
 };
@@ -11,6 +11,7 @@ use tokio_util::sync::CancellationToken;
 use super::{
     super::{
         on_each_version,
+        relay::{Fate, Trouble},
         rights::signed_in,
         server::{Access, PASSWORD, Server},
     },
@@ -20,6 +21,8 @@ use super::{
 on_each_version!(
     cancelling_ends_the_work_on_the_server,
     every_way_to_stop,
+    a_server_that_cannot_be_told_to_stop,
+    a_write_whose_answer_is_lost,
     with_few_rights,
     results_stay_within_limits
 );
@@ -119,6 +122,44 @@ async fn every_way_to_stop(version: &str) {
     playground.until_idle().await;
     // A failure while the script still runs would hang, as the container cannot be removed then
     assert!((50_000..=61_000).contains(&limit.unwrap()));
+}
+
+async fn a_server_that_cannot_be_told_to_stop(version: &str) {
+    let playground = Playground::with_slow_documents(version).await;
+    let looks_for_work = Trouble {
+        word: "allUsers",
+        fate: Fate::Swallowed,
+    };
+    let playground = Arc::into_inner(playground).unwrap();
+    let playground = Arc::new(playground.behind(looks_for_work).await);
+    let update = "db.slow.updateMany(slow, { $set: { a: 1 } })";
+    let slow = request(&format!("{FUNCTION} {update}"));
+    let cancel = slow.cancel.clone();
+    let running = playground.start_slow(slow).await;
+    cancel.cancel();
+    let ran = running.await.unwrap();
+    let unconfirmed = EngineError::StopUnconfirmed(Stop::Cancelled);
+    assert_eq!(ran.outcome, Err(unconfirmed));
+    assert!(ran.done.is_empty());
+}
+
+async fn a_write_whose_answer_is_lost(version: &str) {
+    let playground = Playground::start(version).await;
+    let fill = "db.carts.insertOne({ _id: 1, price: 1 })";
+    playground.run(fill).await.outcome.unwrap();
+    let playground = playground
+        .behind(Trouble {
+            word: "$inc",
+            fate: Fate::AnswerLost,
+        })
+        .await;
+    let ran = playground
+        .run("db.carts.updateMany({}, { $inc: { price: 1 } })")
+        .await;
+    assert_eq!(ran.outcome, Err(EngineError::Lost));
+    assert!(ran.done.is_empty());
+    let changed = playground.value("db.carts.findOne().price").await;
+    assert_eq!(changed, Value::Int32(2));
 }
 
 async fn when_time_is_up(playground: &Playground) {

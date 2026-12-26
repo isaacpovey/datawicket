@@ -69,7 +69,7 @@ pub(super) struct Run {
     pub waiting: Arc<Semaphore>,
     /// Commands on their way. They outlive the script, which can stop at any time.
     pub sent: TaskTracker,
-    /// Cancelled when the server did not end them in time.
+    /// Cancelled when the server did not end them in time, or a connection broke before the answer.
     pub given_up: CancellationToken,
     /// A result was cut short.
     pub truncated: AtomicBool,
@@ -263,17 +263,14 @@ impl Run {
         select! {
             biased;
             () = self.given_up.cancelled() => Err(stop(EngineError::Cancelled)),
-            answer = answer => answer.map_err(|error| self.explain(&error)),
+            answer = answer => answer.map_err(|error| {
+                let error = self.failures.explain_command(&error);
+                if error == EngineError::Lost {
+                    self.given_up.cancel();
+                }
+                for_script(error)
+            }),
         }
-    }
-
-    /// A script may catch what the server says about its command, but not a lost connection.
-    pub(super) fn explain(&self, error: &mongodb::error::Error) -> HostError {
-        let error = self.failures.explain(error);
-        if let EngineError::Query { message, .. } = error {
-            return HostError::Throw(message);
-        }
-        HostError::Stop(error)
     }
 
     pub(super) fn cut_short(&self) {
@@ -285,8 +282,16 @@ impl Run {
         let concern = self.client.write_concern().map(serialize_to_bson);
         concern
             .transpose()
-            .map_err(|error| self.explain(&error.into()))
+            .map_err(|error| for_script(self.failures.explain(&error.into())))
     }
+}
+
+/// A script may catch what the server says about its command, but not a lost connection.
+fn for_script(error: EngineError) -> HostError {
+    if let EngineError::Query { message, .. } = error {
+        return HostError::Throw(message);
+    }
+    HostError::Stop(error)
 }
 
 pub(super) fn stop(reason: impl Into<EngineError>) -> HostError {

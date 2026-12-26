@@ -205,7 +205,9 @@ impl Sender<'_> {
         select! {
             () = self.saving.connected.closed.cancelled() => Err(EngineError::Lost),
             () = sleep_until(self.deadline) => Err(EngineError::TimedOut(TIME_LIMIT)),
-            answer = answer.into_future() => answer.map_err(|error| self.saving.explain(&error)),
+            answer = answer.into_future() => answer.map_err(|error| {
+                self.saving.connected.failures.explain_command(&error)
+            }),
         }
     }
 }

@@ -34,7 +34,7 @@ use mongodb::bson::{Document, RawDocument};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    hostile_server::{documents, listening, name_of},
+    hostile_server::{Answer, documents, listening, name_of},
     support::{direct, request as connection_request, target},
 };
 
@@ -74,8 +74,8 @@ fn only_plain_collections(command: &RawDocument) -> Document {
     }
 }
 
-async fn on_server(
-    answers: impl Fn(&RawDocument) -> Document + Send + Sync + 'static,
+async fn on_server<A: Into<Answer>>(
+    answers: impl Fn(&RawDocument) -> A + Send + Sync + 'static,
 ) -> Arc<dyn Session> {
     let target = Target {
         database: Some("shop".to_owned()),

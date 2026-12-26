@@ -15,7 +15,7 @@ use std::{
 
 use async_trait::async_trait;
 use datawicket_core::{
-    connection::TabId,
+    connection::{HostPort, TabId},
     engine::{
         EngineError, Gate, Limits, Refusal, Returned, RunEvent, RunHandle, RunRequest, RunSummary,
         Session,
@@ -29,7 +29,10 @@ use mongodb::{
 };
 use tokio_util::sync::CancellationToken;
 
-use super::server::{Access, Server, only, ready};
+use super::{
+    relay::{Trouble, relay},
+    server::{Access, Server, only, ready},
+};
 
 /// Lets through what is not riskier than this, and remembers all it is asked.
 pub struct UpTo {
@@ -143,7 +146,18 @@ impl Playground {
     }
 
     pub async fn on(server: Server) -> Self {
-        let mut connection = only(server.address().await);
+        let address = server.address().await;
+        Self::at((server, address)).await
+    }
+
+    /// Gets to the server through another address.
+    pub async fn behind(self, trouble: Trouble) -> Self {
+        let relay = relay((self.server.address().await, trouble)).await;
+        Self::at((self.server, relay)).await
+    }
+
+    async fn at((server, address): (Server, HostPort)) -> Self {
+        let mut connection = only(address);
         connection.target.database = Some("activity".to_owned());
         Self {
             session: ready(connection, None).await,

@@ -8,6 +8,7 @@ mod edits;
 mod indexes;
 mod limits;
 mod preview;
+mod relay;
 mod rights;
 mod script;
 mod server;

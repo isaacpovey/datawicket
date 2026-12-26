@@ -25,7 +25,20 @@ const QUERY: i32 = 2004;
 const MESSAGE: i32 = 2013;
 const MEGABYTE: usize = 1024 * 1024;
 
-type Answers = Arc<dyn Fn(&RawDocument) -> Document + Send + Sync>;
+type Answers = Arc<dyn Fn(&RawDocument) -> Answer + Send + Sync>;
+
+pub enum Answer {
+    Reply(Document),
+    /// The connection stays open.
+    Silence,
+    HangUp,
+}
+
+impl From<Document> for Answer {
+    fn from(reply: Document) -> Self {
+        Self::Reply(reply)
+    }
+}
 
 /// Says it lets a message be 300 MB. Any other server lets it be 48 MB.
 fn hello() -> Document {
@@ -44,11 +57,11 @@ pub fn name_of(command: &RawDocument) -> &str {
     first.0.as_str()
 }
 
-fn answer(command: &RawDocument, answers: &Answers) -> Document {
+fn answer(command: &RawDocument, answers: &Answers) -> Answer {
     match name_of(command) {
-        "hello" | "isMaster" | "ismaster" => hello(),
-        "buildInfo" => doc! { "ok": 1, "version": "7.0.0" },
-        "connectionStatus" => doc! { "ok": 1, "authInfo": { "authenticatedUsers": [] } },
+        "hello" | "isMaster" | "ismaster" => hello().into(),
+        "buildInfo" => doc! { "ok": 1, "version": "7.0.0" }.into(),
+        "connectionStatus" => doc! { "ok": 1, "authInfo": { "authenticatedUsers": [] } }.into(),
         _ => answers(command),
     }
 }
@@ -68,7 +81,11 @@ async fn serve(mut client: TcpStream, answers: Answers) -> Result<()> {
         };
         let size = i32::from_le_bytes(message[start..start + 4].try_into().unwrap());
         let command = &message[start..start + usize::try_from(size).unwrap()];
-        let answer = answer(RawDocument::from_bytes(command).unwrap(), &answers);
+        let answer = match answer(RawDocument::from_bytes(command).unwrap(), &answers) {
+            Answer::Reply(answer) => answer,
+            Answer::Silence => continue,
+            Answer::HangUp => return Ok(()),
+        };
         let answer = RawDocumentBuf::try_from(&answer).unwrap().into_bytes();
         let (kind, before) = match kind {
             QUERY => (REPLY, [&[0; 16][..], &1_i32.to_le_bytes()].concat()),
@@ -80,10 +97,10 @@ async fn serve(mut client: TcpStream, answers: Answers) -> Result<()> {
     }
 }
 
-pub async fn listening(
-    answers: impl Fn(&RawDocument) -> Document + Send + Sync + 'static,
+pub async fn listening<A: Into<Answer>>(
+    answers: impl Fn(&RawDocument) -> A + Send + Sync + 'static,
 ) -> HostPort {
-    let answers: Answers = Arc::new(answers);
+    let answers: Answers = Arc::new(move |command| answers(command).into());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
