@@ -678,8 +678,14 @@ async fn a_question_does_not_trust_names_that_the_source_moves(server: Server) {
         "do 'begin set search_path to own; end'",
         "call nothing()",
         "drop view if exists report",
+        "create temp view report as select 1 as id",
+        "create or replace function which() returns text language sql volatile as 'select null'",
+        "alter function sales.which() rename to other",
+        "alter function sales.which() set schema public",
+        "drop owned by seller",
+        &format!("select 1 -- {}", "x".repeat(200_000)),
     ] {
-        assert_eq!(after(moves).await, High, "{moves}");
+        assert_eq!(after(moves).await, High, "{moves:.80}");
     }
     for stays in [
         "begin",

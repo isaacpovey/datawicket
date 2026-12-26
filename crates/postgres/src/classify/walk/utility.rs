@@ -227,7 +227,7 @@ impl Walk for DiscardStmt {
     fn walk(&self, contents: &mut Contents) {
         contents.add_risk(Risk::High);
         contents.add_effect("discard session state".to_owned());
-        contents.names_after = NamesAfter::MayDiffer;
+        contents.names_after = Some(NamesAfter::MayDiffer);
     }
 }
 
@@ -264,6 +264,7 @@ impl Walk for TruncateStmt {
         }
         .add_to(contents);
         add_cascade(contents, self.behavior());
+        contents.names_after = Some(NamesAfter::TheSame);
     }
 }
 
@@ -297,8 +298,6 @@ impl Walk for DropStmt {
             add_object(contents, (self.remove_type(), parts));
         }
         add_cascade(contents, self.behavior());
-        // It can have hidden another one of that name.
-        contents.names_after = NamesAfter::MayDiffer;
         let names = dropped.iter().map(|parts| {
             let parts = parts.iter().filter_map(text).map(plain);
             parts.collect::<Vec<_>>().join(".")
@@ -420,7 +419,7 @@ impl Walk for TransactionStmt {
                 | TransactionStmtKind::TransStmtRollbackTo
                 | TransactionStmtKind::TransStmtPrepare
         ) {
-            contents.names_after = NamesAfter::TheSameOutsideTransaction;
+            contents.names_after = Some(NamesAfter::TheSameOutsideTransaction);
         }
     }
 }
@@ -431,7 +430,7 @@ impl Walk for VariableSetStmt {
         let leads_names = |it: &&str| it.eq_ignore_ascii_case(&self.name);
         let settings = ["search_path", "role", "session_authorization"];
         if self.kind() == VariableSetKind::VarResetAll || settings.iter().any(leads_names) {
-            contents.names_after = NamesAfter::MayDiffer;
+            contents.names_after = Some(NamesAfter::MayDiffer);
         }
         contents.add_effect(match self.kind() {
             VariableSetKind::VarReset => format!("reset {}", plain(&self.name)),

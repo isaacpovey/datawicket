@@ -104,8 +104,8 @@ pub(crate) struct Contents {
     pub names: Vec<Name>,
     pub execution: Execution,
     pub answer: Answer,
-    /// As far as the kind of statement tells.
-    pub names_after: NamesAfter,
+    /// Where its kind says more than the traits.
+    pub names_after: Option<NamesAfter>,
     seen: HashSet<Name>,
     /// What it does besides reading, in plain words.
     effects: Vec<String>,
@@ -123,7 +123,7 @@ impl Contents {
             names: vec![],
             execution: Execution::Runs,
             answer: Answer::TheSame,
-            names_after: NamesAfter::TheSame,
+            names_after: None,
             seen: HashSet::new(),
             effects: vec![],
             common_tables: vec![],
@@ -152,11 +152,18 @@ impl Contents {
     }
 
     pub(crate) fn names_after(&self) -> NamesAfter {
+        let moves = [
+            Trait::ChangesSchema,
+            Trait::HiddenEffects,
+            Trait::NotUnderstood,
+        ];
         let sets = |it: &Name| it.kind == Kind::Function && it.name == "set_config";
-        match self.traits.contains(&Trait::HiddenEffects) || self.names.iter().any(sets) {
+        let may_differ =
+            moves.iter().any(|it| self.traits.contains(it)) || self.names.iter().any(sets);
+        self.names_after.unwrap_or(match may_differ {
             true => NamesAfter::MayDiffer,
-            false => self.names_after,
-        }
+            false => NamesAfter::TheSame,
+        })
     }
 
     pub(crate) fn add_effect(&mut self, effect: String) {
