@@ -282,9 +282,7 @@ mod tests {
         cx.update(|cx| unfinished(&services, cx).finish_on_quit(&services.bridge, cx));
         let browser = OpenBrowser::default();
         let signing_in = (browser.sign_in())("reader".to_owned());
-        let workers = services.workers.clone();
-        let signing_in = async move { workers.until_quit(signing_in).await };
-        let _signing_in = services.bridge.run(signing_in);
+        let _signing_in = services.bridge.run(services.workers.until_quit(signing_in));
         assert_eq!(browser.waiting(), 1);
         cx.quit();
         assert_eq!(browser.waiting(), 0);
