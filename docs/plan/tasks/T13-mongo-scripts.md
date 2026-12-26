@@ -28,7 +28,7 @@ mongosh-style JavaScript that runs real operations, each one labelled and checke
 - `Limits::rows` is for each result, and `Limits::bytes` for all results and printed text together. What operations returned has its own limit of 64 MiB for the run. Without `Limits::bytes` it is only counted, because the run is for a file.
 - A script has at most 20 cursors open, with those that its own commands opened, and those are closed before `Finished`. Cursors that nobody read yet hold no more than 64 MiB together, where each counts as its arguments, its source and 4 KiB for the rest. Names longer than the server takes (64 bytes for a database, 255 for a full collection name) are refused.
 - The scripts of a session use at most 3 of its 6 connections.
-- An operation that failed or was stopped has no `OperationDone`, and may have written. The exception is one that is known to have written something, such as the first of an `insertMany`'s commands: it has one, with that number. A cursor that was still open has one before `Finished`, with what was read.
+- An operation that failed or was stopped has no `OperationDone`, and may have written. The exception is one that is known to have written something, such as the first of an `insertMany`'s commands: it has one, with that number. A cursor that was still open has one before `Finished`, with what was read. There is never an `OperationUndone`.
 - A slow reader holds the script back, but not its end. Once a run is cancelled, events that do not fit in the channel are dropped, and `Finished` says `Cancelled`.
 - `insertMany` and `bulkWrite` are one operation, however many commands they take.
 

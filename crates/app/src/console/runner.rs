@@ -36,6 +36,8 @@ pub enum Update {
     Event(RunEvent),
     /// The run did not start. The last update.
     Failed(RunError),
+    /// The last update of a run that could write, for whoever reads how it ended.
+    Ended(Write),
 }
 
 pub struct Export {
@@ -209,15 +211,22 @@ impl Worker {
         // Counted before the engine looks at `cancel`. Whoever cancels and then finds nothing
         // counted knows that nothing will be sent.
         let write = (access == Access::Writable).then(|| self.writes.start());
-        let started = session.run(access.request(self.tab, run)).await?;
-        Ok((write, started.events))
+        match session.run(access.request(self.tab, run)).await {
+            Ok(started) => Ok((write, started.events)),
+            Err(error) => {
+                if let Some(write) = write {
+                    write.settle();
+                }
+                Err(error.into())
+            }
+        }
     }
 
     /// Reads every event, also when nobody looks at them any more. The next run in this tab
     /// cannot start before that.
     async fn run(&mut self, (access, run): (Access, Run), updates: mpsc::Sender<Update>) {
         let cancel = run.cancel.clone();
-        let (_write, mut events) = match self.start((access, run)).await {
+        let (write, mut events) = match self.start((access, run)).await {
             Ok(started) => started,
             Err(error) => {
                 // The tab moved on.
@@ -230,6 +239,10 @@ impl Worker {
             if !matches!(self.alive.run_until_cancelled(sent).await, Some(Ok(()))) {
                 cancel.cancel();
             }
+        }
+        if let Some(write) = write {
+            let sent = updates.send(Update::Ended(write));
+            drop(self.alive.run_until_cancelled(sent).await);
         }
     }
 

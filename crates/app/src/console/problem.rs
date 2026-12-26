@@ -3,12 +3,17 @@ use datawicket_runtime::ConnectionError;
 use datawicket_ui::Severity;
 use gpui::SharedString;
 
-use super::{export::ExportError, run_error::RunError, words::time_taken};
+use super::{
+    changes::Outcome, export::ExportError, results::Ending, run_error::RunError, words::time_taken,
+};
 
 /// The server writes some of this text, and laying out a lot of it would hold up the window.
 const MESSAGE_CHARACTERS: usize = 2_000;
 const MAY_HAVE_FINISHED: &str =
     "It is not known whether the database finished this. The next run connects again.";
+
+const MAY_HAVE_TAKEN_EFFECT: &str = "What it was changing may have taken effect, all or in part. \
+                                     Look at the data before you run it again.";
 
 /// Why there is no result, in words for the person who asked for it.
 #[derive(Debug, Clone, PartialEq)]
@@ -56,8 +61,18 @@ impl Problem {
         )
     }
 
+    /// The tab went to another connection, or its own one was deleted.
+    pub fn connection_left() -> Self {
+        Self::needs_attention(
+            "The run was stopped",
+            "It was started on a connection that this tab is no longer on.",
+        )
+    }
+
     pub fn may_still_change_data(self) -> Self {
-        self.adding("If the earlier run was changing data, the database may still finish it.")
+        self.adding(
+            "If the earlier run was changing data, that may have happened, or may still happen.",
+        )
     }
 
     pub fn next_did_not_start(self) -> Self {
@@ -117,6 +132,19 @@ impl Problem {
             | ConnectionError::ClosedWhileOpening => {
                 Self::failed("Could not connect", sentence(&error.to_string()))
             }
+        }
+    }
+
+    pub fn of_ending((ending, outcome): (&Ending, &Outcome)) -> Option<Self> {
+        let is_cut_off = *outcome == Outcome::CutOff;
+        match ending {
+            Ending::Failed(error) if is_cut_off => {
+                Some(Self::of_run(error).adding(MAY_HAVE_TAKEN_EFFECT))
+            }
+            Ending::Failed(error) => Some(Self::of_run(error)),
+            Ending::Cancelled => is_cut_off
+                .then(|| Self::needs_attention("The run was cancelled", MAY_HAVE_TAKEN_EFFECT)),
+            Ending::Finished(_) => None,
         }
     }
 

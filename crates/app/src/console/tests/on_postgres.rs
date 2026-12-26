@@ -42,6 +42,18 @@ impl Production<'_> {
         self.open.run_all();
     }
 
+    /// It does not end by itself.
+    fn send(&mut self, update: &str) {
+        self.run(update);
+        self.open.say_yes();
+        let (runtime, server) = (self.runtime, self.server);
+        let held_up = "select query from pg_stat_activity where application_name = 'DataWicket'
+            and (wait_event = 'PgSleep' or wait_event_type = 'Lock')";
+        wait_until(self.open.cx, |_| {
+            runtime.block_on(server.texts(held_up)).len() == 1
+        });
+    }
+
     fn statuses(&self) -> Vec<String> {
         let select = "select status from orders order by id";
         self.runtime.block_on(self.server.texts(select))
@@ -90,6 +102,7 @@ fn changes_on_production_need_a_yes(version: &str, cx: &mut TestAppContext) {
     names_why_a_statement_is_dangerous(&mut production);
     asks_before_a_change(&mut production);
     stops_a_write_that_was_sent(&mut production);
+    starts_the_next_run_once_a_write_was_undone(&mut production);
 }
 
 fn asks_before_a_change(production: &mut Production) {
@@ -133,17 +146,25 @@ fn names_why_a_statement_is_dangerous(production: &mut Production) {
 }
 
 fn stops_a_write_that_was_sent(production: &mut Production) {
-    production.run(SLOW_UPDATE);
-    production.open.say_yes();
-    let (runtime, server) = (production.runtime, production.server);
-    wait_until(production.open.cx, |_| {
-        runtime.block_on(server.processes()).1 == 1
-    });
+    production.send(SLOW_UPDATE);
     assert_eq!(production.updates_sent(), 1);
     production.open.toggle_access();
     production.open.wait_for_end();
     assert!(!production.open.is_stopping_writes());
-    assert_eq!(production.runtime.block_on(server.processes()).1, 0);
+    let processes = production.server.processes();
+    assert_eq!(production.runtime.block_on(processes).1, 0);
+    assert_eq!(production.statuses(), ["sent", "open"]);
+}
+
+fn starts_the_next_run_once_a_write_was_undone(production: &mut Production) {
+    let lock = "begin; select from orders for update";
+    production.runtime.block_on(production.server.execute(lock));
+    production.open.toggle_access();
+    production.send("update orders set status = 'late' where id = 2");
+    production.run("select status from orders where id = 2");
+    production.open.wait_for_end();
+    assert!(!production.open.has_problem());
+    assert_eq!(production.open.cell_count(), 1);
     assert_eq!(production.statuses(), ["sent", "open"]);
 }
 

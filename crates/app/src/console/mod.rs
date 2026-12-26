@@ -347,7 +347,7 @@ impl Console {
                 self.connect_to((id, None), cx);
                 cx.emit(ContentChanged);
                 // What an earlier change of the settings stopped may still be going, too.
-                let is_worth_saying = was_stopped || self.writes.are_running();
+                let is_worth_saying = was_stopped || self.writes.may_still_happen();
                 self.problem = is_worth_saying.then(|| self.with_warning(changed));
             }
             None => {
@@ -356,6 +356,7 @@ impl Console {
                     .update(cx, |completion, cx| completion.suggest_from(None, cx));
                 self.clear(cx);
                 cx.emit(ContentChanged);
+                self.warn_of_connection_left();
             }
         }
     }
@@ -372,6 +373,7 @@ impl Console {
         self.clear(cx);
         self.connect_to((connection, None), cx);
         cx.emit(ContentChanged);
+        self.warn_of_connection_left();
         cx.notify();
     }
 
@@ -442,10 +444,15 @@ impl Console {
 
     /// About a run that was left behind.
     fn with_warning(&self, problem: Problem) -> Problem {
-        match self.writes.are_running() {
+        match self.writes.may_still_happen() {
             true => problem.may_still_change_data(),
             false => problem,
         }
+    }
+
+    fn warn_of_connection_left(&mut self) {
+        let is_worth_saying = self.writes.may_still_happen();
+        self.problem = is_worth_saying.then(|| self.with_warning(Problem::connection_left()));
     }
 
     fn toggle_access(&mut self, cx: &mut Context<Self>) {

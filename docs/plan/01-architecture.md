@@ -63,7 +63,7 @@ They live in [`crates/core`](../../crates/core) and [`crates/access`](../../crat
 | `AgentIdentity` | Who an agent is, as proved by macOS |
 | `Operation` | One thing the database will do, with a `Risk` and facts about it |
 | `Gate` | Asked before each operation is sent |
-| `RunEvent` | Stream of columns, rows, documents, output, named results and timings. A large result comes in parts. For an operation of a MongoDB script, `OperationDone` also holds how many values the script got, and the values themselves until the run has kept 64 MiB |
+| `RunEvent` | Stream of columns, rows, documents, output, named results and timings. A large result comes in parts. For an operation of a MongoDB script, `OperationDone` also holds how many values the script got, and the values themselves until the run has kept 64 MiB. `OperationUndone` is for an operation that was cut off, when the engine knows that nothing it did to the data stays. One with neither event may have changed data |
 | `Value` | One cell or field, with no loss of precision |
 | `Access` | Chain of rules that decides for agents |
 

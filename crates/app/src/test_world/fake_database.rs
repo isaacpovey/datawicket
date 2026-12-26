@@ -161,6 +161,8 @@ impl FakeEngine {
 
 const SCRIPT: &str = "script";
 const SURPRISE: &str = "surprise ";
+/// Stops when it is cancelled, but what it changed stays.
+const KEEP: &str = "keep";
 
 fn split(source: &str) -> Vec<Range<usize>> {
     let mut end = 0;
@@ -183,7 +185,7 @@ fn operation(source: &str) -> Operation {
         source: source.to_owned(),
         risk: match source.split(' ').next() {
             Some("drop") => Risk::High,
-            Some("update" | "linger" | "call" | "insist" | "ignore") => Risk::Change,
+            Some("update" | "linger" | KEEP | "call" | "insist" | "ignore") => Risk::Change,
             _ => Risk::Read,
         },
         objects: vec![],
@@ -275,7 +277,7 @@ async fn perform(
             .send(RunEvent::Started { index, operation })
             .await
             .unwrap();
-        end_early(database, request, (&source, start)).await?;
+        end_early((database, request), (events, index), (&source, start)).await?;
         match source.split(' ').next() {
             Some("select") => {
                 let has_limit = request.limits.rows.get() <= 1_000;
@@ -301,8 +303,8 @@ async fn perform(
 }
 
 async fn end_early(
-    database: &FakeDatabase,
-    request: &RunRequest,
+    (database, request): (&FakeDatabase, &RunRequest),
+    (events, index): (&mpsc::Sender<RunEvent>, usize),
     (source, start): (&str, usize),
 ) -> Result<(), EngineError> {
     match source.split(' ').next() {
@@ -315,9 +317,14 @@ async fn end_early(
             database.while_slow().await;
             Ok(())
         }
-        Some(word @ ("wait" | "linger")) => {
+        Some(word @ ("wait" | "linger" | KEEP)) => {
             request.cancel.cancelled().await;
-            Err(database.stop(word).await)
+            let error = database.stop(word).await;
+            if error == EngineError::Cancelled && word != KEEP {
+                let undone = RunEvent::OperationUndone { index };
+                events.send(undone).await.ok();
+            }
+            Err(error)
         }
         // Too late to stop it.
         Some("insist") => {

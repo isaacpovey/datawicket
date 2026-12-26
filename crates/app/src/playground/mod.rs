@@ -93,6 +93,7 @@ impl Script {
             | RunEvent::MoreItems(_)
             | RunEvent::Print(_)
             | RunEvent::Notice(_)
+            | RunEvent::OperationUndone { .. }
             | RunEvent::Finished(_) => Some(event),
         }
     }

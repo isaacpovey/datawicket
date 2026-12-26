@@ -88,7 +88,8 @@ impl FileText {
             RunEvent::Started { .. }
             | RunEvent::Print(_)
             | RunEvent::Notice(_)
-            | RunEvent::OperationDone { .. } => {}
+            | RunEvent::OperationDone { .. }
+            | RunEvent::OperationUndone { .. } => {}
         }
         Ok(None)
     }

@@ -76,6 +76,7 @@ fn event_bytes(event: &RunEvent) -> usize {
         | RunEvent::Result { .. }
         | RunEvent::MoreItems(_)
         | RunEvent::OperationDone { .. }
+        | RunEvent::OperationUndone { .. }
         | RunEvent::Finished(_) => 0,
     }
 }

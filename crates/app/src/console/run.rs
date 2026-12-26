@@ -18,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     Console, FORMATS, Page, Shown,
-    access::{Access, Run},
+    access::{Access, Run, Write},
     changes::{Changes, Outcome},
     problem::Problem,
     question::Question,
@@ -134,6 +134,7 @@ impl Console {
             return;
         };
         self.end_work(cx);
+        self.writes.forget_unknown();
         self.unstarted = Some(asked);
         let (access, cancel) = (plan.access, plan.cancel.clone());
         let steps = cx.spawn_in(window, async move |console, cx| {
@@ -222,6 +223,7 @@ impl Console {
         match update {
             Update::Event(event) => self.take_event((event, ran), (window, cx)),
             Update::Failed(error) => self.shown_run(ran, cx).results.ending = Some(error.into()),
+            Update::Ended(_) => {}
         }
         cx.notify();
     }
@@ -306,13 +308,19 @@ impl Console {
 
     fn end_run(
         &mut self,
-        ended: Result<Ran, NotRun>,
+        ended: Result<(Ran, Option<Write>), NotRun>,
         (window, cx): (&mut Window, &mut Context<Self>),
     ) {
         let next = self.work.take().and_then(Work::into_next);
         self.refresh_names(cx);
         let outcome = match ended {
-            Ok(ran) => self.show_ending(&ran, cx),
+            Ok((ran, write)) => {
+                let outcome = self.show_ending(&ran, cx);
+                if let (Some(write), Outcome::Known(_)) = (write, &outcome) {
+                    write.settle();
+                }
+                outcome
+            }
             Err(NotRun::Declined) => Outcome::Known(None),
             Err(NotRun::Problem(problem)) => {
                 self.problem = Some(problem);
@@ -321,7 +329,7 @@ impl Console {
         };
         match (next, outcome) {
             (None, _) => {}
-            (Some(_), Outcome::Unknown) => self.say_next_did_not_start(),
+            (Some(_), Outcome::Unknown | Outcome::CutOff) => self.say_next_did_not_start(),
             (Some(next), Outcome::Known(said)) => {
                 self.run_asked(next, (window, cx));
                 self.said = said;
@@ -343,11 +351,7 @@ impl Console {
         shown.finished = Some(Instant::now());
         let ending = shown.results.end();
         let outcome = shown.changes.outcome((&ending, ran.returns));
-        let error = match ending {
-            Ending::Finished(_) | Ending::Cancelled => None,
-            Ending::Failed(error) => Some(error),
-        };
-        let problem = error.as_ref().map(Problem::of_run);
+        let problem = Problem::of_ending((&ending, &outcome));
         match &shown.script {
             Some(script) => {
                 script.end(cx);
@@ -359,7 +363,7 @@ impl Console {
                 self.problem.clone_from(&problem);
             }
         }
-        if let (Some(error), Some(problem)) = (error, problem) {
+        if let (Ending::Failed(error), Some(problem)) = (ending, problem) {
             self.underline_failed((&error, ran, &problem.message), cx);
         }
         self.redraw_in_a_minute(cx);
@@ -426,7 +430,7 @@ async fn follow(
     console: &WeakEntity<Console>,
     plan: Plan,
     cx: &mut AsyncWindowContext,
-) -> Result<Ran, NotRun> {
+) -> Result<(Ran, Option<Write>), NotRun> {
     let cancel = plan.cancel.clone();
     let source = cancel
         .run_until_cancelled(agree_on_source((console, &plan), cx))
@@ -453,13 +457,16 @@ async fn follow(
         runner.run(plan.access, run)
     })?;
     while let Some(update) = updates.recv().await {
+        if let Update::Ended(write) = update {
+            return Ok((ran, Some(write)));
+        }
         console
             .update_in(cx, |console, window, cx| {
                 console.take((update, &ran), (window, cx));
             })
             .or(Err(NotRun::Declined))?;
     }
-    Ok(ran)
+    Ok((ran, None))
 }
 
 async fn agree_on_source(

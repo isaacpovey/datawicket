@@ -218,6 +218,8 @@ impl Supervised {
                 RunEvent::OperationDone {
                     index, affected, ..
                 } => self.journal().done((index, affected)),
+                // Every change may have run until it is done.
+                RunEvent::OperationUndone { .. } => {}
                 RunEvent::Columns(columns) => collector.columns(columns),
                 RunEvent::Rows(rows) => collector.rows(rows),
                 RunEvent::Result { label, value } => collector.value((label, value)),

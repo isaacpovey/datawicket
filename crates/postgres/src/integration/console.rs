@@ -189,6 +189,7 @@ pub struct Outcome {
     pub rows: Vec<Vec<Value>>,
     pub notices: Vec<String>,
     pub affected: Vec<Option<u64>>,
+    pub undone: Vec<usize>,
     pub result: Result<RunSummary, EngineError>,
 }
 
@@ -200,6 +201,7 @@ impl Outcome {
             rows: vec![],
             notices: vec![],
             affected: vec![],
+            undone: vec![],
             result: Err(EngineError::Lost),
         };
         loop {
@@ -214,6 +216,7 @@ impl Outcome {
                 RunEvent::Rows(rows) => outcome.rows.extend(rows),
                 RunEvent::Notice(notice) => outcome.notices.push(notice),
                 RunEvent::OperationDone { affected, .. } => outcome.affected.push(affected),
+                RunEvent::OperationUndone { index } => outcome.undone.push(index),
                 RunEvent::Finished(result) => {
                     assert!(handle.events.recv().await.is_none());
                     return Self { result, ..outcome };

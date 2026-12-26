@@ -270,7 +270,9 @@ impl Relay {
 fn says_what_ran(event: &RunEvent) -> bool {
     matches!(
         event,
-        RunEvent::Started { .. } | RunEvent::OperationDone { .. }
+        RunEvent::Started { .. }
+            | RunEvent::OperationDone { .. }
+            | RunEvent::OperationUndone { .. }
     )
 }
 
