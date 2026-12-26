@@ -35,6 +35,7 @@ pub(super) struct SessionManager {
 
 struct Opened {
     session: Arc<dyn Session>,
+    default_database: Option<String>,
     lease: Option<TunnelLease>,
 }
 
@@ -80,6 +81,7 @@ impl Opening {
         let profiles = aws_profiles(connection);
         report(first_step(connection));
         let engine = connector.engine_for(connection)?;
+        let default_database = engine.descriptor().databases.default_on(connection);
         let credentials = connector
             .credentials
             .find(connection, Password::Saved)
@@ -104,13 +106,18 @@ impl Opening {
             session.close().await;
             return Err(ConnectionError::ClosedWhileOpening);
         }
-        Ok(Opened { session, lease })
+        Ok(Opened {
+            session,
+            default_database,
+            lease,
+        })
     }
 
     async fn keep(&self, opened: Opened) -> Result<Arc<OwnedSession>, ConnectionError> {
         let session = Arc::new(OwnedSession {
             key: self.id.key,
             session: opened.session,
+            default_database: opened.default_database,
             usage: Arc::new(Usage::new(Arc::clone(&self.manager.log.clock))),
             log: self.manager.log.clone(),
         });

@@ -65,6 +65,19 @@ pub enum DatabaseChoice {
     },
 }
 
+impl DatabaseChoice {
+    /// Where a run that names no database starts. `None` when no run can name one.
+    pub fn default_on(self, connection: &Connection) -> Option<String> {
+        match self {
+            Self::OnePerConnection => None,
+            Self::OnePerRun { default } => {
+                let own = connection.target.database.as_deref();
+                Some(own.unwrap_or(default).to_owned())
+            }
+        }
+    }
+}
+
 /// One database type. Adding a type means implementing this and [`Session`],
 /// then adding one line to the registry in the app.
 #[async_trait]

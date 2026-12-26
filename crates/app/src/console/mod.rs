@@ -33,7 +33,7 @@ use datawicket_core::{
     engine::{Language, Returns},
 };
 use datawicket_runtime::ConnectionState;
-use datawicket_store::{QueryName, SavedQueries, SavedQuery, SavedQueryId};
+use datawicket_store::{EditedQuery, QueryName, SavedQueries, SavedQuery, SavedQueryId};
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, ListState,
     Subscription, Task, Window,
@@ -264,7 +264,12 @@ impl Console {
 
     fn save_source(&self, id: SavedQueryId, cx: &App) {
         let queries = SavedQueries::new(self.services.store.clone());
-        let now = (self.text(cx).to_string(), OffsetDateTime::now_utc());
+        let now = EditedQuery {
+            source: self.text(cx).to_string(),
+            connection: self.connection(cx).map(|it| it.id),
+            database: self.database(cx),
+            updated_at: OffsetDateTime::now_utc(),
+        };
         let work = async move {
             let saved = queries.save_source(id, now).await;
             saved.map_err(AppError::QueriesNotChanged)
@@ -276,6 +281,7 @@ impl Console {
         let query = SavedQuery {
             id: SavedQueryId::generate(),
             connection,
+            database: connection.and(self.database(cx)),
             name,
             source: self.text(cx).to_string(),
             updated_at: OffsetDateTime::now_utc(),

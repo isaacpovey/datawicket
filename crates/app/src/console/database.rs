@@ -1,9 +1,6 @@
 use std::ops::Not;
 
-use datawicket_core::{
-    catalog::{CatalogObject, ObjectKind},
-    engine::DatabaseChoice,
-};
+use datawicket_core::catalog::{CatalogObject, ObjectKind};
 use datawicket_runtime::{ConnectionError, Connections, SessionKey};
 use datawicket_ui::PickerChip;
 use gpui::{
@@ -69,13 +66,9 @@ impl Console {
     }
 
     fn name_of(&self, chosen: Option<&String>, cx: &App) -> Option<String> {
-        match self.connection(cx)?.engine.descriptor().databases {
-            DatabaseChoice::OnePerConnection => None,
-            DatabaseChoice::OnePerRun { default } => {
-                let own = self.link.as_ref()?.connection.target.database.as_ref();
-                Some(chosen.or(own).map_or(default, String::as_str).to_owned())
-            }
-        }
+        let databases = self.connection(cx)?.engine.descriptor().databases;
+        let default = databases.default_on(&self.link.as_ref()?.connection)?;
+        Some(chosen.cloned().unwrap_or(default))
     }
 
     /// Ends a run, which was meant for the database before. An export is of results that say

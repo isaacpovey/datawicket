@@ -370,8 +370,10 @@ impl Shell {
         let Some(query) = self.services.queries.read(cx).find(id) else {
             return;
         };
+        let is_its_own = query.connection == connection;
         let console = SavedTab {
             connection,
+            database: query.database.clone().filter(|_| is_its_own),
             text: query.source.as_str().into(),
             saved_query: Some(id),
             ..SavedTab::new(TabKind::Console)
@@ -391,7 +393,13 @@ impl Shell {
             match loaded.and_then(|it| it.map_err(AppError::HistoryNotRead)) {
                 Ok(run) => shell
                     .update_in(cx, |shell, window, cx| {
-                        shell.open_text((run.connection, &run.source), (window, cx));
+                        let console = SavedTab {
+                            connection: Some(run.connection),
+                            database: run.database,
+                            text: run.source.as_str().into(),
+                            ..SavedTab::new(TabKind::Console)
+                        };
+                        shell.open_tab(&console, (window, cx));
                     })
                     .unwrap_or(()),
                 Err(error) => cx

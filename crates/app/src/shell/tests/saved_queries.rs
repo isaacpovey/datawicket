@@ -35,7 +35,7 @@ impl Opened<'_> {
     }
 
     /// Saves a new query under this name, and the keyboard is back in the editor afterwards.
-    fn save_as(&mut self, name: &str) {
+    pub fn save_as(&mut self, name: &str) {
         self.cx.simulate_keystrokes("cmd-s");
         self.give_name(name);
     }

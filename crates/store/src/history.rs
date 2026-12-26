@@ -38,6 +38,9 @@ pub struct HistoryEntry {
     pub connection: ConnectionId,
     /// `None` when the user ran it.
     pub agent: Option<AgentId>,
+    /// Where the source started out. `None` on engines without a choice, and in entries from
+    /// before it was kept.
+    pub database: Option<String>,
     pub source: String,
     pub started_at: OffsetDateTime,
     /// Kept to the millisecond.
@@ -306,6 +309,7 @@ fn read_entry(row: &Row<'_>) -> rusqlite::Result<HistoryEntry> {
         agent: row
             .get::<_, Option<Text<_>>>("agent_id")?
             .map(|Text(id)| id),
+        database: row.get("database")?,
         source: row.get("source")?,
         started_at: row.get::<_, Timestamp>("started_at")?.0,
         took: row.get::<_, Millis>("took_ms")?.0,
@@ -337,8 +341,8 @@ fn insert_entry(scope: &Scope<'_>, entry: &HistoryEntry) -> Result<(), StoreErro
     scope.sql.execute(
         "insert into history
              (connection_id, agent_id, source, started_at, took_ms, rows, outcome,
-              may_have_changed)
-         values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+              may_have_changed, database)
+         values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             Text(entry.connection),
             entry.agent.map(Text),
@@ -348,6 +352,7 @@ fn insert_entry(scope: &Scope<'_>, entry: &HistoryEntry) -> Result<(), StoreErro
             entry.rows,
             Text(entry.outcome),
             entry.may_have_changed,
+            entry.database,
         ],
     )?;
     Ok(())

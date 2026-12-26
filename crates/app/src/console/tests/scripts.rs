@@ -155,6 +155,15 @@ fn a_run_starts_in_the_database_that_was_chosen(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_run_names_the_default_database_too(cx: &mut TestAppContext) {
+    let world = world();
+    let mut open = open(&world, "", cx);
+    open.run_script("find users");
+    let asked = world.database.databases.lock().unwrap().clone();
+    assert_eq!(asked, [Some("test".to_owned())]);
+}
+
+#[gpui::test]
 fn an_export_runs_the_script_again_where_it_ran_before(cx: &mut TestAppContext) {
     let world = world();
     let folder = tempfile::TempDir::new().unwrap();
