@@ -295,7 +295,7 @@ impl Console {
         cx.notify();
     }
 
-    pub(super) fn refresh_names(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn refresh_names(&mut self, cx: &mut App) {
         let stale = std::mem::replace(&mut self.stale, Stale::Usage);
         let Some(link) = &self.link else {
             return;

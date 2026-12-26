@@ -9,6 +9,7 @@
 **Sidebar**, as in "Connections" in `03-ui.md`
 - Folders with collapse, nesting, rename in place, drag to reorder and move.
 - Connection rows use `ConnectionLabel`. Opening one lists tables or collections, with estimated counts, below it.
+- After a run in the app that may have changed the schema (see T22), an open list is fetched again. Its rows stay until the answer is here, and also when there is none: the connection's row then has the mark of one that failed, and a click tries again. Changes while it is being listed make it list once more afterwards. A script that is left behind, by closing its tab or moving it to another connection, counts as a run that ended. A connection that closed meanwhile is not opened for it. The sidebar asks the server itself, because the names that suggestions and the search share have no counts.
 - Long lists are virtual. Typing while the sidebar has focus filters them.
 - Row states: closed, opening, needs AWS sign-in (a key on the row, and a line "Sign in to AWS" below it to click), waiting for the browser (a clock, and a line below it that cancels), failed (reason on hover), changed outside DataWicket (can only be deleted).
 - First run shows one action: add a connection.

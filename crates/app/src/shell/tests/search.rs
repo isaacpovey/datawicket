@@ -190,7 +190,7 @@ pub fn names_of(name: &str) -> CompletionData {
 }
 
 impl Opened<'_> {
-    fn saved_names(&mut self) -> Vec<SavedObject> {
+    pub fn saved_names(&mut self) -> Vec<SavedObject> {
         let catalogs = Catalogs::new(self.store.clone());
         let known = self.shell.read_with(self.cx, |shell, cx| {
             let connections = shell.services.known.read(cx).tree.connections.iter();
@@ -203,7 +203,7 @@ impl Opened<'_> {
         saved.flat_map(|it| it.objects).collect()
     }
 
-    fn connections(&mut self) -> Connections {
+    pub fn connections(&mut self) -> Connections {
         self.shell
             .read_with(self.cx, |shell, _| shell.services.connections.clone())
     }
@@ -215,7 +215,7 @@ impl Opened<'_> {
     }
 
     /// Saves other settings, as the form does.
-    fn edit(&mut self, id: ConnectionId, edit: impl FnOnce(&mut Connection)) {
+    pub fn edit(&mut self, id: ConnectionId, edit: impl FnOnce(&mut Connection)) {
         let update = async {
             let before = self.saved.store.load(id).await.unwrap();
             let mut now = before.clone();

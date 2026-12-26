@@ -7,6 +7,7 @@ mod filter;
 mod keys;
 mod landing;
 mod link;
+mod listing;
 mod menu;
 mod navigation;
 mod objects;
@@ -45,15 +46,16 @@ pub use self::{
 };
 use self::{
     landing::Zone,
-    link::{Link, Listing, SignIn, Status, list},
+    link::{Link, SignIn, Status, Work},
+    listing::{follow_listing, list},
     objects::Contents,
     rename::Renaming,
     rows::{Note, Row, RowKey},
 };
 use crate::{
     connection_form::Subject,
-    console::{SHOWN_AFTER, sentence},
-    palette::OpenAs,
+    console::SHOWN_AFTER,
+    palette::{OpenAs, SchemaChanged, has_same_names},
     saved_tree::SavedTree,
     services::Services,
     shell::Page,
@@ -83,7 +85,7 @@ pub struct Sidebar {
     /// Where what is being dragged would go.
     drop_at: Option<(Item, Zone)>,
     update: Entity<UpdateLine>,
-    _changes: [Subscription; 4],
+    _changes: [Subscription; 5],
 }
 
 /// What the tab in front shows, when the sidebar has a row for it.
@@ -118,6 +120,9 @@ impl Sidebar {
             cx.observe(&services.agents, |_, _, cx| cx.notify()),
             cx.observe(&services.asking, |_, _, cx| cx.notify()),
             cx.observe(&services.waiting, |_, _, cx| cx.notify()),
+            cx.subscribe(&services.names, |sidebar, _, SchemaChanged(id), cx| {
+                sidebar.list_again(*id, cx);
+            }),
         ];
         let mut sidebar = Self {
             update: cx.new(|cx| UpdateLine::new(&services, window, cx)),
@@ -160,20 +165,16 @@ impl Sidebar {
         let Some(link) = self.links.get_mut(&id) else {
             return;
         };
-        if !matches!(link.contents, Some(Contents::Listed(_))) {
+        if !matches!(
+            link.contents,
+            Some(Contents::Listed(_) | Contents::Outdated(..))
+        ) {
             link.contents = Some(Contents::Loading);
         }
         link.sign_in = SignIn::NotAsked;
         link.asked = Some(Instant::now());
         let listing = self.services.bridge.run(list(connections, id));
-        link.work = Some(cx.spawn(async move |sidebar, cx| {
-            let listing = listing.await.unwrap_or_else(|panic| {
-                Listing::Finished(Contents::Failed(sentence(&panic.to_string()).into()))
-            });
-            sidebar
-                .update(cx, |sidebar, cx| sidebar.finish_opening((id, listing), cx))
-                .unwrap_or(());
-        }));
+        link.work = Some(Work::new(follow_listing((id, listing), cx)));
         cx.spawn(async move |sidebar, cx| {
             cx.background_executor().timer(SHOWN_AFTER).await;
             sidebar.update(cx, Self::state_changed).unwrap_or(());
@@ -212,29 +213,33 @@ impl Sidebar {
         self.select(RowKey::Item(Item::Connection(id)), cx);
     }
 
-    fn finish_opening(&mut self, (id, listing): (ConnectionId, Listing), cx: &mut Context<Self>) {
-        if let Some(link) = self.links.get_mut(&id) {
-            link.contents = match listing {
-                Listing::Finished(contents) => Some(contents),
-                Listing::NotOpened => None,
-            };
-            link.work = None;
-        }
-        self.state_changed(cx);
-    }
-
     fn saved<'a>(&self, cx: &'a App) -> &'a SavedTree {
         &self.services.known.read(cx).tree
     }
 
     fn follow_known(&mut self, cx: &mut Context<Self>) {
-        let known: BTreeSet<_> = self.saved(cx).connections.iter().map(|it| it.id).collect();
-        self.links.retain(|id, _| known.contains(id));
-        for id in known {
-            let connections = &self.services.connections;
-            self.links
-                .entry(id)
-                .or_insert_with(|| Link::new(connections.state(person(id)), cx));
+        let known: BTreeMap<_, _> = self
+            .saved(cx)
+            .connections
+            .iter()
+            .map(|it| (it.id, it.saved.clone()))
+            .collect();
+        self.links.retain(|id, _| known.contains_key(id));
+        let mut to_list = vec![];
+        for (id, connection) in known {
+            let before = self.links.get(&id);
+            if before.is_some_and(|link| has_same_names(&link.connection, &connection)) {
+                continue;
+            }
+            // What was listed is in another database.
+            if before.is_some_and(|link| link.contents.is_some()) {
+                to_list.push(id);
+            }
+            let state = self.services.connections.state(person(id));
+            self.links.insert(id, Link::new((connection, state), cx));
+        }
+        for id in to_list {
+            self.open(id, cx);
         }
         self.state_changed(cx);
     }

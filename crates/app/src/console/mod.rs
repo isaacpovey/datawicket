@@ -110,7 +110,7 @@ pub struct Console {
     split: Entity<ResizableState>,
     /// What the runs since the last look at the names may have changed.
     stale: Stale,
-    _subscriptions: [Subscription; 6],
+    _subscriptions: [Subscription; 7],
     _writes_changed: Task<()>,
 }
 
@@ -196,6 +196,7 @@ impl Console {
         let hints = cx.subscribe(&completion, |console, _, _: &HintsChanged, cx| {
             console.underline(cx);
         });
+        let closed = cx.on_release(Self::clear);
         let writes = Writes::default();
         let mut console = Self {
             services,
@@ -217,7 +218,7 @@ impl Console {
             layout: Layout::Table,
             documents_as: DocumentsAs::Tree,
             split: cx.new(|_| ResizableState::default()),
-            _subscriptions: [edits, known, queries, suggestions, tables, hints],
+            _subscriptions: [edits, known, queries, suggestions, tables, hints, closed],
         };
         if let Some(connection) = saved.connection {
             console.connect_to((connection, saved.database.clone()), cx);
@@ -339,7 +340,7 @@ impl Console {
                 let changed = Problem::connection_changed();
                 // The run can have ended because of this change before it was known here
                 let was_stopped = self.work.is_some() || self.problem.as_ref() == Some(&changed);
-                self.clear();
+                self.clear(cx);
                 self.connect_to((id, None), cx);
                 cx.emit(ContentChanged);
                 self.problem = was_stopped.then_some(changed);
@@ -348,7 +349,7 @@ impl Console {
                 self.link = None;
                 self.completion
                     .update(cx, |completion, cx| completion.suggest_from(None, cx));
-                self.clear();
+                self.clear(cx);
                 cx.emit(ContentChanged);
             }
         }
@@ -363,15 +364,19 @@ impl Console {
         {
             return;
         }
-        self.clear();
+        self.clear(cx);
         self.connect_to((connection, None), cx);
         cx.emit(ContentChanged);
         cx.notify();
     }
 
-    /// Nothing from one server may stand below the name of another.
-    fn clear(&mut self) {
+    /// Nothing from one server may stand below the name of another. Nobody hears how a run ends that
+    /// is left behind, so what it may have changed by now is announced here.
+    fn clear(&mut self, cx: &mut App) {
         self.work = None;
+        if self.stale == Stale::Everything {
+            self.refresh_names(cx);
+        }
         self.shown = None;
         self.problem = None;
         self.unstarted = None;

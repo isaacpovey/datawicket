@@ -234,7 +234,7 @@ impl<'a, F: Fn(ConnectionId) -> Option<&'a Contents>> Listing<'a, F> {
     ) -> Vec<Row> {
         let depth = at.depth;
         let note = match contents {
-            Contents::Listed(objects) if !objects.is_empty() => {
+            Contents::Listed(objects) | Contents::Outdated(objects, _) if !objects.is_empty() => {
                 return objects
                     .iter()
                     .filter(|object| self.matches(&object.name))
@@ -245,7 +245,7 @@ impl<'a, F: Fn(ConnectionId) -> Option<&'a Contents>> Listing<'a, F> {
                     })
                     .collect();
             }
-            Contents::Listed(_) => Note::Empty,
+            Contents::Listed(_) | Contents::Outdated(..) => Note::Empty,
             Contents::Loading => Note::Loading,
             Contents::NeedsAwsSignIn => Note::NeedsAwsSignIn,
             Contents::WaitingForBrowser => Note::WaitingForBrowser,

@@ -139,11 +139,11 @@ impl Names {
             sources,
         };
         // Otherwise they come once it opens.
-        let stale = match names.is_open() {
-            true => Stale::Everything,
-            false => Stale::Usage,
-        };
-        names.refresh(stale, cx);
+        if names.is_open() {
+            let known = names.sources.known.read(cx);
+            known.fetch_again(names.connection.id);
+        }
+        names.refresh(Stale::Usage, cx);
         names
     }
 
@@ -191,8 +191,10 @@ impl Names {
     /// Call it after every run, and after a change to the schema from elsewhere.
     pub fn refresh(&mut self, stale: Stale, cx: &mut Context<Self>) {
         if stale == Stale::Everything {
-            let known = self.sources.known.read(cx);
-            known.fetch_again(self.connection.id);
+            let id = self.connection.id;
+            self.sources
+                .known
+                .update(cx, |known, cx| known.schema_changed(id, cx));
         }
         let history = self.sources.history.clone();
         let reading = load_usage(history, (self.connection.id, self.language));

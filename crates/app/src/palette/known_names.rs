@@ -54,6 +54,11 @@ pub struct FetchedNames {
 
 impl EventEmitter<FetchedNames> for KnownNames {}
 
+/// There may be other tables, columns or functions in this connection now.
+pub struct SchemaChanged(pub ConnectionId);
+
+impl EventEmitter<SchemaChanged> for KnownNames {}
+
 #[derive(Debug, Clone, Error)]
 pub enum NotFetched {
     #[error(transparent)]
@@ -140,7 +145,13 @@ impl KnownNames {
         }
     }
 
-    /// Once the connection is open. Call it after a change to what is in it.
+    /// Call it after a change to what is in the connection.
+    pub fn schema_changed(&self, connection: ConnectionId, cx: &mut Context<Self>) {
+        self.fetch_again(connection);
+        cx.emit(SchemaChanged(connection));
+    }
+
+    /// Once the connection is open.
     pub fn fetch_again(&self, connection: ConnectionId) {
         if let Some(followed) = self.follows.get(&connection) {
             followed.fetch_again.notify_one();
@@ -215,7 +226,7 @@ impl KnownNames {
 }
 
 /// Whether what is in one is also in the other.
-fn has_same_names(one: &Connection, other: &Connection) -> bool {
+pub fn has_same_names(one: &Connection, other: &Connection) -> bool {
     // Another tunnel can lead to another server with the same address.
     one.engine == other.engine && one.target == other.target && one.route == other.route
 }
