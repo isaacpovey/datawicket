@@ -278,6 +278,8 @@ fn a_commit_does_not_seem_to_work_after_the_rollback(version: &str, cx: &mut Tes
     assert!(!run(&mut open));
     std::mem::swap(&mut open.console, &mut other);
     assert!(run(&mut open), "its own connection was lost");
+    open.write("select 1");
+    assert!(!run(&mut open), "the loss was on screen");
     std::mem::swap(&mut open.console, &mut other);
     open.write("commit");
     assert!(run(&mut open), "there is nothing left to commit");

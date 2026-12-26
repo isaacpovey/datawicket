@@ -12,13 +12,13 @@ use crate::test_world::{connection, script_connection};
 impl Open<'_> {
     /// Leaves it running.
     #[track_caller]
-    fn start(&mut self, text: &'static str) {
+    pub(super) fn start(&mut self, text: &'static str) {
         self.write(text);
         self.run_all();
         self.wait_until_sent(text);
     }
 
-    fn press_run_on(&mut self, text: &'static str) {
+    pub(super) fn press_run_on(&mut self, text: &'static str) {
         self.write(text);
         self.run_all();
     }
@@ -51,7 +51,8 @@ impl Open<'_> {
                 cancel: CancellationToken::new(),
             })
         });
-        self.world.block_on(next_job).unwrap().unwrap();
+        // It is refused in a tab whose connection is gone.
+        drop(self.world.block_on(next_job).unwrap());
     }
 
     /// Wherever it is on screen.

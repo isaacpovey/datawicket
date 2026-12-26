@@ -9,7 +9,7 @@ use datawicket_core::connection::TabId;
 type Mark = Arc<Mutex<Option<u64>>>;
 
 /// The tabs that may have a transaction open. The engines cannot say, so this errs on that side.
-/// They outlive the session, so that a tab can hear that its transaction did not.
+/// They outlive the session, until somebody was told that the transaction did not.
 #[derive(Clone, Default)]
 pub(super) struct Marks(Arc<Mutex<HashMap<TabId, Mark>>>);
 
@@ -31,6 +31,15 @@ impl Marks {
     pub(super) fn has(&self, tab: TabId) -> bool {
         let marks = locked(&self.0);
         marks.get(&tab).is_some_and(|mark| locked(mark).is_some())
+    }
+
+    /// Unless it is from the session that is open. Gives back whether there was one.
+    pub(super) fn forget(&self, (tab, open): (TabId, Option<u64>)) -> bool {
+        let marks = locked(&self.0);
+        let forgotten = marks
+            .get(&tab)
+            .and_then(|mark| locked(mark).take_if(|session| Some(*session) != open));
+        forgotten.is_some()
     }
 }
 
@@ -57,17 +66,13 @@ impl Tabs {
 
 impl Tab {
     pub(super) fn mark(&self) {
-        *locked(&self.mark) = Some(self.session);
-    }
-
-    pub(super) fn clear(&self) {
-        *locked(&self.mark) = None;
-    }
-
-    /// Only the first call says so.
-    pub(super) fn takes_mark_of_an_earlier_session(&self) -> bool {
         let mut mark = locked(&self.mark);
-        mark.take_if(|session| *session != self.session).is_some()
+        // A run of an earlier session can come late.
+        *mark = (*mark).max(Some(self.session));
+    }
+
+    pub(super) fn is_left_behind(&self) -> bool {
+        locked(&self.mark).is_some_and(|session| session < self.session)
     }
 }
 

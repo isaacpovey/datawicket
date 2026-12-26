@@ -101,20 +101,17 @@ impl Usage {
         record.last_use = now;
         Ok(InUse {
             usage: Arc::clone(self),
-            tab: None,
         })
     }
 
-    /// For what a tab asks. It is refused once if a transaction that it may have had is gone with
-    /// an earlier session, and it did not hear so.
+    /// For what a tab asks. It is refused while nobody was told that a transaction which it may
+    /// have had is gone with an earlier session.
     pub(super) fn begin_in(self: &Arc<Self>, tab: TabId) -> Result<InUse, EngineError> {
-        let tab = self.tab(tab);
-        let mut using = self.begin().inspect_err(|_| tab.clear())?;
-        if tab.takes_mark_of_an_earlier_session() {
-            return Err(EngineError::Reconnected);
+        let using = self.begin()?;
+        match self.tab(tab).is_left_behind() {
+            true => Err(EngineError::Reconnected),
+            false => Ok(using),
         }
-        using.tab = Some(tab);
-        Ok(using)
     }
 
     pub(super) fn touch(&self) {
@@ -136,6 +133,10 @@ impl Usage {
     /// Only the first call counts.
     pub(super) fn end(&self, ending: Ending) {
         self.ending.set(ending).unwrap_or(());
+    }
+
+    pub(super) fn has_ended(&self) -> bool {
+        self.ending.initialized()
     }
 
     pub(super) fn is_lost(&self) -> bool {
@@ -191,8 +192,6 @@ impl Moment {
 /// Keeps a session from counting as idle.
 pub(super) struct InUse {
     usage: Arc<Usage>,
-    /// Who hears how it ended.
-    tab: Option<Tab>,
 }
 
 impl InUse {
@@ -201,9 +200,6 @@ impl InUse {
             Ok(_) => self.usage.record().last_answer = self.usage.now(),
             Err(EngineError::Lost | EngineError::StopUnconfirmed(_)) => {
                 self.usage.end(Ending::Lost);
-                if let Some(tab) = &self.tab {
-                    tab.clear();
-                }
             }
             Err(_) => {}
         }

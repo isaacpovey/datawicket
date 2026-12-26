@@ -24,14 +24,6 @@ impl RunError {
                 ))
         )
     }
-
-    /// Nothing was run, because the server connection of the tab was replaced.
-    pub fn is_reconnected(&self) -> bool {
-        matches!(
-            self,
-            Self::Connection(ConnectionError::Engine(EngineError::Reconnected))
-        )
-    }
 }
 
 impl From<EngineError> for RunError {

@@ -30,10 +30,10 @@ use std::{collections::HashMap, sync::Arc, time::Instant};
 
 use datawicket_core::{
     catalog::ObjectRef,
-    connection::{Connection, ConnectionId, ServerConnectionId},
+    connection::{Connection, ConnectionId, ServerConnectionId, TabId},
     engine::{Language, Returns},
 };
-use datawicket_runtime::ConnectionState;
+use datawicket_runtime::{ConnectionState, SessionKey};
 use datawicket_store::{EditedQuery, QueryName, SavedQueries, SavedQuery, SavedQueryId};
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, ListState,
@@ -131,6 +131,12 @@ struct Link {
     state: watch::Receiver<ConnectionState>,
     names: Entity<Names>,
     _changes: [Task<()>; 2],
+}
+
+impl Link {
+    fn tab(&self) -> (SessionKey, TabId) {
+        (session_key(&self.connection), self.runner.tab)
+    }
 }
 
 /// The results of the last run that got an answer.
@@ -348,21 +354,26 @@ impl Console {
             Some(_) => {
                 let changed = Problem::connection_changed();
                 // The run can have ended because of this change before it was known here
-                let was_stopped = self.work.is_some() || self.problem.as_ref() == Some(&changed);
+                let both = changed.clone().and_transaction_left();
                 let left = Problem::transaction_left();
-                let tab = (session_key(&link.connection), link.runner.tab);
-                let had_transaction = self.services.connections.may_have_a_transaction(tab)
-                    || self.problem.as_ref() == Some(&left);
+                let is_said = |one: &Problem| self.problem.as_ref() == Some(one);
+                let was_stopped = self.work.is_some() || is_said(&changed) || is_said(&both);
+                let connections = &self.services.connections;
+                let had_transaction = connections.may_have_a_transaction(link.tab())
+                    || [&left, &both, &both.clone().may_still_change_data()]
+                        .into_iter()
+                        .any(is_said);
                 self.clear(cx);
                 self.connect_to((id, (None, None)), cx);
                 cx.emit(ContentChanged);
                 // What an earlier change of the settings stopped may still be going, too.
                 let is_worth_saying = was_stopped || self.writes.may_still_happen();
-                if is_worth_saying {
-                    self.say(changed);
-                } else if had_transaction {
-                    self.say(left);
-                }
+                match (is_worth_saying, had_transaction) {
+                    (true, true) => self.say(both),
+                    (true, false) => self.say(changed),
+                    (false, true) => self.say(left),
+                    (false, false) => false,
+                };
             }
             None => {
                 self.link = None;
@@ -453,9 +464,20 @@ impl Console {
         self.access() == Some(Access::ReadOnly) && self.writes.are_running()
     }
 
-    /// Takes the place of what was said before, but not of what a run left open.
-    fn say(&mut self, problem: Problem) {
+    /// Takes the place of what was said before, but not of what a run left open. Gives what
+    /// [`Self::tell`] does.
+    fn say(&mut self, problem: Problem) -> bool {
+        let lost_transaction = self.tell(&problem);
         self.problem = Some(self.with_what_is_open(problem));
+        lost_transaction
+    }
+
+    /// For every problem that comes on screen, because a tab that may have lost a transaction is
+    /// refused until then. Gives back whether this was the news of that.
+    fn tell(&self, problem: &Problem) -> bool {
+        let link = self.link.as_ref();
+        link.filter(|_| problem.is_connection_gone)
+            .is_some_and(|link| self.services.connections.was_told(link.tab()))
     }
 
     fn with_what_is_open(&self, problem: Problem) -> Problem {

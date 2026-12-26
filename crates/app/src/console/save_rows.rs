@@ -153,8 +153,12 @@ impl Console {
                 self.exported = Some(format!("Exported {} to {name}", count(rows, noun)));
             }
             Ok(Err(_)) if was_cancelled => {}
-            Ok(Err(error)) => self.say(Problem::of_export(&error)),
-            Err(_) => self.say(Problem::no_answer()),
+            Ok(Err(error)) => {
+                self.say(Problem::of_export(&error));
+            }
+            Err(_) => {
+                self.say(Problem::no_answer());
+            }
         }
         cx.notify();
     }

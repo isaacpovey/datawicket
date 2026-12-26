@@ -3,7 +3,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
-use datawicket_core::connection::Connection;
+use datawicket_core::connection::{Connection, TabId};
 use futures_util::future::{BoxFuture, Shared, WeakShared};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -198,6 +198,13 @@ impl Slots {
         self.table().slots.entry(key).or_default().marks.clone()
     }
 
+    /// Forgets the transaction that a tab may have had, unless its session is still open.
+    pub(super) fn was_told(&self, (key, tab): (SessionKey, TabId)) -> bool {
+        let mut table = self.table();
+        let slot = table.slots.entry(key).or_default();
+        slot.marks.forget((tab, slot.open_session()))
+    }
+
     pub(super) fn tabs(&self, id: AttemptId) -> Tabs {
         Tabs {
             marks: self.marks(id.key),
@@ -266,6 +273,14 @@ impl Slot {
                 Readiness::Unchecked => Some(Claim::Unchecked(Arc::clone(session))),
                 Readiness::Ended => None,
             },
+        }
+    }
+
+    fn open_session(&self) -> Option<u64> {
+        let current = self.current.as_ref()?;
+        match &current.stage {
+            Stage::Open(session) if !session.usage.has_ended() => Some(current.number),
+            Stage::Open(_) | Stage::Opening { .. } => None,
         }
     }
 

@@ -8,7 +8,10 @@ use datawicket_core::{
 };
 
 use super::world::{World, agent, direct, eventually, finish, outcome, request, run, through_ssh};
-use crate::connections::SessionKey;
+use crate::connections::{
+    SessionKey,
+    tabs::{Marks, Tabs},
+};
 
 const SLEEP: Duration = Duration::from_secs(60);
 const HOURS: Duration = Duration::from_secs(8 * 60 * 60);
@@ -46,10 +49,9 @@ fn commits(world: &World) -> usize {
     sent.iter().filter(|source| *source == "commit").count()
 }
 
-#[track_caller]
-fn assert_refused_once((first, second): (Result<(), EngineError>, Result<(), EngineError>)) {
-    assert_eq!(first, Err(EngineError::Reconnected));
-    assert_eq!(second, Ok(()));
+/// Whether it was news, when the console shows that the connection is gone.
+fn tell(world: &World, place: (SessionKey, TabId)) -> bool {
+    world.connections.was_told(place)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -93,7 +95,7 @@ async fn end_session(world: &World, (key, end): (SessionKey, End)) {
 }
 
 #[tokio::test]
-async fn a_tab_is_refused_once_however_its_session_ended() {
+async fn a_tab_is_refused_until_it_was_told_however_its_session_ended() {
     for end in [
         End::RunOfAnotherTab("vanish"),
         End::RunOfAnotherTab("wait and do not confirm"),
@@ -107,9 +109,13 @@ async fn a_tab_is_refused_once_however_its_session_ended() {
         let key = world.save(through_ssh()).await;
         let tab = begin(&world, key).await;
         end_session(&world, (key, end)).await;
-        let first = commit(&world, (key, tab)).await;
+        for _ in 0..2 {
+            let refused = commit(&world, (key, tab)).await;
+            assert_eq!(refused, Err(EngineError::Reconnected), "{end:?}");
+        }
         assert_eq!(commits(&world), 0, "{end:?}");
-        assert_refused_once((first, commit(&world, (key, tab)).await));
+        assert!(tell(&world, (key, tab)));
+        assert_eq!(commit(&world, (key, tab)).await, Ok(()));
         assert_eq!(commits(&world), 1, "{end:?}");
         assert_eq!(world.server.connects(), 2, "the new session goes on");
     }
@@ -122,8 +128,11 @@ async fn a_question_is_refused_like_a_run() {
     let tab = begin(&world, key).await;
     end_session(&world, (key, End::RunOfAnotherTab("vanish"))).await;
     let session = world.open(key).await.unwrap();
-    let first = ask(&session, tab).await;
-    assert_refused_once((first, ask(&session, tab).await));
+    for _ in 0..2 {
+        assert_eq!(ask(&session, tab).await, Err(EngineError::Reconnected));
+    }
+    assert!(tell(&world, (key, tab)));
+    assert_eq!(ask(&session, tab).await, Ok(()));
     assert_eq!(commit(&world, (key, tab)).await, Ok(()));
     assert_eq!(world.server.connects(), 2);
 }
@@ -139,12 +148,13 @@ async fn other_tabs_are_not_refused() {
     begin(&world, key).await;
     end_session(&world, (key, End::RunOfAnotherTab("vanish"))).await;
     for tab in [tab, TabId::generate()] {
+        assert!(!tell(&world, (key, tab)));
         assert_eq!(commit(&world, (key, tab)).await, Ok(()));
     }
 }
 
 #[tokio::test]
-async fn a_tab_that_heard_of_the_loss_is_not_refused() {
+async fn telling_of_the_loss_is_enough() {
     for (source, heard) in [
         ("vanish", EngineError::Lost),
         ("lost before it is accepted", EngineError::Lost),
@@ -162,23 +172,25 @@ async fn a_tab_that_heard_of_the_loss_is_not_refused() {
         let mut events = run(&session, running).await;
         cancel.cancel();
         assert_eq!(outcome(&mut events).await, Err(heard), "{source}");
+        assert!(tell(&world, (key, tab)), "{source}");
         assert_eq!(commit(&world, (key, tab)).await, Ok(()), "{source}");
     }
 }
 
 #[tokio::test]
-async fn a_question_that_heard_of_the_loss_is_enough() {
+async fn telling_of_a_question_that_lost_it_is_enough() {
     let world = World::new().await;
     let key = world.save(direct()).await;
     let tab = begin(&world, key).await;
     let session = world.open(key).await.unwrap();
     world.server.dies();
     assert_eq!(ask(&session, tab).await, Err(EngineError::Lost));
+    assert!(tell(&world, (key, tab)));
     assert_eq!(commit(&world, (key, tab)).await, Ok(()));
 }
 
 #[tokio::test]
-async fn a_run_that_the_end_cut_short_is_enough() {
+async fn telling_of_a_run_that_the_end_cut_short_is_enough() {
     let world = World::new().await;
     let key = world.save(direct()).await;
     let tab = begin(&world, key).await;
@@ -186,20 +198,54 @@ async fn a_run_that_the_end_cut_short_is_enough() {
     let mut events = run(&session, in_tab(tab, "wait")).await;
     end_session(&world, (key, End::RunOfAnotherTab("vanish"))).await;
     assert_eq!(outcome(&mut events).await, Err(EngineError::Lost));
+    assert!(tell(&world, (key, tab)));
     assert_eq!(commit(&world, (key, tab)).await, Ok(()));
 }
 
-/// It asked for the session before it ended.
 #[tokio::test]
-async fn a_run_that_comes_too_late_for_its_session_is_enough() {
+async fn a_loss_that_nobody_was_told_of_is_still_news() {
     let world = World::new().await;
     let key = world.save(direct()).await;
     let tab = begin(&world, key).await;
     let session = world.open(key).await.unwrap();
-    end_session(&world, (key, End::RunOfAnotherTab("vanish"))).await;
-    let late = finish(&session, in_tab(tab, "commit")).await;
-    assert_eq!(late.map(|_| ()), Err(EngineError::Lost));
-    assert_eq!(commit(&world, (key, tab)).await, Ok(()));
+    let lost = finish(&session, in_tab(tab, "vanish")).await;
+    assert_eq!(lost.map(|_| ()), Err(EngineError::Lost));
+    let refused = commit(&world, (key, tab)).await;
+    assert_eq!(refused, Err(EngineError::Reconnected));
+}
+
+#[tokio::test]
+async fn telling_does_not_forget_what_the_open_session_has() {
+    let world = World::new().await;
+    let key = world.save(direct()).await;
+    let tab = begin(&world, key).await;
+    let earlier = world.open(key).await.unwrap();
+    for _ in 0..2 {
+        assert!(!tell(&world, (key, tab)), "it is still open");
+        end_session(&world, (key, End::RunOfAnotherTab("vanish"))).await;
+        let refused = commit(&world, (key, tab)).await;
+        assert_eq!(refused, Err(EngineError::Reconnected));
+        assert!(tell(&world, (key, tab)));
+
+        let session = world.open(key).await.unwrap();
+        finish(&session, in_tab(tab, "begin")).await.unwrap();
+        let late = finish(&earlier, in_tab(tab, "commit")).await;
+        assert_eq!(late.map(|_| ()), Err(EngineError::Lost));
+    }
+}
+
+#[test]
+fn a_late_mark_of_an_earlier_session_changes_nothing() {
+    let marks = Marks::default();
+    let [earlier, now] = [1, 2].map(|session| Tabs {
+        marks: marks.clone(),
+        session,
+    });
+    let tab = TabId::generate();
+    let late = earlier.get(tab);
+    now.get(tab).mark();
+    late.mark();
+    assert!(now.may_have_a_transaction());
 }
 
 #[tokio::test]
@@ -245,6 +291,7 @@ async fn a_new_transaction_after_the_refusal_keeps_the_session_open() {
     let tab = begin(&world, key).await;
     end_session(&world, (key, End::Closed)).await;
     commit(&world, (key, tab)).await.unwrap_err();
+    assert!(tell(&world, (key, tab)));
     let session = world.open(key).await.unwrap();
     finish(&session, in_tab(tab, "begin")).await.unwrap();
     tokio::time::sleep(HOURS).await;
