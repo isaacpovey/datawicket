@@ -100,6 +100,7 @@ fn failed_step(error: &EngineError) -> Step {
         | EngineError::PartlySaved { .. }
         | EngineError::Unsupported(_)
         | EngineError::Lost
+        | EngineError::Reconnected
         | EngineError::StopUnconfirmed(_)
         | EngineError::Driver(_) => Step::SignIn,
     }

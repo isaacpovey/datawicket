@@ -278,7 +278,7 @@ pub struct RunRequest {
     /// starts a new one, but is refused while a transaction is open. `None` is as the server has it.
     pub schema: Option<String>,
     /// From [`Prepared::on`] or [`RunEvent::Started`]. Once the tab has another one or none, where
-    /// the same names can mean something else, the run fails with [`EngineError::Lost`].
+    /// the same names can mean something else, the run fails with [`EngineError::Reconnected`].
     pub on: Option<ServerConnectionId>,
     pub limits: Limits,
     pub read_only: bool,
@@ -509,6 +509,9 @@ pub enum EngineError {
     Unsupported(String),
     #[error("the connection was lost")]
     Lost,
+    /// The run was meant for [`RunRequest::on`]. Nothing of it was sent, and the session goes on.
+    #[error("this tab has another server connection now")]
+    Reconnected,
     /// The connection was given up, because the server did not confirm that it stopped. As with
     /// [`Self::Lost`], it may have finished the run.
     #[error("the server did not confirm that it stopped")]

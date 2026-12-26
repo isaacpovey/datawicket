@@ -169,9 +169,12 @@ impl Worker {
 
     async fn connect_for(&mut self, run: &mut Run) -> Result<&mut Connection, EngineError> {
         let link = self.open.as_ref().map(|open| &open.connection.link);
-        let is_another = |on| link.is_none_or(|link| link.id != on);
-        if link.is_some_and(Link::is_cut) || run.request.on.is_some_and(is_another) {
+        if link.is_some_and(Link::is_cut) {
             return Err(EngineError::Lost);
+        }
+        let is_another = |on| link.is_none_or(|link| link.id != on);
+        if run.request.on.is_some_and(is_another) {
+            return Err(EngineError::Reconnected);
         }
         let schema = run.request.schema.clone();
         if let Some(other) = self.open.as_mut().filter(|open| open.schema != schema) {

@@ -603,7 +603,7 @@ async fn a_run_stays_on_the_connection_it_expects(server: Server) {
     };
     let refused = async |on| {
         let outcome = console.run_request(expecting(on)).await;
-        assert_eq!(outcome.result, Err(EngineError::Lost));
+        assert_eq!(outcome.result, Err(EngineError::Reconnected));
         assert_eq!(outcome.started, 0);
     };
     let asked = async |source| console.ask_in(None, source).await.unwrap().on;

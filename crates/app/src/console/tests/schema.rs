@@ -1,4 +1,5 @@
 use datawicket_core::catalog::{CatalogObject, ObjectKind, ObjectRef};
+use datawicket_runtime::ConnectionState;
 use gpui::{Modifiers, point, px};
 
 use super::*;
@@ -32,6 +33,13 @@ impl Open<'_> {
     fn earlier_schema(&mut self) -> Option<String> {
         self.console
             .read_with(self.cx, |console, cx| console.earlier_schema(cx))
+    }
+
+    fn is_connected(&self) -> bool {
+        self.console.read_with(self.cx, |console, _| {
+            let state = console.link.as_ref().unwrap().state.borrow();
+            matches!(*state, ConnectionState::Open)
+        })
     }
 
     /// As the editor writes it.
@@ -90,6 +98,7 @@ fn a_run_does_not_leave_the_connection_that_the_question_was_about(cx: &mut Test
         open.wait_for_end();
         assert_eq!(open.has_problem(), is_lost);
         assert_eq!(open.ran().is_empty(), is_lost);
+        assert!(open.is_connected(), "other tabs are on it too");
     }
 }
 
@@ -161,6 +170,7 @@ fn rows_of_a_lost_connection_are_not_exported(cx: &mut TestAppContext) {
         assert_eq!(path.exists(), !is_lost, "{text}");
         let expected = is_lost.then(Problem::rows_left_behind);
         assert_eq!(open.problem(), expected, "{text}");
+        assert!(open.is_connected(), "other tabs are on it too");
         if !is_lost {
             std::fs::remove_file(path).unwrap();
         }

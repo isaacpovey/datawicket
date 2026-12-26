@@ -165,9 +165,9 @@ impl Problem {
             ExportError::Run(RunError::Connection(ConnectionError::Engine(
                 EngineError::Refused(_),
             ))) => "An export runs this again, and it may change data.".to_owned(),
-            ExportError::Run(RunError::Connection(ConnectionError::Engine(EngineError::Lost))) => {
-                return Self::rows_left_behind();
-            }
+            ExportError::Run(RunError::Connection(ConnectionError::Engine(
+                EngineError::Lost | EngineError::Reconnected,
+            ))) => return Self::rows_left_behind(),
             ExportError::Run(error) => return Self::of_run(error).titled("Export failed"),
             ExportError::File(_)
             | ExportError::NoRows
@@ -226,6 +226,10 @@ fn of_engine(error: &EngineError) -> Problem {
         }
         EngineError::AwsSessionExpired { profile } => Problem::session_expired(profile),
         EngineError::Lost => Problem::failed("The connection was lost", MAY_HAVE_FINISHED),
+        EngineError::Reconnected => Problem::needs_attention(
+            "Nothing was run",
+            "The server connection changed since the question. Run it again.",
+        ),
         EngineError::StopUnconfirmed(stop) => stop_unconfirmed(*stop),
         EngineError::TimedOut(_) => {
             Problem::failed("The run took too long", sentence(&error.to_string()))

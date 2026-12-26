@@ -515,7 +515,7 @@ impl Session for FakeSession {
             database.schemas.lock().unwrap().push(asked);
             let is_lost = request.on.is_some_and(|on| on != database.connection());
             let performed = match is_lost {
-                true => Err(EngineError::Lost),
+                true => Err(EngineError::Reconnected),
                 false => perform(&database, &request, &sender).await,
             };
             let finished = performed.map(|returned| RunSummary {
