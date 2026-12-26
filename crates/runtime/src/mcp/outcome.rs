@@ -128,7 +128,7 @@ pub(super) fn outcome((outcome, hints): (Outcome<AgentFailure>, Hints)) -> Resul
             };
             let words = match changes.run {
                 StoppedRun::Over => {
-                    "The query reached a statement that needs the user's approval, and was stopped there. What comes before that statement may have changed data already, so do not send all of it again, or a change can be made twice. Check first what was changed. Then send only what is left, and the user is asked about it."
+                    "The query has a statement that needs the user's approval, so DataWicket stopped it, and it is over now. It may have changed data already, also with that statement, so do not send all of it again, or a change can be made twice. Check first what was changed. Then send only what is left, and the user is asked about it."
                 }
                 StoppedRun::MayGoOn => {
                     "The query has a statement that needs the user's approval, so DataWicket tried to stop it. That statement may be running already, so do not send it or anything else of the query again until you know what was changed, or a change can be made twice. After that, send only what is left, and the user is asked about it."
