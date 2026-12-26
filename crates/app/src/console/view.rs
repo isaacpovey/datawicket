@@ -152,8 +152,8 @@ impl Console {
 
     /// What the strip under the results says.
     fn status(&self, cx: &App) -> AnyElement {
-        if let Some(exported) = &self.exported {
-            return exported.clone().into_any_element();
+        if let Some(said) = &self.said {
+            return said.clone().into_any_element();
         }
         let Some(link) = &self.link else {
             return "No connection".into_any_element();

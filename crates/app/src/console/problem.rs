@@ -56,6 +56,14 @@ impl Problem {
         )
     }
 
+    pub fn may_still_change_data(self) -> Self {
+        self.adding("If the earlier run was changing data, the database may still finish it.")
+    }
+
+    pub fn next_did_not_start(self) -> Self {
+        self.adding("What you ran after it did not start. Run it again if you still want it.")
+    }
+
     /// The worker behind the tab stopped without an answer.
     pub fn no_answer() -> Self {
         Self::failed(
@@ -125,6 +133,13 @@ impl Problem {
             | ExportError::Incomplete => sentence(&error.to_string()),
         };
         Self::failed("Export failed", message)
+    }
+
+    fn adding(self, sentence: &str) -> Self {
+        Self {
+            message: format!("{} {sentence}", self.message).into(),
+            ..self
+        }
     }
 
     fn titled(self, title: &'static str) -> Self {

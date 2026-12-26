@@ -131,7 +131,7 @@ impl Console {
         match written {
             Ok(Ok(rows)) => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
-                self.exported = Some(format!("Exported {} to {name}", count(rows, noun)));
+                self.said = Some(format!("Exported {} to {name}", count(rows, noun)));
             }
             Ok(Err(_)) if was_cancelled => {}
             Ok(Err(error)) => self.problem = Some(Problem::of_export(&error)),

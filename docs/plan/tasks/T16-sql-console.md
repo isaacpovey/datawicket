@@ -11,7 +11,8 @@
 - Run the statement under the cursor, the selection, or everything. The button names the environment on production.
 - With writes on, every change on production asks once, showing the summary. For a High risk one the question also says why it is High.
 - Taking writes away stops every run that may write. The pill says "Stopping writes" until the last of them has ended, and only then "Read only".
-- A run belongs to the connection as it was when the run was planned. When its server, user or environment changes, the run stops, the pill goes back to where it starts for that environment, and rows already shown cannot be exported. A new name or folder changes nothing.
+- Pressing Run cancels the run before. If that one may change data, the tab follows it to its end before it starts the next one, once, and the strip below the results says what the first one changed or why it failed. When a change may still happen, because the server did not confirm the stop or the connection was lost, the next one does not start and Run has to be pressed again.
+- A run belongs to the connection as it was when the run was planned. When its server, user or environment changes, the run stops, the pill goes back to where it starts for that environment, and rows already shown cannot be exported. A new name or folder changes nothing. The switch does not wait for the server. While it has not confirmed the stop, the message says that the run may still change data. The same goes for choosing another database.
 - While running: time so far, rows so far, Cancel.
 - Errors show below the editor and underline the position.
 - Several statements give several result tabs, up to 50. Statements after those still run and their rows are counted, and the console says that only the first results are shown. Notices have their own tab.

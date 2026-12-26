@@ -2,6 +2,7 @@
 
 mod access;
 mod aws;
+mod changes;
 mod database;
 mod export;
 mod file_text;
@@ -49,6 +50,7 @@ use tokio::sync::watch;
 pub use self::run::Scope;
 use self::{
     access::Writes,
+    changes::Changes,
     insert::SqlInsert,
     problem::Problem,
     results::Results,
@@ -103,7 +105,7 @@ pub struct Console {
     unstarted: Option<Asked>,
     failed: Option<Failed>,
     /// Said beside the result until the next run.
-    exported: Option<String>,
+    said: Option<String>,
     layout: Layout,
     /// Of what scripts leave.
     documents_as: DocumentsAs,
@@ -138,6 +140,7 @@ struct Shown {
     /// Only when a script ran.
     script: Option<Script>,
     results: Results,
+    changes: Changes,
     /// One for each statement. `None` when it returned no rows.
     grids: Vec<Option<Entity<Grid>>>,
     notices: ListState,
@@ -214,7 +217,7 @@ impl Console {
             problem: None,
             unstarted: None,
             failed: None,
-            exported: None,
+            said: None,
             layout: Layout::Table,
             documents_as: DocumentsAs::Tree,
             split: cx.new(|_| ResizableState::default()),
@@ -343,7 +346,9 @@ impl Console {
                 self.clear(cx);
                 self.connect_to((id, None), cx);
                 cx.emit(ContentChanged);
-                self.problem = was_stopped.then_some(changed);
+                // What an earlier change of the settings stopped may still be going, too.
+                let is_worth_saying = was_stopped || self.writes.are_running();
+                self.problem = is_worth_saying.then(|| self.with_warning(changed));
             }
             None => {
                 self.link = None;
@@ -380,7 +385,7 @@ impl Console {
         self.shown = None;
         self.problem = None;
         self.unstarted = None;
-        self.exported = None;
+        self.said = None;
     }
 
     /// Nothing is opened before the first run.
@@ -435,6 +440,14 @@ impl Console {
         self.access() == Some(Access::ReadOnly) && self.writes.are_running()
     }
 
+    /// About a run that was left behind.
+    fn with_warning(&self, problem: Problem) -> Problem {
+        match self.writes.are_running() {
+            true => problem.may_still_change_data(),
+            false => problem,
+        }
+    }
+
     fn toggle_access(&mut self, cx: &mut Context<Self>) {
         let Some(link) = &mut self.link else {
             return;
@@ -442,7 +455,7 @@ impl Console {
         link.access = link.access.toggled();
         self.unstarted = None;
         if link.access == Access::ReadOnly
-            && let Some(work) = &self.work
+            && let Some(work) = &mut self.work
             && work.may_write()
         {
             work.cancel();

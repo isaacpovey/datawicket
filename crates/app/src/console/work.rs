@@ -4,7 +4,7 @@ use gpui::{Context, Task};
 use tokio::sync::watch;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
-use super::{Console, access::Access};
+use super::{Console, access::Access, run::Asked};
 
 /// Showing progress for something that ends sooner would only flicker.
 pub const SHOWN_AFTER: Duration = Duration::from_millis(200);
@@ -15,6 +15,8 @@ pub struct Work {
     pub kind: WorkKind,
     /// Stands still while a question waits for its answer.
     started: Option<Instant>,
+    /// Runs once this has ended.
+    next: Option<Asked>,
     cancel: CancellationToken,
     _cancel_when_dropped: DropGuard,
     _steps: Task<()>,
@@ -40,6 +42,7 @@ impl Work {
         Self {
             kind: start.kind,
             started: Some(Instant::now()),
+            next: None,
             _cancel_when_dropped: start.cancel.clone().drop_guard(),
             cancel: start.cancel,
             _steps: start.steps,
@@ -68,8 +71,19 @@ impl Work {
     }
 
     /// The rest of the work goes on, to hear from the server that it stopped.
-    pub fn cancel(&self) {
+    pub fn cancel(&mut self) {
+        self.next = None;
         self.cancel.cancel();
+    }
+
+    /// Cancels this. Of several that ask, only the last one runs.
+    pub fn make_way_for(&mut self, next: Asked) {
+        self.cancel();
+        self.next = Some(next);
+    }
+
+    pub fn into_next(self) -> Option<Asked> {
+        self.next
     }
 
     pub fn cancellation(&self) -> CancellationToken {
