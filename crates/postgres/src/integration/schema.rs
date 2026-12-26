@@ -31,6 +31,7 @@ on_each_version!(
     a_transaction_that_a_question_lost_is_reported,
     a_run_stays_on_the_connection_it_expects,
     a_question_does_not_look_past_the_end_of_a_transaction,
+    a_question_does_not_trust_names_that_the_source_moves,
     without_a_schema_nothing_is_added,
     a_run_that_was_stopped_or_lost,
 );
@@ -651,6 +652,45 @@ async fn a_question_does_not_look_past_the_end_of_a_transaction(server: Server) 
     let source = format!("savepoint b; release b; {WHICH}");
     let asked = console.ask_in(None, &source).await.unwrap().operations;
     assert_eq!(asked[2].risk, Read);
+}
+
+/// Otherwise the question says Read for a call that then finds the one that changes data.
+async fn a_question_does_not_trust_names_that_the_source_moves(server: Server) {
+    let console = Console::with_schemas(&server).await;
+    console
+        .setup("create role seller; create procedure nothing() language sql as ''")
+        .await;
+    let after = async |first: &str| {
+        let source = format!("{first}; {WHICH}");
+        let asked = console.ask_in(Some("public"), &source).await.unwrap();
+        asked.operations.last().unwrap().risk
+    };
+    for moves in [
+        "set search_path to own",
+        "set local \"Search_Path\" to own",
+        "reset search_path",
+        "reset all",
+        "set role seller",
+        "reset session authorization",
+        "discard all",
+        "discard temp",
+        "select set_config('search_path', 'own', false)",
+        "do 'begin set search_path to own; end'",
+        "call nothing()",
+        "drop view if exists report",
+    ] {
+        assert_eq!(after(moves).await, High, "{moves}");
+    }
+    for stays in [
+        "begin",
+        "commit",
+        "savepoint a; release a",
+        "set statement_timeout to 1000",
+        "delete from orders",
+        "truncate orders",
+    ] {
+        assert_eq!(after(stays).await, Read, "{stays}");
+    }
 }
 
 async fn without_a_schema_nothing_is_added(server: Server) {

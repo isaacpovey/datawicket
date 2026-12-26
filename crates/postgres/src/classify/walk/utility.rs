@@ -29,7 +29,7 @@ use pg_query::{
 };
 
 use super::Walk;
-use crate::classify::contents::{Action, Contents, Kind, Name, name_of, plain, text};
+use crate::classify::contents::{Action, Contents, Kind, Name, NamesAfter, name_of, plain, text};
 
 /// One statement a client can send that is always high risk.
 struct Utility<'a> {
@@ -198,7 +198,6 @@ utilities! {
     RefreshMatViewStmt "refresh" relation;
     LockStmt "lock" relations;
     CheckPointStmt "write a checkpoint";
-    DiscardStmt "discard session state";
     ConstraintsSetStmt "change when constraints are checked";
     ClosePortalStmt "close cursor";
     DeallocateStmt "forget prepared statement";
@@ -222,6 +221,14 @@ macro_rules! with_query {
 with_query! {
     DeclareCursorStmt "open cursor" None;
     PrepareStmt "prepare a statement" None;
+}
+
+impl Walk for DiscardStmt {
+    fn walk(&self, contents: &mut Contents) {
+        contents.add_risk(Risk::High);
+        contents.add_effect("discard session state".to_owned());
+        contents.names_after = NamesAfter::MayDiffer;
+    }
 }
 
 impl Walk for ViewStmt {
@@ -290,6 +297,8 @@ impl Walk for DropStmt {
             add_object(contents, (self.remove_type(), parts));
         }
         add_cascade(contents, self.behavior());
+        // It can have hidden another one of that name.
+        contents.names_after = NamesAfter::MayDiffer;
         let names = dropped.iter().map(|parts| {
             let parts = parts.iter().filter_map(text).map(plain);
             parts.collect::<Vec<_>>().join(".")
@@ -404,19 +413,26 @@ impl Walk for TransactionStmt {
         let kind = self.kind().as_str_name().trim_start_matches("TRANS_STMT_");
         contents.add_risk(Risk::High);
         contents.add_effect(kind.to_lowercase().replace('_', " "));
-        contents.leaves_transaction = matches!(
+        if matches!(
             self.kind(),
             TransactionStmtKind::TransStmtCommit
                 | TransactionStmtKind::TransStmtRollback
                 | TransactionStmtKind::TransStmtRollbackTo
                 | TransactionStmtKind::TransStmtPrepare
-        );
+        ) {
+            contents.names_after = NamesAfter::TheSameOutsideTransaction;
+        }
     }
 }
 
 impl Walk for VariableSetStmt {
     fn walk(&self, contents: &mut Contents) {
         contents.add_risk(Risk::High);
+        let leads_names = |it: &&str| it.eq_ignore_ascii_case(&self.name);
+        let settings = ["search_path", "role", "session_authorization"];
+        if self.kind() == VariableSetKind::VarResetAll || settings.iter().any(leads_names) {
+            contents.names_after = NamesAfter::MayDiffer;
+        }
         contents.add_effect(match self.kind() {
             VariableSetKind::VarReset => format!("reset {}", plain(&self.name)),
             VariableSetKind::VarResetAll => "reset every setting".to_owned(),

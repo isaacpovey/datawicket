@@ -14,7 +14,7 @@ use tokio_postgres::{
 use uuid::Uuid;
 
 use crate::{
-    classify::{Parsed, distrust_what_follows_transaction, label_all, statements},
+    classify::{Parsed, distrust_moved_names, label_all, statements},
     connection::{CONNECT_TIMEOUT, Connection, Link},
     decode::type_name,
     error::{Attempt, PostgresError},
@@ -178,10 +178,11 @@ impl Runner<'_> {
         if !statements.iter().any(Parsed::needs_facts) {
             return self.look_ahead(client, statements).await;
         }
-        if !self.settle(pin!(is_in_transaction(client))).await? {
+        let is_in_transaction = self.settle(pin!(is_in_transaction(client))).await?;
+        distrust_moved_names((&mut statements, is_in_transaction));
+        if !is_in_transaction {
             return self.look_ahead(client, statements).await;
         }
-        distrust_what_follows_transaction(&mut statements);
         let start = client.batch_execute("savepoint datawicket_question");
         self.settle(pin!(start)).await?;
         let outcome = self.look_ahead(client, statements).await;

@@ -228,7 +228,8 @@ fn of_engine(error: &EngineError) -> Problem {
         EngineError::Lost => Problem::failed("The connection was lost", MAY_HAVE_FINISHED),
         EngineError::Reconnected => Problem::needs_attention(
             "Nothing was run",
-            "The server connection changed since the question. Run it again.",
+            "The server connection was replaced since the question. An open transaction was \
+             rolled back, and what was set for the session is gone.",
         ),
         EngineError::StopUnconfirmed(stop) => stop_unconfirmed(*stop),
         EngineError::TimedOut(_) => {

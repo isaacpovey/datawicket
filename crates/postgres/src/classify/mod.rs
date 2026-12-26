@@ -9,8 +9,8 @@ use pg_query::NodeEnum;
 use tokio_postgres::Client;
 
 use crate::{error::PostgresError, table::RowSecurity};
-use contents::Contents;
 pub(crate) use contents::{Answer, Makes};
+use contents::{Contents, NamesAfter};
 use facts::Facts;
 pub(crate) use parse::{Parsed, is_quick_to_scan, parse, parse_one, read};
 
@@ -48,13 +48,16 @@ impl Parsed {
     }
 }
 
-/// For a source that starts in a transaction. What a name stands for after its end cannot be
-/// looked up before.
-pub(crate) fn distrust_what_follows_transaction(statements: &mut [Parsed]) {
-    let leaves = |it: &Parsed| it.contents.leaves_transaction;
+/// A later statement cannot be looked up before one that changes the search path, for example.
+pub(crate) fn distrust_moved_names((statements, is_in_transaction): (&mut [Parsed], bool)) {
+    let moves = |it: &Parsed| match it.contents.names_after() {
+        NamesAfter::TheSame => false,
+        NamesAfter::TheSameOutsideTransaction => is_in_transaction,
+        NamesAfter::MayDiffer => true,
+    };
     let after = statements
         .iter()
-        .position(leaves)
+        .position(moves)
         .map_or(statements.len(), |it| it + 1);
     for statement in statements[after..].iter_mut().filter(|it| it.needs_facts()) {
         statement.contents.add_unknown();

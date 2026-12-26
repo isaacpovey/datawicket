@@ -79,6 +79,15 @@ pub(crate) enum Answer {
     MayDiffer,
 }
 
+/// What the names in a later statement of the source stand for, once this one ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NamesAfter {
+    TheSame,
+    /// It ends a transaction or goes back in it, and so undoes a `set local`.
+    TheSameOutsideTransaction,
+    MayDiffer,
+}
+
 /// How many rows a value makes out of one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Makes {
@@ -95,8 +104,8 @@ pub(crate) struct Contents {
     pub names: Vec<Name>,
     pub execution: Execution,
     pub answer: Answer,
-    /// Ends a transaction or goes back in it, and so undoes a `set local`.
-    pub leaves_transaction: bool,
+    /// As far as the kind of statement tells.
+    pub names_after: NamesAfter,
     seen: HashSet<Name>,
     /// What it does besides reading, in plain words.
     effects: Vec<String>,
@@ -114,7 +123,7 @@ impl Contents {
             names: vec![],
             execution: Execution::Runs,
             answer: Answer::TheSame,
-            leaves_transaction: false,
+            names_after: NamesAfter::TheSame,
             seen: HashSet::new(),
             effects: vec![],
             common_tables: vec![],
@@ -140,6 +149,14 @@ impl Contents {
 
     pub(crate) fn add_unknown(&mut self) {
         self.add_high(Trait::NotUnderstood);
+    }
+
+    pub(crate) fn names_after(&self) -> NamesAfter {
+        let sets = |it: &Name| it.kind == Kind::Function && it.name == "set_config";
+        match self.traits.contains(&Trait::HiddenEffects) || self.names.iter().any(sets) {
+            true => NamesAfter::MayDiffer,
+            false => self.names_after,
+        }
     }
 
     pub(crate) fn add_effect(&mut self, effect: String) {
