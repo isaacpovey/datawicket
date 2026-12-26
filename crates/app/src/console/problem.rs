@@ -3,7 +3,9 @@ use datawicket_runtime::ConnectionError;
 use datawicket_ui::Severity;
 use gpui::SharedString;
 
-use super::{export::ExportError, results::Ending, run_error::RunError, words::time_taken};
+use super::{
+    database::Place, export::ExportError, results::Ending, run_error::RunError, words::time_taken,
+};
 
 /// The server writes some of this text, and laying out a lot of it would hold up the window.
 const MESSAGE_CHARACTERS: usize = 2_000;
@@ -42,6 +44,13 @@ impl Problem {
         )
     }
 
+    pub fn other_schema() -> Self {
+        Self::needs_attention(
+            "Nothing was exported",
+            "This tab was used in another schema since these rows came. Run it again first.",
+        )
+    }
+
     pub fn connection_changed() -> Self {
         Self::needs_attention(
             "The run was stopped",
@@ -49,10 +58,13 @@ impl Problem {
         )
     }
 
-    pub fn database_changed() -> Self {
+    pub(super) fn place_changed(place: Place) -> Self {
+        let place = place.name().to_lowercase();
         Self::needs_attention(
             "The run was stopped",
-            "It was started in another database. Run it again for the one that is chosen now.",
+            format!(
+                "It was started in another {place}. Run it again for the one that is chosen now."
+            ),
         )
     }
 

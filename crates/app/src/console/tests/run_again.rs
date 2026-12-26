@@ -1,13 +1,10 @@
 //! Run pressed again, or the place changed, while a run that may change data is still going.
 
-use std::sync::Arc;
-
 use datawicket_core::engine::{EngineError, Stop};
 use datawicket_runtime::ConnectionError;
-use tokio_util::sync::CancellationToken;
 
 use super::{
-    super::{problem::Problem, run_error::RunError, runner::Prepare},
+    super::{database::Place, problem::Problem, run_error::RunError},
     *,
 };
 use crate::test_world::{connection, script_connection};
@@ -26,7 +23,7 @@ impl Open<'_> {
         self.run_all();
     }
 
-    fn problem(&mut self) -> Option<Problem> {
+    pub(super) fn problem(&mut self) -> Option<Problem> {
         self.console
             .read_with(self.cx, |console, _| console.problem.clone())
     }
@@ -50,6 +47,7 @@ impl Open<'_> {
             let runner = &console.link.as_ref().unwrap().runner;
             runner.dangers(Prepare {
                 source: Arc::default(),
+                schema: None,
                 cancel: CancellationToken::new(),
             })
         });
@@ -67,6 +65,17 @@ impl Open<'_> {
         })
     }
 
+    /// Of the last run, which a script shows with its results.
+    fn failure(&mut self) -> Option<Problem> {
+        self.console.read_with(self.cx, |console, _| {
+            let shown = console.shown.as_ref().unwrap();
+            match shown.script {
+                Some(_) => shown.failure.clone(),
+                None => console.problem.clone(),
+            }
+        })
+    }
+
     fn ending(&mut self) -> Ending {
         self.console.read_with(self.cx, |console, _| {
             let shown = console.shown.as_ref().unwrap();
@@ -75,7 +84,7 @@ impl Open<'_> {
     }
 
     /// Whether it asked for a folder.
-    fn export(&mut self) -> bool {
+    pub(super) fn export(&mut self) -> bool {
         self.console.update_in(self.cx, |console, window, cx| {
             console.export((&crate::grid::Csv, Subject::EveryRow), (window, cx));
         });
@@ -230,7 +239,7 @@ fn another_database_says_that_a_change_may_still_happen(cx: &mut TestAppContext)
     open.choose_database("activity");
     assert!(!open.is_working(), "the switch does not wait");
     let problem = open.problem().unwrap();
-    assert_ne!(problem, Problem::database_changed());
+    assert_ne!(problem, Problem::place_changed(Place::Database));
     world.database.is_slow.send_replace(false);
     open.wait_until_writes_ended();
 }
@@ -255,7 +264,7 @@ fn an_outcome_that_nobody_read_yet_still_counts(cx: &mut TestAppContext) {
         .update(open.cx, |console, cx| console.cancel(cx));
     open.look_away_until_it_ended();
     open.choose_database("activity");
-    let warning = Problem::database_changed().may_still_change_data();
+    let warning = Problem::place_changed(Place::Database).may_still_change_data();
     assert_eq!(open.problem(), Some(warning));
 }
 
@@ -309,6 +318,31 @@ fn the_warning_stays_until_something_new_starts(cx: &mut TestAppContext) {
     open.press_run_on("select 2");
     open.wait_for_end();
     assert_eq!(open.says(), None);
+}
+
+#[gpui::test]
+fn a_run_that_fails_before_it_starts_keeps_the_warning(cx: &mut TestAppContext) {
+    for connection in [connection, script_connection] {
+        let world = World::of(vec![connection(Environment::Development)]);
+        let mut open = open(&world, "refuse this", cx);
+        open.run_all();
+        open.wait_for_end();
+        let refused = open.failure().unwrap();
+
+        open.start("ignore cancel");
+        open.cx.simulate_keystrokes("cmd-.");
+        open.wait_for_end();
+        for _ in 0..2 {
+            open.press_run_on("refuse this");
+            open.wait_for_end();
+            let warning = refused.clone().may_still_change_data();
+            assert_eq!(open.failure(), Some(warning));
+        }
+
+        open.press_run_on("find users");
+        open.wait_for_end();
+        assert_eq!(open.failure(), None);
+    }
 }
 
 #[gpui::test]

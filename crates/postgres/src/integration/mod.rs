@@ -15,6 +15,7 @@ mod preview_bounds;
 mod read_only;
 mod relay;
 mod run;
+mod schema;
 mod server;
 mod sign_in;
 mod stale_edits;

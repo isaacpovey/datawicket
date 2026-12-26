@@ -28,6 +28,11 @@ pub(crate) enum PostgresError {
     StopUnconfirmed(Stop),
     #[error("a read-only run while this tab has an open transaction")]
     OpenTransaction,
+    #[error(
+        "another schema while this tab has an open transaction. \
+         Choose the schema from before, then commit or roll back"
+    )]
+    OpenTransactionElsewhere,
     #[error("parameters such as $1")]
     Parameters,
     #[error("the server lost the query's portal")]
@@ -87,6 +92,7 @@ impl PostgresError {
             | Self::TimedOut
             | Self::Stopped(_)
             | Self::OpenTransaction
+            | Self::OpenTransactionElsewhere
             | Self::Parameters
             | Self::AnswerTooLarge
             | Self::NotRebuilt
@@ -109,6 +115,7 @@ impl PostgresError {
             Self::Unresponsive => EngineError::Lost,
             Self::StopUnconfirmed(stop) => EngineError::StopUnconfirmed(*stop),
             Self::OpenTransaction
+            | Self::OpenTransactionElsewhere
             | Self::Parameters
             | Self::AnswerTooLarge
             | Self::NotRebuilt

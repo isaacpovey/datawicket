@@ -1,0 +1,236 @@
+use datawicket_core::catalog::{CatalogObject, ObjectKind, ObjectRef};
+use gpui::{Modifiers, point, px};
+
+use super::*;
+use crate::{
+    complete::{Known, sql::tests::shop},
+    console::{database::Place, problem::Problem},
+    test_world::{LED_AWAY, connection, script_connection},
+};
+
+fn some(name: &str) -> Option<String> {
+    Some(name.to_owned())
+}
+
+impl Open<'_> {
+    pub(super) fn choose_schema(&mut self, name: Option<&str>) {
+        let name = name.map(str::to_owned);
+        self.console.update(self.cx, |console, cx| {
+            console.choose((Place::Schema, name), cx);
+        });
+    }
+
+    fn saved_schema(&mut self) -> Option<String> {
+        let console = self.console.clone();
+        self.cx.update(|_, cx| console.content(cx).schema)
+    }
+
+    fn asked_in(&self) -> Vec<Option<String>> {
+        self.world.database.schemas.lock().unwrap().clone()
+    }
+
+    fn earlier_schema(&mut self) -> Option<String> {
+        self.console
+            .read_with(self.cx, |console, cx| console.earlier_schema(cx))
+    }
+
+    /// As the editor writes it.
+    fn table_names(&mut self) -> Vec<String> {
+        self.console.read_with(self.cx, |console, cx| {
+            match &console.link.as_ref().unwrap().names.read(cx).known {
+                Known::Sql(catalog) => {
+                    let tables = catalog.tables.iter();
+                    tables.map(|table| table.names.join(".")).collect()
+                }
+                Known::Script { .. } => vec![],
+            }
+        })
+    }
+
+    #[track_caller]
+    fn wait_for_table_named(&mut self, name: &str) {
+        for _ in 0..1_000 {
+            self.cx.run_until_parked();
+            if self.table_names().iter().any(|it| it == name) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("no {name}");
+    }
+}
+
+#[gpui::test]
+fn the_question_and_the_run_are_about_the_same_schema(cx: &mut TestAppContext) {
+    let world = World::new(&[Environment::Production]);
+    let mut open = open(&world, "update orders", cx);
+    open.toggle_access();
+    for schema in [None, Some("sales"), None] {
+        open.choose_schema(schema);
+        world.database.schemas.lock().unwrap().clear();
+        open.run_all();
+        open.say_yes();
+        open.wait_for_end();
+        assert_eq!(open.asked_in(), vec![schema.map(str::to_owned); 2]);
+    }
+}
+
+#[gpui::test]
+fn the_question_only_names_the_schema_that_the_tab_is_in(cx: &mut TestAppContext) {
+    let world = World::new(&[Environment::Production]);
+    let mut open = open(&world, "", cx);
+    let led_away = format!("update {LED_AWAY}");
+    let without = open.question_about("update orders");
+    open.choose_schema(Some("sales"));
+    assert_eq!(open.question_about(&led_away), without);
+    assert!(open.question_about("update orders").contains("sales"));
+}
+
+#[gpui::test]
+fn choosing_a_schema_ends_a_run_that_was_meant_for_the_one_before(cx: &mut TestAppContext) {
+    let world = World::new(&[Environment::Production]);
+    let mut open = open(&world, "update orders", cx);
+    open.toggle_access();
+    open.run_all();
+    open.wait_for_question();
+    open.choose_schema(None);
+    assert!(open.is_working(), "it was chosen already");
+    open.choose_schema(Some("sales"));
+    open.wait_until_question_is_gone();
+    assert!(!open.is_working());
+    assert!(open.has_problem());
+    assert_eq!(open.ran(), [""; 0]);
+}
+
+#[gpui::test]
+fn rows_from_before_a_run_in_another_schema_are_not_exported(cx: &mut TestAppContext) {
+    let world = World::new(&[Environment::Production]);
+    let mut open = open(&world, "select 1", cx);
+    open.toggle_access();
+    open.choose_schema(Some("sales"));
+    open.run_all();
+    open.wait_for_end();
+    open.write("update orders");
+    // Back in the first one, on another server connection than before.
+    for schema in ["archive", "sales"] {
+        open.choose_schema(Some(schema));
+        open.run_all();
+        open.wait_for_question();
+        open.cx.simulate_keystrokes("escape");
+        open.wait_until_question_is_gone();
+        open.wait_for_end();
+    }
+    assert!(!open.has_problem());
+    assert!(open.export());
+    open.cx
+        .simulate_new_path_selection(|folder| Some(folder.join("orders.csv")));
+    let console = open.console.clone();
+    wait_until(open.cx, |cx| {
+        console.read_with(cx, |console, _| console.problem.is_some())
+    });
+    assert_eq!(open.problem(), Some(Problem::other_schema()));
+    assert_eq!(open.ran(), ["select 1"]);
+}
+
+#[gpui::test]
+fn an_export_looks_where_the_results_came_from(cx: &mut TestAppContext) {
+    let world = World::new(&[Environment::Development]);
+    let folder = tempfile::TempDir::new().unwrap();
+    let path = folder.path().join("orders.csv");
+    let mut open = open(&world, "select 1", cx);
+    open.choose_schema(Some("sales"));
+    open.run_all();
+    open.wait_for_end();
+    assert_eq!(open.earlier_schema(), None);
+    open.choose_schema(Some("archive"));
+    assert!(open.earlier_schema().unwrap().contains("sales"));
+    let chosen = path.clone();
+    assert!(open.export());
+    open.cx.simulate_new_path_selection(move |_| Some(chosen));
+    wait_until(open.cx, |_| path.exists());
+    open.wait_for_end();
+    assert_eq!(open.asked_in(), vec![some("sales"); 2]);
+}
+
+#[gpui::test]
+fn results_of_the_default_schema_say_so_once_another_is_chosen(cx: &mut TestAppContext) {
+    let world = World::new(&[Environment::Development]);
+    let mut open = open(&world, "select 1", cx);
+    open.run_all();
+    open.wait_for_end();
+    open.choose_schema(Some("sales"));
+    assert!(open.earlier_schema().is_some());
+    open.choose_schema(None);
+    assert_eq!(open.earlier_schema(), None);
+}
+
+#[gpui::test]
+fn another_connection_starts_without_a_schema(cx: &mut TestAppContext) {
+    let world = World::of(vec![
+        connection(Environment::Development),
+        connection(Environment::Development),
+        script_connection(Environment::Development),
+    ]);
+    let mut open = open(&world, "", cx);
+    open.choose_schema(Some("sales"));
+    assert_eq!(open.saved_schema(), some("sales"));
+    open.switch_to(world.connections[1].id);
+    assert_eq!(open.saved_schema(), None);
+    open.switch_to(world.connections[2].id);
+    open.console.update(open.cx, |console, cx| {
+        assert!(console.schema_picker(cx).is_none(), "it has no schemas");
+    });
+}
+
+#[gpui::test]
+fn tables_of_the_chosen_schema_are_suggested_by_name_alone(cx: &mut TestAppContext) {
+    let world = World::new(&[Environment::Development]);
+    *world.database.names.lock().unwrap() = Some(shop::data());
+    let mut open = open(&world, "select 1", cx);
+    open.run_all();
+    open.wait_for_end();
+    open.wait_for_table_named("billing.orders");
+    let asked = *world.database.names_asked.lock().unwrap();
+    open.choose_schema(Some("billing"));
+    open.wait_for_table_named("public.orders");
+    assert!(open.table_names().contains(&"orders".to_owned()));
+    open.choose_schema(None);
+    open.wait_for_table_named("billing.orders");
+    open.run_all();
+    open.wait_for_end();
+    let asked_again = *world.database.names_asked.lock().unwrap() - asked;
+    assert_eq!(asked_again, 0, "they are the same names");
+}
+
+#[gpui::test]
+fn the_picker_offers_the_schemas_and_the_way_back(cx: &mut TestAppContext) {
+    let world = World::new(&[Environment::Development]);
+    let schema = |name: &str| CatalogObject {
+        object: ObjectRef {
+            kind: ObjectKind::Schema,
+            path: vec!["shop".to_owned(), name.to_owned()],
+        },
+        estimated_rows: None,
+        size_bytes: None,
+    };
+    *world.database.catalog.lock().unwrap() = vec![schema("public"), schema("sales")];
+    let mut open = open(&world, "", cx);
+    open.cx.run_until_parked();
+    for (keys, expected) in [
+        ("down down down enter", some("sales")),
+        ("down enter", None),
+    ] {
+        open.cx
+            .simulate_click(point(px(160.), px(22.)), Modifiers::none());
+        let console = open.console.clone();
+        wait_until(open.cx, |cx| {
+            console.read_with(cx, |console, _| {
+                let places = &console.link.as_ref().unwrap().places;
+                let known = places.get(&Place::Schema);
+                known.is_some_and(|known| known == &["public", "sales"])
+            })
+        });
+        open.cx.simulate_keystrokes(keys);
+        assert_eq!(open.saved_schema(), expected);
+    }
+}

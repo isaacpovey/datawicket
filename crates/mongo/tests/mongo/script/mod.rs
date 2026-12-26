@@ -22,7 +22,10 @@ use async_trait::async_trait;
 use datawicket_core::{
     catalog::{ObjectKind, ObjectRef},
     connection::{TabId, Target},
-    engine::{Engine, EngineError, Gate, Limits, Refusal, RunEvent, RunRequest, Session},
+    engine::{
+        Engine, EngineError, Gate, Limits, PrepareRequest, Prepared, Refusal, RunEvent, RunRequest,
+        Session,
+    },
     operation::{
         Operation,
         Risk::{Change, High, Read},
@@ -92,11 +95,18 @@ async fn attempt(source: &str) -> Attempt {
     attempt_on(&*on_server(only_plain_collections).await, source).await
 }
 
+async fn first_guess(session: &dyn Session, source: &str) -> Prepared {
+    let place = None;
+    let request = PrepareRequest { source, place };
+    session.prepare(request).await.unwrap()
+}
+
 fn request(source: &str, gate: Arc<dyn Gate>) -> RunRequest {
     RunRequest {
         tab: TabId::generate(),
         source: source.to_owned(),
         database: None,
+        schema: None,
         limits: Limits {
             rows: NonZeroU64::new(500).unwrap(),
             bytes: None,
@@ -355,7 +365,7 @@ async fn a_script_gets_a_guess_before_it_runs() {
         ("db.carts['\\x64rop']()", High, not_understood),
     ];
     for (source, risk, traits) in cases {
-        let guess = session.prepare(source).await.unwrap();
+        let guess = first_guess(&*session, source).await;
         assert!(!guess.complete);
         let operation = &guess.operations[0];
         assert_eq!(
@@ -377,7 +387,7 @@ async fn a_guess_names_the_changes_that_are_written_out() {
         db.getSiblingDB('shop')['old carts'].drop();
         old.deleteMany({});
         db.dropDatabase()";
-    let guess = session.prepare(source).await.unwrap();
+    let guess = first_guess(&*session, source).await;
     let named = guess.operations[1..].iter();
     let named: Vec<_> = named.map(|it| (it.summary.as_str(), it.risk)).collect();
     assert_eq!(
@@ -397,13 +407,13 @@ async fn a_guess_does_not_repeat_a_long_script_for_each_change() {
     let session = on_server(only_plain_collections).await;
     let calls = (0..400).map(|index| format!("db.c{index}.insertOne('é', "));
     let source = calls.collect::<String>() + &")".repeat(400);
-    let guess = session.prepare(&source).await.unwrap();
+    let guess = first_guess(&*session, &source).await;
     let named = &guess.operations[1..];
     assert_eq!(named.len(), 400);
     assert!(named.iter().all(|it| it.source.len() <= 1024));
 
     let long = format!("db.getCollection('{}').drop()", "x".repeat(2000));
-    let guess = session.prepare(&long).await.unwrap();
+    let guess = first_guess(&*session, &long).await;
     assert_eq!(guess.operations[1].summary, "drop");
 }
 

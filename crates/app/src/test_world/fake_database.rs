@@ -14,8 +14,9 @@ use datawicket_core::{
     edit::{PlannedEdit, RowEdit},
     engine::{
         Column, ConnectRequest, DatabaseChoice, EditRequest, Engine, EngineDescriptor, EngineError,
-        IamRegion, Language, ParsedUrl, Prepared, Preview, PreviewRequest, Returned, Returns,
-        RunEvent, RunHandle, RunRequest, RunSummary, ServerInfo, Session, SpecError, Stop,
+        IamRegion, Language, ParsedUrl, PrepareRequest, Prepared, Preview, PreviewRequest,
+        Returned, Returns, RunEvent, RunHandle, RunRequest, RunSummary, SchemaChoice, ServerInfo,
+        Session, SpecError, Stop,
     },
     operation::{Operation, Risk, Trait},
     value::Value,
@@ -30,6 +31,8 @@ pub struct FakeDatabase {
     pub ran: Mutex<Vec<(String, bool)>>,
     /// The one each run asked for.
     pub databases: Mutex<Vec<Option<String>>>,
+    /// Of every run and every look at a source before one.
+    pub schemas: Mutex<Vec<Option<String>>>,
     pub closed_tabs: Mutex<Vec<TabId>>,
     pub cancelled: Mutex<usize>,
     /// While it is set, no connection opens, `hold` does not end, and `linger` does not stop after
@@ -44,6 +47,7 @@ pub struct FakeDatabase {
     pub holds_catalog: watch::Sender<bool>,
     /// What it answers about names. An error until there is something.
     pub names: Mutex<Option<CompletionData>>,
+    pub names_asked: Mutex<usize>,
     /// While it is set, answers about names stay on their way.
     pub holds_names: watch::Sender<bool>,
     /// What it answers about fields. An error for what is not here.
@@ -140,6 +144,7 @@ impl FakeEngine {
                 iam_region: IamRegion::Used,
                 returns: Returns::Rows,
                 databases: DatabaseChoice::OnePerConnection,
+                schemas: SchemaChoice::OnePerTab,
             },
         }
     }
@@ -152,6 +157,7 @@ impl FakeEngine {
                 language: Language::JavaScript,
                 returns: Returns::Documents,
                 databases: DatabaseChoice::OnePerRun { default: "test" },
+                schemas: SchemaChoice::None,
                 ..engine.descriptor
             },
             ..engine
@@ -161,6 +167,8 @@ impl FakeEngine {
 
 const SCRIPT: &str = "script";
 const SURPRISE: &str = "surprise ";
+/// An earlier run changed the search path.
+pub const LED_AWAY: &str = "led away";
 
 fn split(source: &str) -> Vec<Range<usize>> {
     let mut end = 0;
@@ -253,6 +261,9 @@ async fn perform(
     request: &RunRequest,
     events: &mpsc::Sender<RunEvent>,
 ) -> Result<u64, EngineError> {
+    if request.source.starts_with("refuse") {
+        return unsupported();
+    }
     let mut returned = 0;
     for (index, range) in split(&request.source).into_iter().enumerate() {
         let start = range.start;
@@ -417,6 +428,7 @@ impl Session for FakeSession {
         if let Some(objects) = objects {
             return self.database.sample(objects).await;
         }
+        *self.database.names_asked.lock().unwrap() += 1;
         let names = self.database.names.lock().unwrap().clone();
         released(&self.database.holds_names).await;
         names.map_or_else(unsupported, Ok)
@@ -454,7 +466,13 @@ impl Session for FakeSession {
         Ok(FakeRows::filter(request))
     }
 
-    async fn prepare(&self, source: &str) -> Result<Prepared, EngineError> {
+    async fn prepare(
+        &self,
+        PrepareRequest { source, place }: PrepareRequest<'_>,
+    ) -> Result<Prepared, EngineError> {
+        let schema = place.and_then(|place| place.schema).map(str::to_owned);
+        let asked = schema.clone();
+        self.database.schemas.lock().unwrap().push(asked);
         if source.contains("slow") {
             let _preparing = Arc::clone(&self.database.preparing);
             std::future::pending::<()>().await;
@@ -468,6 +486,7 @@ impl Session for FakeSession {
         Ok(Prepared {
             operations,
             complete: !source.starts_with(SCRIPT),
+            schema: schema.filter(|_| !source.contains(LED_AWAY)),
         })
     }
 
@@ -477,6 +496,8 @@ impl Session for FakeSession {
         tokio::spawn(async move {
             let asked = request.database.clone();
             database.databases.lock().unwrap().push(asked);
+            let asked = request.schema.clone();
+            database.schemas.lock().unwrap().push(asked);
             let finished = perform(&database, &request, &sender)
                 .await
                 .map(|returned| RunSummary {

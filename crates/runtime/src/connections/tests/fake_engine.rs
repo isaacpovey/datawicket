@@ -18,8 +18,9 @@ use datawicket_core::{
     edit::{PlannedEdit, RowEdit},
     engine::{
         ConnectRequest, DatabaseChoice, EditRequest, Engine, EngineDescriptor, EngineError,
-        IamRegion, Language, ParsedUrl, Prepared, Preview, PreviewRequest, Returns, RunEvent,
-        RunHandle, RunRequest, RunSummary, ServerInfo, Session, SpecError, Stop,
+        IamRegion, Language, ParsedUrl, PrepareRequest, Prepared, Preview, PreviewRequest, Returns,
+        RunEvent, RunHandle, RunRequest, RunSummary, SchemaChoice, ServerInfo, Session, SpecError,
+        Stop,
     },
     operation::{Operation, Risk},
     value::Value,
@@ -126,6 +127,7 @@ impl FakeEngine {
                 iam_region: IamRegion::Used,
                 returns: Returns::Rows,
                 databases: DatabaseChoice::OnePerConnection,
+                schemas: SchemaChoice::None,
             },
         }
     }
@@ -365,10 +367,11 @@ impl Session for Client {
         unsupported()
     }
 
-    async fn prepare(&self, source: &str) -> Result<Prepared, EngineError> {
+    async fn prepare(&self, request: PrepareRequest<'_>) -> Result<Prepared, EngineError> {
         self.0.answer(Prepared {
-            operations: vec![operation(source)],
+            operations: vec![operation(request.source)],
             complete: true,
+            schema: None,
         })
     }
 

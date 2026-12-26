@@ -12,7 +12,7 @@ Know what a statement will do before running it. This is the most security-sensi
 - Parse with `pg_query` and walk the whole tree. No text matching.
 - Split with the parser's own statement locations.
 - Fill `objects`, `risk`, `traits` and a plain `summary` ("update orders", "drop index orders_note_idx").
-- Look up functions in `pg_proc` for volatility, using the session's `search_path`. Look again for every statement, right before it runs. A cache would go stale after `set role`, a new temporary view, or a change by another session.
+- Look up functions in `pg_proc` for volatility, in the session that will run the statement. Look again for every statement, right before it runs. A cache would go stale after `set role`, a new temporary view, or a change by another session.
 - A node type the walker does not know makes the statement High with `NotUnderstood`. Match every variant so a new parser version cannot add one silently.
 
 **Preview** (never changes data, runs in `begin read only`)

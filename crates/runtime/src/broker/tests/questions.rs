@@ -63,6 +63,7 @@ fn about((id, risk): (RequestId, Risk)) -> Arc<PendingApproval> {
         operations: AskedOperation::all_of(Prepared {
             operations: vec![operation("read orders")],
             complete: true,
+            schema: None,
         }),
         complete: true,
         moment: Moment::BeforeItRan,

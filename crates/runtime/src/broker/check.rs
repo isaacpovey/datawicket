@@ -5,7 +5,7 @@ use std::sync::Arc;
 use datawicket_core::{
     agent::Caller,
     connection::RequestId,
-    engine::{EngineError, Prepared, Session},
+    engine::{EngineError, PrepareRequest, Prepared, Session},
 };
 use datawicket_store::Agent;
 use tokio::time::timeout;
@@ -91,7 +91,11 @@ impl Desk {
 
     async fn prepare(&self, request: &StoredRequest) -> Result<Prepared, Failure> {
         let session = self.open_same(request).await?;
-        let prepared = session.prepare(&request.source).await;
+        let asked = PrepareRequest {
+            source: &request.source,
+            place: None,
+        };
+        let prepared = session.prepare(asked).await;
         let prepared = prepared.map_err(Failure::before_any_statement)?;
         match prepared.operations.len() <= MOST_OPERATIONS {
             true => Ok(prepared),

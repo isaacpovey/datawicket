@@ -171,6 +171,7 @@ impl Supervised {
             tab,
             source: self.request.source.clone(),
             database: DATABASE,
+            schema: None,
             limits: self.request.limits,
             read_only: self.covers.is_read_only(),
             gate: Arc::new(AgentGate(Arc::clone(self))),

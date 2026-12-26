@@ -162,8 +162,9 @@ impl Console {
 
     /// Where the results came from, once the console is somewhere else.
     fn origin(&self, cx: &App) -> Option<Div> {
-        let earlier = self.earlier_database(cx)?;
-        let words = format!("From {}", one_line(&earlier));
+        let database = self.earlier_database(cx);
+        let words = database.map(|earlier| format!("From {}", one_line(&earlier)));
+        let words = words.or_else(|| self.earlier_schema(cx))?;
         let line = div().min_w_0().truncate();
         Some(line.text_color(cx.tokens().muted).child(words))
     }

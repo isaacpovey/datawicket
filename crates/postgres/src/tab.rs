@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use datawicket_core::engine::{EngineError, RunEvent, RunHandle, RunRequest};
+use datawicket_core::engine::{EngineError, Prepared, RunEvent, RunRequest};
 use tokio::{
     sync::{mpsc, oneshot},
     task::JoinHandle,
@@ -9,12 +9,12 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::{
     connection::{Connection, Connector},
-    outbox::{Channel, FinishedPlace},
+    outbox::{FinishedPlace, Outbox},
     reader::Reader,
     run::Run,
 };
 
-/// Owns one server connection, made for the first run. Runs take turns.
+/// Owns one server connection, made for the first turn. Runs and questions take turns.
 pub(crate) struct Tab {
     queue: mpsc::UnboundedSender<Waiting>,
     closed: CancellationToken,
@@ -22,24 +22,32 @@ pub(crate) struct Tab {
     task: JoinHandle<()>,
 }
 
-struct TabRun {
-    request: RunRequest,
-    reader: Reader,
-    finished: FinishedPlace,
+struct Turn {
+    run: Run,
+    purpose: Purpose,
 }
 
-/// The place of a run in the queue. The run itself is with [`TabRun::wait`], which can end it
-/// before its turn.
+pub(crate) enum Purpose {
+    Run(FinishedPlace),
+    /// Only labels what the run would do.
+    Question(oneshot::Sender<Result<Prepared, EngineError>>),
+}
+
+/// The place of a turn in the queue. The turn itself is with [`Turn::wait`], which can end it
+/// before it comes.
 struct Waiting {
     call: oneshot::Sender<()>,
-    run: oneshot::Receiver<TabRun>,
+    turn: oneshot::Receiver<Turn>,
 }
 
 impl Tab {
     pub(crate) fn new(connector: Arc<Connector>) -> Self {
         let (queue, waiting) = mpsc::unbounded_channel();
         let closed = CancellationToken::new();
-        let worker = Worker { connector };
+        let worker = Worker {
+            connector,
+            open: None,
+        };
         Self {
             queue,
             end: closed.clone().drop_guard(),
@@ -48,30 +56,28 @@ impl Tab {
         }
     }
 
-    pub(crate) fn run(
+    pub(crate) fn queue(
         &self,
-        (request, channel): (RunRequest, Channel),
-    ) -> Result<RunHandle, EngineError> {
-        let run = TabRun {
-            reader: Reader {
-                outbox: channel.outbox,
-                cancel: request.cancel.clone(),
-                tab_closed: self.closed.clone(),
-            },
-            request,
-            finished: channel.finished,
+        (request, outbox, purpose): (RunRequest, Outbox, Purpose),
+    ) -> Result<(), EngineError> {
+        let reader = Reader {
+            outbox,
+            cancel: request.cancel.clone(),
+            tab_closed: self.closed.clone(),
+        };
+        let turn = Turn {
+            run: Run { request, reader },
+            purpose,
         };
         let (call, called) = oneshot::channel();
         let (hand_over, handed_over) = oneshot::channel();
         let waiting = Waiting {
             call,
-            run: handed_over,
+            turn: handed_over,
         };
         self.queue.send(waiting).or(Err(EngineError::Lost))?;
-        tokio::spawn(run.wait((called, hand_over)));
-        Ok(RunHandle {
-            events: channel.events,
-        })
+        tokio::spawn(turn.wait((called, hand_over)));
+        Ok(())
     }
 
     /// Cancels the current run and ends the server connection.
@@ -83,12 +89,20 @@ impl Tab {
     }
 }
 
-impl TabRun {
+impl Turn {
     async fn wait(self, (called, hand_over): (oneshot::Receiver<()>, oneshot::Sender<Self>)) {
         tokio::select! {
             biased;
-            () = self.reader.stopped() => {
-                self.finished.send(RunEvent::Finished(Err(EngineError::Cancelled)));
+            () = self.run.reader.stopped() => {
+                match self.purpose {
+                    Purpose::Run(finished) => {
+                        finished.send(RunEvent::Finished(Err(EngineError::Cancelled)));
+                    }
+                    // Whoever asked can be gone.
+                    Purpose::Question(answer) => {
+                        answer.send(Err(EngineError::Cancelled)).unwrap_or(());
+                    }
+                }
             }
             // Handing over fails only when the worker is gone.
             _ = called => hand_over.send(self).unwrap_or(()),
@@ -97,53 +111,86 @@ impl TabRun {
 }
 
 impl Waiting {
-    /// `None` when the run has ended already.
-    async fn take_turn(self) -> Option<TabRun> {
+    /// `None` when the turn has ended already.
+    async fn take_turn(self) -> Option<Turn> {
         self.call.send(()).ok()?;
-        self.run.await.ok()
+        self.turn.await.ok()
     }
 }
 
 struct Worker {
     connector: Arc<Connector>,
+    open: Option<Open>,
+}
+
+/// Stays in the schema that it was opened for.
+struct Open {
+    connection: Connection,
+    schema: Option<String>,
 }
 
 impl Worker {
-    async fn serve(self, mut queue: mpsc::UnboundedReceiver<Waiting>) {
-        let mut connection = None;
+    async fn serve(mut self, mut queue: mpsc::UnboundedReceiver<Waiting>) {
         while let Some(waiting) = queue.recv().await {
-            if let Some(run) = waiting.take_turn().await {
-                connection = self.perform(run, connection).await;
+            if let Some(turn) = waiting.take_turn().await {
+                self.perform(turn).await;
             }
         }
-        if let Some(connection) = connection {
-            connection.close().await;
+        if let Some(open) = self.open {
+            open.connection.close().await;
         }
     }
 
-    /// Gives the connection back if it can be used again.
-    async fn perform(&self, run: TabRun, connection: Option<Connection>) -> Option<Connection> {
-        let TabRun {
-            request,
-            reader,
-            finished,
-        } = run;
-        let connected = match connection {
-            Some(connection) => Ok(connection),
+    async fn perform(&mut self, Turn { mut run, purpose }: Turn) {
+        let connected = self.connect_for(&mut run).await;
+        let was_heard = match purpose {
+            Purpose::Run(finished) => {
+                let outcome = match connected {
+                    Ok(connection) => run.on(connection).await,
+                    Err(error) => Err(error),
+                };
+                finished.send(RunEvent::Finished(outcome));
+                true
+            }
+            Purpose::Question(answer) => {
+                let outcome = match connected {
+                    Ok(connection) => run.foresee(connection).await,
+                    Err(error) => Err(error),
+                };
+                answer.send(outcome).is_ok()
+            }
+        };
+        // Otherwise the next turn hears that the connection is gone, and with it a transaction.
+        if was_heard {
+            self.open.take_if(|open| open.connection.link.is_cut());
+        }
+    }
+
+    async fn connect_for(&mut self, run: &mut Run) -> Result<&mut Connection, EngineError> {
+        let schema = run.request.schema.clone();
+        if let Some(other) = self.open.as_mut().filter(|open| open.schema != schema) {
+            run.may_leave(&mut other.connection).await?;
+        }
+        let other = self.open.take_if(|open| open.schema != schema);
+        let open = match self.open.take() {
+            Some(open) => open,
             None => tokio::select! {
                 biased;
-                () = reader.stopped() => Err(EngineError::Cancelled),
-                opened = self.connector.open() => opened,
+                () = run.reader.stopped() => return Err(EngineError::Cancelled),
+                opened = self.replace((other, schema)) => opened?,
             },
         };
-        let (connection, outcome) = match connected {
-            Ok(mut connection) => {
-                let outcome = Run { request, reader }.on(&mut connection).await;
-                (Some(connection), outcome)
-            }
-            Err(error) => (None, Err(error)),
-        };
-        finished.send(RunEvent::Finished(outcome));
-        connection.filter(|connection| !connection.link.is_cut())
+        Ok(&mut self.open.insert(open).connection)
+    }
+
+    async fn replace(
+        &self,
+        (other, schema): (Option<Open>, Option<String>),
+    ) -> Result<Open, EngineError> {
+        if let Some(other) = other {
+            other.connection.close().await;
+        }
+        let connection = self.connector.open_in(schema.as_deref()).await?;
+        Ok(Open { connection, schema })
     }
 }

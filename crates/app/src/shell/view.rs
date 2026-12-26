@@ -38,6 +38,8 @@ pub struct Content {
     pub connection: Option<ConnectionId>,
     /// Where the text runs, when the connection reaches more than one.
     pub database: Option<String>,
+    /// Where it looks for names, when somebody chose that.
+    pub schema: Option<String>,
     pub text: Rope,
     pub saved_query: Option<SavedQueryId>,
 }

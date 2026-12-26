@@ -4,17 +4,19 @@ mod fields;
 mod on_mongo;
 mod on_postgres;
 mod run_again;
+mod schema;
 mod scripts;
 mod suggestions;
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use datawicket_core::connection::{Connection, ConnectionId, Environment};
 use datawicket_store::Connections as ConnectionStore;
 use gpui::{AppContext, Entity, EntityInputHandler, Focusable, TestAppContext, VisualTestContext};
 use gpui_component::{Root, WindowExt};
+use tokio_util::sync::CancellationToken;
 
-use super::{Access, Console, Page, export::Subject, results::Ending, run::Scope};
+use super::{Access, Console, Page, export::Subject, results::Ending, run::Scope, runner::Prepare};
 use crate::{
     actions,
     shell::{SavedTab, TabKind, View},
@@ -86,6 +88,21 @@ impl Open<'_> {
     fn has_problem(&mut self) -> bool {
         self.console
             .read_with(self.cx, |console, _| console.problem.is_some())
+    }
+
+    /// What it would say in the title.
+    fn question_about(&mut self, source: &str) -> String {
+        let answer = self.console.read_with(self.cx, |console, cx| {
+            let prepare = Prepare {
+                source: Arc::new(source.to_owned()),
+                schema: console.schema(cx),
+                cancel: CancellationToken::new(),
+            };
+            console.link.as_ref().unwrap().runner.dangers(prepare)
+        });
+        let dangers = self.world.block_on(answer).unwrap().unwrap().unwrap();
+        self.console
+            .read_with(self.cx, |console, cx| console.question(&dangers, cx))
     }
 
     /// Cancel has the focus at first.

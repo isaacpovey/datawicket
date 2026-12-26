@@ -33,10 +33,14 @@ pub(crate) async fn statements(source: String) -> Vec<Parsed> {
 }
 
 impl Parsed {
+    pub(crate) fn needs_facts(&self) -> bool {
+        label::needs_facts(&self.source, &self.contents)
+    }
+
     /// Asks the server what the names in the statement stand for right now. Nothing is kept
     /// for later, because `set search_path` or another session can change the answer.
     pub(crate) async fn label(self, client: &Client) -> Result<Operation, tokio_postgres::Error> {
-        let facts = match label::needs_facts(&self.source, &self.contents) {
+        let facts = match self.needs_facts() {
             true => Some(Facts::look_up(client, &self.contents.names).await?),
             false => None,
         };
@@ -55,6 +59,11 @@ pub(crate) async fn label_all(
         let together: Vec<_> = left.by_ref().take(LOOKED_UP_TOGETHER).collect();
         if together.is_empty() {
             return Ok(operations);
+        }
+        if !together.iter().any(Parsed::needs_facts) {
+            let labelled = together.into_iter();
+            operations.extend(labelled.map(|it| label::label(&it.source, it.contents, None)));
+            continue;
         }
         let names: Vec<_> = together
             .iter()

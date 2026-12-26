@@ -239,6 +239,7 @@ pub fn request(source: &str) -> RunRequest {
         tab: TabId::generate(),
         source: source.to_owned(),
         database: None,
+        schema: None,
         limits: Limits {
             rows: NonZeroU64::new(500).unwrap(),
             bytes: Some(NonZeroU64::MAX),

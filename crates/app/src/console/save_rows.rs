@@ -11,6 +11,7 @@ use super::{
     problem::Problem,
     run::TIME_LIMIT,
     runner::Export,
+    schema::Stay,
     words::{count, title_of},
     work::{Start, Work, WorkKind},
 };
@@ -26,6 +27,7 @@ const EVERY_ROW: Limits = Limits {
 struct Origin {
     source: Arc<String>,
     database: Option<String>,
+    stay: Stay,
     connection: Connection,
 }
 
@@ -77,6 +79,7 @@ impl Console {
         Some(Origin {
             source: Arc::clone(source),
             database: shown.database.clone(),
+            stay: shown.stay.clone(),
             connection: shown.connection.clone()?,
         })
     }
@@ -89,6 +92,7 @@ impl Console {
         let Origin {
             source,
             database,
+            stay,
             connection,
         } = origin;
         self.end_work(cx);
@@ -97,6 +101,11 @@ impl Console {
             self.say(Problem::other_connection());
             return cx.notify();
         };
+        // Its `set search_path` is gone, so the same words could mean another table.
+        if link.stay != stay {
+            self.say(Problem::other_schema());
+            return cx.notify();
+        }
         let cancel = link.runner.cancellation();
         let path = target.path.clone();
         let noun = match target.subject {
@@ -108,6 +117,7 @@ impl Console {
             run: Run {
                 source,
                 database,
+                schema: stay.schema,
                 limits: EVERY_ROW,
                 cancel: cancel.clone(),
             },

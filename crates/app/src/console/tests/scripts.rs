@@ -6,6 +6,7 @@ use gpui::{App, Entity, Modifiers, point, px};
 use super::*;
 use crate::{
     complete::{Stale, sql::tests::shop},
+    console::database::Place,
     palette::{KnownNames, SchemaChanged},
     playground::Layout,
     test_world::{connection, script_connection},
@@ -209,9 +210,7 @@ fn choosing_a_database_ends_a_run_that_was_meant_for_the_one_before(cx: &mut Tes
     open.write("drop carts");
     open.run_all();
     open.wait_for_question();
-    open.console.read_with(open.cx, |console, cx| {
-        assert!(console.question(cx).contains("other"));
-    });
+    assert!(open.question_about("drop carts").contains("other"));
     open.choose_database("activity");
     open.wait_until_question_is_gone();
     assert!(!open.is_working());
@@ -426,7 +425,9 @@ fn the_picker_offers_the_databases_that_the_server_has(cx: &mut TestAppContext) 
         .simulate_click(point(px(160.), px(22.)), Modifiers::none());
     wait_until(open.cx, |cx| {
         console.read_with(cx, |console, _| {
-            console.link.as_ref().unwrap().databases == ["activity", "shop"]
+            let places = &console.link.as_ref().unwrap().places;
+            let known = places.get(&Place::Database);
+            known.is_some_and(|known| known == &["activity", "shop"])
         })
     });
     open.cx.simulate_keystrokes("down down enter");

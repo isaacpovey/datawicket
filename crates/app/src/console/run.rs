@@ -24,6 +24,7 @@ use super::{
     results::{Ending, Results},
     run_error::RunError,
     runner::{Prepare, Runner, Update},
+    schema::Stay,
     statement::{NoSource, Source, Wanted, find_source, line_at, word_at},
     underline::Failed,
     work::{Start, Work, WorkKind},
@@ -70,6 +71,7 @@ pub struct Asked {
 struct Plan {
     engine: Arc<dyn Engine>,
     database: Option<String>,
+    stay: Stay,
     wanted: Wanted,
     access: Access,
     question: Question,
@@ -81,6 +83,7 @@ struct Plan {
 struct Ran {
     source: Arc<String>,
     database: Option<String>,
+    stay: Stay,
     returns: Returns,
     start: usize,
     revision: u64,
@@ -133,6 +136,9 @@ impl Console {
             return;
         };
         self.end_work(cx);
+        if let Some(link) = &mut self.link {
+            link.stay.clone_from(&plan.stay);
+        }
         self.unstarted = Some(asked);
         let (access, cancel) = (plan.access, plan.cancel.clone());
         let steps = cx.spawn_in(window, async move |console, cx| {
@@ -180,6 +186,7 @@ impl Console {
             engine: Arc::clone(&self.connection(cx)?.engine),
             // By name, or a changed connection could start it on another one than is shown.
             database: self.database(cx),
+            stay: link.stay.for_run_in(self.schema(cx)),
             wanted: asked.wanted,
             access: link.access,
             question: Question::about((link.access, link.connection.environment)),
@@ -290,6 +297,7 @@ impl Console {
             Shown {
                 connection: link.map(|link| link.connection.clone()),
                 database: ran.database.clone(),
+                stay: ran.stay.clone(),
                 source: Arc::clone(&ran.source),
                 script,
                 results: Results::default(),
@@ -369,15 +377,20 @@ impl Console {
             Ending::Failed(error) => Some(error),
         };
         let problem = error.as_ref().map(Problem::of_run);
+        let may_have_changed = self.shown_run(ran, cx).may_have_changed;
+        let said = problem.clone().map(|problem| match may_have_changed {
+            true => problem,
+            false => self.with_what_is_open(problem),
+        });
         let shown = self.shown_run(ran, cx);
         shown.finished = Some(Instant::now());
         if let Some(script) = &shown.script {
             script.end(cx);
-            shown.failure.clone_from(&problem);
+            shown.failure.clone_from(&said);
         }
         shown.page = shown.page_at_end();
-        if shown.script.is_none() && problem.is_some() {
-            self.problem.clone_from(&problem);
+        if shown.script.is_none() && said.is_some() {
+            self.problem = said;
         }
         if let (Some(error), Some(problem)) = (error, problem) {
             self.underline_failed((&error, ran, &problem.message), cx);
@@ -455,6 +468,7 @@ async fn follow(
     let ran = Ran {
         source: Arc::clone(&source.text),
         database: plan.database.clone(),
+        stay: plan.stay.clone(),
         returns,
         start: source.start,
         revision: plan.revision,
@@ -463,6 +477,7 @@ async fn follow(
         let run = Run {
             source: source.text,
             database: plan.database,
+            schema: plan.stay.schema,
             limits: match returns {
                 Returns::Rows => FOR_THE_GRID,
                 Returns::Documents => FOR_DOCUMENTS,
@@ -494,6 +509,7 @@ async fn agree_on_source(
         Question::BeforeChanges => {
             let prepare = Prepare {
                 source: Arc::clone(&source.text),
+                schema: plan.stay.schema.clone(),
                 cancel: plan.cancel.clone(),
             };
             ask((console, prepare), cx).await?;

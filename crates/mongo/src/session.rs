@@ -11,8 +11,8 @@ use datawicket_core::{
     connection::{Route, SignIn, TabId, Target},
     edit::{PlannedEdit, RowEdit},
     engine::{
-        Before, ConnectRequest, EditRequest, EngineError, Matched, Prepared, Preview,
-        PreviewRequest, RunHandle, RunRequest, ServerInfo, Session, SpecError,
+        Before, ConnectRequest, EditRequest, EngineError, Matched, PrepareRequest, Prepared,
+        Preview, PreviewRequest, RunHandle, RunRequest, ServerInfo, Session, SpecError,
     },
 };
 use mongodb::{
@@ -227,6 +227,13 @@ fn server_info(answers: &Answers) -> Option<ServerInfo> {
     })
 }
 
+fn without_schema(chosen: Option<&str>) -> Result<(), EngineError> {
+    match chosen {
+        None => Ok(()),
+        Some(_) => Err(EngineError::Unsupported("choosing a schema".to_owned())),
+    }
+}
+
 #[async_trait]
 impl Session for MongoSession {
     async fn server(&self) -> Result<ServerInfo, EngineError> {
@@ -304,11 +311,13 @@ impl Session for MongoSession {
         filter_source(request).map_err(|error| error.explain(&self.failures))
     }
 
-    async fn prepare(&self, source: &str) -> Result<Prepared, EngineError> {
-        Ok(prepare(source))
+    async fn prepare(&self, request: PrepareRequest<'_>) -> Result<Prepared, EngineError> {
+        without_schema(request.place.and_then(|place| place.schema))?;
+        Ok(prepare(request.source))
     }
 
     async fn run(&self, request: RunRequest) -> Result<RunHandle, EngineError> {
+        without_schema(request.schema.as_deref())?;
         self.scripts.run(self.connected()?, request)
     }
 

@@ -32,7 +32,7 @@ async fn labels(server: Server) {
     let mut wrong = vec![];
     for row in rows {
         let source = row.splitn(3, '|').nth(2).unwrap().trim();
-        let operations = console.session.prepare(source).await.unwrap().operations;
+        let operations = console.prepare(source).await.operations;
         let labelled: Vec<_> = operations.iter().map(as_row).collect();
         if labelled != [row.trim_end_matches(source)] {
             wrong.push(format!("{row}\n  got {}", labelled.join("\n")));
@@ -45,7 +45,7 @@ async fn one_label_for_each_statement(server: Server) {
     let console = Console::open(&server).await;
     console.setup(SCHEMA).await;
     let source = "select ';' -- ; drop table orders\n; /* ; */ delete from orders;; select 1";
-    let operations = console.session.prepare(source).await.unwrap().operations;
+    let operations = console.prepare(source).await.operations;
     let labels: Vec<_> = operations.iter().map(as_row).collect();
     assert_eq!(
         labels,
@@ -92,7 +92,7 @@ async fn summaries(server: Server) {
             "insert into \"a\\nb\"",
         ),
     ] {
-        let prepared = console.session.prepare(source).await.unwrap();
+        let prepared = console.prepare(source).await;
         assert_eq!(prepared.operations[0].summary, summary, "{source}");
     }
 }
@@ -125,7 +125,7 @@ async fn summaries_of_changes_with_a_choice(server: Server) {
             "delete from orders",
         ),
     ] {
-        let prepared = console.session.prepare(source).await.unwrap();
+        let prepared = console.prepare(source).await;
         assert_eq!(prepared.operations[0].summary, summary, "{source}");
     }
 }
@@ -151,7 +151,7 @@ async fn a_long_script(server: Server) {
             _ => format!("select abs({number})"),
         })
         .collect();
-    let prepared = console.session.prepare(&sources.join(";")).await.unwrap();
+    let prepared = console.prepare(&sources.join(";")).await;
     assert_eq!(prepared.operations.len(), sources.len());
     for (operation, source) in prepared.operations.iter().zip(&sources) {
         assert_eq!(operation.source, *source);

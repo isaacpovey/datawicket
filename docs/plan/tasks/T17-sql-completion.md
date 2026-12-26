@@ -10,7 +10,7 @@ Suggestions good enough that you stop checking the schema. The popup is in `01-s
 
 - Pure function: `complete(CompleteRequest { text, cursor, catalog, usage }) -> Vec<Suggestion>`. Written fresh, on a small token reader that copes with half-typed text. dbflux's `sql_context.rs` finds the clause and the tables, but not the columns of a subquery or what a value is compared with.
 - The popup, its keys and the names of each connection sit in `crates/app/src/complete/`, for T19 to use too.
-- After `from`, `join`, `update`, `into`: tables, views and `with` names. Current schema first, others with their schema. A name without a schema only stands for a table on the search path that the connection starts with. A later `set search_path` is not followed.
+- After `from`, `join`, `update`, `into`: tables, views and `with` names. Current schema first, others with their schema. A name without a schema only stands for a table on the search path that the connection starts with, or in the schema that the tab chose. A later `set search_path` is not followed. Choosing one does not load the names again. Functions are written as the default search path needs them, also after a choice.
 - Where a column fits: columns of the tables in this statement, aliases respected. `o.` gives only that table's columns.
 - After `join x on`: the whole condition from the foreign key, both directions, first in the list.
 - After `column =` or `in (` for an enum: its labels, quoted.

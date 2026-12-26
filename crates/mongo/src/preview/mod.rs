@@ -56,6 +56,7 @@ impl Scripts {
                 tab: TabId::generate(),
                 source,
                 database: request.database,
+                schema: None,
                 limits: Limits {
                     rows: SAMPLE,
                     bytes: Some(BYTE_LIMIT),

@@ -5,7 +5,7 @@ use datawicket_core::{
     connection::{Connection, EngineId, RouteKind, SignInKind},
     engine::{
         ConnectRequest, DatabaseChoice, Engine, EngineDescriptor, EngineError, IamRegion, Language,
-        ParsedUrl, Returns, Session, SpecError,
+        ParsedUrl, Returns, SchemaChoice, Session, SpecError,
     },
 };
 
@@ -36,6 +36,7 @@ impl Default for MongoEngine {
                 databases: DatabaseChoice::OnePerRun {
                     default: DEFAULT_DATABASE,
                 },
+                schemas: SchemaChoice::None,
             },
         }
     }

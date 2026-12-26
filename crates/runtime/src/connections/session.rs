@@ -14,8 +14,8 @@ use datawicket_core::{
     connection::TabId,
     edit::{PlannedEdit, RowEdit},
     engine::{
-        EditRequest, EngineError, Prepared, Preview, PreviewRequest, RunHandle, RunRequest,
-        ServerInfo, Session,
+        EditRequest, EngineError, PrepareRequest, Prepared, Preview, PreviewRequest, RunHandle,
+        RunRequest, ServerInfo, Session,
     },
 };
 
@@ -89,8 +89,8 @@ impl Session for OwnedSession {
         self.session.filter_source(request)
     }
 
-    async fn prepare(&self, source: &str) -> Result<Prepared, EngineError> {
-        self.using(self.session.prepare(source)).await
+    async fn prepare(&self, request: PrepareRequest<'_>) -> Result<Prepared, EngineError> {
+        self.using(self.session.prepare(request)).await
     }
 
     /// Every failure arrives as `Finished`, so that it is in the history by then.

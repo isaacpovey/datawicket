@@ -14,8 +14,8 @@ use datawicket_core::{
         Tls,
     },
     engine::{
-        AwsKeys, Column, ConnectRequest, Credentials, Engine, EngineError, Gate, Limits, Refusal,
-        RunEvent, RunHandle, RunRequest, RunSummary, Session,
+        AwsKeys, Column, ConnectRequest, Credentials, Engine, EngineError, Gate, Limits,
+        PrepareRequest, Prepared, Refusal, RunEvent, RunHandle, RunRequest, RunSummary, Session,
     },
     operation::Operation,
     value::Value,
@@ -153,6 +153,7 @@ impl Console {
             tab: self.tab,
             source: source.to_owned(),
             database: None,
+            schema: None,
             limits: Limits {
                 rows: NonZeroU64::new(1_000).unwrap(),
                 bytes: None,
@@ -170,6 +171,12 @@ impl Console {
 
     pub async fn run_request(&self, request: RunRequest) -> Outcome {
         Outcome::of(self.session.run(request).await.unwrap()).await
+    }
+
+    pub async fn prepare(&self, source: &str) -> Prepared {
+        let place = None;
+        let request = PrepareRequest { source, place };
+        self.session.prepare(request).await.unwrap()
     }
 
     pub async fn setup(&self, source: &str) {

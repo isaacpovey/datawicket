@@ -119,7 +119,9 @@ impl Line {
         let mut asked = vec![];
         let asks = forward((from_client, to_server), |bytes| {
             asked.extend_from_slice(bytes);
-            let rolls_back = asked.windows(ROLLBACK.len()).any(|word| word == ROLLBACK);
+            let rolls_back = asked
+                .windows(ROLLBACK.len())
+                .any(|word| word.eq_ignore_ascii_case(ROLLBACK));
             // The word can start in one read and end in the next.
             asked.drain(..asked.len().saturating_sub(ROLLBACK.len() - 1));
             matches!(self.silent, Silent::AtRollback) && rolls_back

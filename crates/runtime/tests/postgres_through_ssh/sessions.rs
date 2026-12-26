@@ -91,6 +91,7 @@ async fn query(session: &dyn Session) -> Result<(), EngineError> {
         tab: TabId::generate(),
         source: "select 1".to_owned(),
         database: None,
+        schema: None,
         limits: Limits {
             rows: 500.try_into().unwrap(),
             bytes: None,

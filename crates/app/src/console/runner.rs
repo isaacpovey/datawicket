@@ -2,7 +2,7 @@ use std::sync::{Arc, Weak};
 
 use datawicket_core::{
     connection::{Connection, TabId},
-    engine::{EngineError, RunEvent, Session},
+    engine::{EngineError, Place, PrepareRequest, RunEvent, Session},
 };
 use datawicket_runtime::{ConnectionError, Connections, Owner, SessionKey};
 use datawicket_store::Connections as ConnectionStore;
@@ -49,6 +49,7 @@ pub struct Export {
 
 pub struct Prepare {
     pub source: Arc<String>,
+    pub schema: Option<String>,
     pub cancel: CancellationToken,
 }
 
@@ -195,9 +196,16 @@ impl Worker {
 
     async fn dangers(&mut self, prepare: &Prepare) -> Result<Option<Dangers>, RunError> {
         let session = self.session(&prepare.cancel).await?;
+        let request = PrepareRequest {
+            source: &prepare.source,
+            place: Some(Place {
+                tab: self.tab,
+                schema: prepare.schema.as_deref(),
+            }),
+        };
         let prepared = prepare
             .cancel
-            .run_until_cancelled(session.prepare(&prepare.source))
+            .run_until_cancelled(session.prepare(request))
             .await
             .unwrap_or(Err(EngineError::Cancelled))?;
         Ok(dangers(&prepared))
