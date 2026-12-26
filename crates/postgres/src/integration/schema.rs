@@ -615,6 +615,13 @@ async fn a_run_stays_on_the_connection_it_expects(server: Server) {
     let partly = console.run("select 1; select 1 / 0").await;
     assert_eq!((partly.on, partly.code()), (first, "22012"));
 
+    let elsewhere = RunRequest {
+        on: first,
+        ..console.request_in(Some("sales"), WHICH)
+    };
+    let outcome = console.run_request(elsewhere).await;
+    assert_eq!(outcome.result, Err(EngineError::Reconnected));
+
     console.run_in(Some("sales"), "select 1").await;
     refused(first).await;
     let second = asked(WHICH).await;

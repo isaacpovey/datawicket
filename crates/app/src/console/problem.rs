@@ -166,7 +166,7 @@ impl Problem {
                 EngineError::Refused(_),
             ))) => "An export runs this again, and it may change data.".to_owned(),
             ExportError::Run(RunError::Connection(ConnectionError::Engine(
-                EngineError::Lost | EngineError::Reconnected,
+                EngineError::Reconnected,
             ))) => return Self::rows_left_behind(),
             ExportError::Run(error) => return Self::of_run(error).titled("Export failed"),
             ExportError::File(_)

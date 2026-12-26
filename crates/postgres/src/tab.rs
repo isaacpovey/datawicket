@@ -172,11 +172,12 @@ impl Worker {
         if link.is_some_and(Link::is_cut) {
             return Err(EngineError::Lost);
         }
-        let is_another = |on| link.is_none_or(|link| link.id != on);
-        if run.request.on.is_some_and(is_another) {
+        let schema = run.request.schema.clone();
+        let stays =
+            |open: &Open| Some(open.connection.link.id) == run.request.on && open.schema == schema;
+        if run.request.on.is_some() && !self.open.as_ref().is_some_and(stays) {
             return Err(EngineError::Reconnected);
         }
-        let schema = run.request.schema.clone();
         if let Some(other) = self.open.as_mut().filter(|open| open.schema != schema) {
             run.may_leave(&mut other.connection).await?;
         }

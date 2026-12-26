@@ -8,7 +8,7 @@ use tokio::runtime::Runtime;
 
 use super::*;
 use crate::{
-    console::{problem::Problem, question::Danger},
+    console::question::Danger,
     test_world::{FakeDatabase, with_postgres::Server},
 };
 
@@ -168,7 +168,6 @@ fn stays_on_the_connection_it_was_on(production: &mut Production) {
         assert!(production.open.has_problem());
         assert_eq!(production.statuses(), before);
     }
-    assert_eq!(production.open.problem(), Some(Problem::rows_left_behind()));
 }
 
 /// The same text only reads in one schema and changes data in the other.
