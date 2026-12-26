@@ -3,11 +3,10 @@
 use std::time::Duration;
 
 use datawicket_core::{
-    engine::{EngineError, Limits, RunEvent, RunHandle, RunRequest, Stop},
+    engine::{EngineError, Limits, RunEvent, RunRequest, Stop},
     value::Value,
 };
 use tokio::time::{sleep, timeout};
-use tokio_util::sync::CancellationToken;
 
 use super::{
     console::{Console, Outcome},
@@ -38,12 +37,6 @@ const TOO_LONG: EngineError = EngineError::StopUnconfirmed(Stop::TimedOut(TIME_L
 const CANCELLED: EngineError = EngineError::StopUnconfirmed(Stop::Cancelled);
 
 impl Console {
-    async fn start(&self, source: &str) -> (RunHandle, CancellationToken) {
-        let request = self.request(source);
-        let cancel = request.cancel.clone();
-        (self.session.run(request).await.unwrap(), cancel)
-    }
-
     /// Nobody reads the rest, so the run is held up while it passes on rows.
     async fn cancel_while_rows_arrive(&self) -> Outcome {
         let (mut handle, cancel) = self.start(WIDE).await;
