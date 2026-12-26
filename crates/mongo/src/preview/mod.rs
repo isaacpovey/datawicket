@@ -57,6 +57,7 @@ impl Scripts {
                 source,
                 database: request.database,
                 schema: None,
+                on: None,
                 limits: Limits {
                     rows: SAMPLE,
                     bytes: Some(BYTE_LIMIT),

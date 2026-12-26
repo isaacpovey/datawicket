@@ -1,12 +1,14 @@
 //! The labels the console asks about come from the real engine here.
 
+use std::path::Path;
+
 use datawicket_core::{engine::Engine, operation::Trait};
 use datawicket_postgres::PostgresEngine;
 use tokio::runtime::Runtime;
 
 use super::*;
 use crate::{
-    console::question::Danger,
+    console::{problem::Problem, question::Danger},
     test_world::{FakeDatabase, with_postgres::Server},
 };
 
@@ -47,6 +49,19 @@ impl Production<'_> {
         self.open.run_all();
     }
 
+    fn show_second_result(&mut self) {
+        self.open.console.update(self.open.cx, |console, cx| {
+            console.show_page(Page::Statement(1), cx);
+        });
+    }
+
+    /// On every connection of the app, as when a tunnel breaks.
+    fn hang_up(&self) {
+        let hang_up = "select pg_terminate_backend(pid) from pg_stat_activity
+            where application_name = 'DataWicket'";
+        self.runtime.block_on(self.server.execute(hang_up));
+    }
+
     fn statuses(&self) -> Vec<String> {
         let select = "select status from orders order by id";
         self.runtime.block_on(self.server.texts(select))
@@ -66,10 +81,10 @@ impl Production<'_> {
             cancel: CancellationToken::new(),
         };
         let answer = self.open.console.read_with(self.open.cx, |console, _| {
-            console.link.as_ref().unwrap().runner.dangers(prepare)
+            console.link.as_ref().unwrap().runner.prepare(prepare)
         });
         let answer = self.runtime.block_on(answer).unwrap();
-        answer.unwrap().unwrap().changes()
+        answer.unwrap().dangers.unwrap().changes()
     }
 }
 
@@ -98,7 +113,7 @@ fn changes_on_production_need_a_yes(version: &str, cx: &mut TestAppContext) {
     stops_a_write_that_was_sent(&mut production);
     asks_about_what_the_chosen_schema_makes_of_it(&mut production);
     exports_the_table_that_the_run_read(&mut production);
-    asks_about_what_an_earlier_run_left(&mut production);
+    stays_on_the_connection_it_was_on(&mut production);
 }
 
 /// The second statement only finds this table after the first.
@@ -111,12 +126,7 @@ fn exports_the_table_that_the_run_read(production: &mut Production) {
     production.run("set search_path to archive; select * from orders");
     production.open.say_yes();
     production.open.wait_for_end();
-    production
-        .open
-        .console
-        .update(production.open.cx, |console, cx| {
-            console.show_page(Page::Statement(1), cx);
-        });
+    production.show_second_result();
     assert_eq!(production.open.cell_count(), 1);
     assert!(production.open.export());
     let chosen = path.clone();
@@ -130,13 +140,35 @@ fn exports_the_table_that_the_run_read(production: &mut Production) {
     assert!(written.contains("from the archive"));
 }
 
-/// The tab is still in the archive, although it chose `sales`.
-fn asks_about_what_an_earlier_run_left(production: &mut Production) {
-    let question = production.open.question_about("delete from orders");
-    assert!(!question.contains("sales"));
-    production.open.choose_schema(Some("harmless"));
-    let question = production.open.question_about("drop schema archive");
-    assert!(question.contains("harmless"));
+/// A new one has the default path again, where `orders` is the table in `public`.
+fn stays_on_the_connection_it_was_on(production: &mut Production) {
+    let folder = tempfile::TempDir::new().unwrap();
+    production.open.choose_schema(None);
+    let before = production.statuses();
+    for asks in [true, false] {
+        production.run("set search_path to archive; select * from orders");
+        production.open.say_yes();
+        production.open.wait_for_end();
+        assert!(!production.open.has_problem());
+        if asks {
+            production.run("delete from orders");
+            production.open.wait_for_question();
+            production.hang_up();
+            production.open.say_yes();
+        } else {
+            production.show_second_result();
+            production.hang_up();
+            assert!(production.open.export());
+            let path = folder.path().join("orders.csv");
+            let chosen = move |_: &Path| Some(path);
+            production.open.cx.simulate_new_path_selection(chosen);
+            production.open.cx.run_until_parked();
+        }
+        production.open.wait_for_end();
+        assert!(production.open.has_problem());
+        assert_eq!(production.statuses(), before);
+    }
+    assert_eq!(production.open.problem(), Some(Problem::rows_left_behind()));
 }
 
 /// The same text only reads in one schema and changes data in the other.

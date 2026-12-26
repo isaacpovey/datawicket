@@ -39,6 +39,7 @@ async fn a_person_and_an_agent_share_the_scripts(app: &App) {
             source: "while (true) print(1)".to_owned(),
             database: None,
             schema: None,
+            on: None,
             limits: limits(),
             read_only: true,
             gate: Arc::new(ConsoleGate::ReadOnly),

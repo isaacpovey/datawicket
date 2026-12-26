@@ -5,7 +5,7 @@ use std::{sync::Arc, time::Duration};
 
 use datawicket_core::{
     engine::{EngineError, Place, PrepareRequest, Prepared, RunRequest},
-    operation::Risk::{self, Change, Read},
+    operation::Risk::{self, Change, High, Read},
     value::Value,
 };
 use tokio::time::{sleep, timeout};
@@ -29,6 +29,8 @@ on_each_version!(
     a_question_that_is_stopped_harms_nothing,
     a_question_waits_for_its_turn,
     a_transaction_that_a_question_lost_is_reported,
+    a_run_stays_on_the_connection_it_expects,
+    a_question_does_not_look_past_the_end_of_a_transaction,
     without_a_schema_nothing_is_added,
     a_run_that_was_stopped_or_lost,
 );
@@ -302,7 +304,6 @@ async fn each_schema_has_its_own_labels(server: Server) {
     ] {
         let asked = console.ask_in(schema, WHICH).await.unwrap();
         assert_eq!(asked.operations[0].risk, risk_in(expected));
-        assert_eq!(asked.schema.as_deref(), schema);
         assert_eq!(found(&console.run_in(schema, WHICH).await), [expected]);
         let read_only = RunRequest {
             read_only: true,
@@ -360,7 +361,6 @@ async fn names_that_need_care(server: Server) {
         assert_eq!(outcome.rows, [[Value::Int32(7)]], "{name}");
         let asked = tab.ask_in(Some(name), "delete from place").await.unwrap();
         assert_eq!(asked.operations[0].objects[0].path[1..], [name, "place"]);
-        assert_eq!(asked.schema.as_deref(), Some(name));
     }
 }
 
@@ -480,11 +480,6 @@ async fn a_question_sees_what_earlier_runs_did(server: Server) {
     tab.setup("create temp view report as select nextval('counter') as id")
         .await;
     assert_ne!(risk().await, Read, "the temporary one");
-
-    let tab = console.other_tab();
-    tab.run_in(Some("sales"), "set search_path to own").await;
-    let asked = tab.ask_in(Some("sales"), WHICH).await.unwrap();
-    assert_eq!(asked.schema.as_deref(), Some("own"));
 }
 
 async fn a_question_leaves_the_transaction_as_it_was(server: Server) {
@@ -582,15 +577,73 @@ async fn a_question_waits_for_its_turn(server: Server) {
 
 /// Otherwise the next run would start outside the transaction that the person opened.
 async fn a_transaction_that_a_question_lost_is_reported(server: Server) {
-    let relay = Relay::before((&server, Silent::AtRollback)).await;
-    let console = relay.console(&server).await;
-    console.setup("begin").await;
-    let asked = console.ask_in(None, "select 1").await;
-    assert!(matches!(asked, Err(EngineError::TimedOut(_))));
-    let next = console.run("select 1").await;
-    assert_eq!(next.result, Err(EngineError::Lost));
-    assert_eq!(next.started, 0);
-    console.setup("select 1").await;
+    for asks_again in [false, true] {
+        let relay = Relay::before((&server, Silent::AtRollback)).await;
+        let console = relay.console(&server).await;
+        console.setup("begin").await;
+        let asked = console.ask_in(None, "select 1").await;
+        assert!(matches!(asked, Err(EngineError::TimedOut(_))));
+        if asks_again {
+            let asked = console.ask_in(None, "commit").await;
+            assert_eq!(asked, Err(EngineError::Lost));
+        } else {
+            let next = console.run("commit").await;
+            assert_eq!(next.result, Err(EngineError::Lost));
+            assert_eq!(next.started, 0);
+        }
+        console.setup("select 1").await;
+    }
+}
+
+async fn a_run_stays_on_the_connection_it_expects(server: Server) {
+    let console = Console::with_schemas(&server).await;
+    let expecting = |on| RunRequest {
+        on,
+        ..console.request(WHICH)
+    };
+    let refused = async |on| {
+        let outcome = console.run_request(expecting(on)).await;
+        assert_eq!(outcome.result, Err(EngineError::Lost));
+        assert_eq!(outcome.started, 0);
+    };
+    let asked = async |source| console.ask_in(None, source).await.unwrap().on;
+
+    let first = asked(WHICH).await;
+    assert!(first.is_some());
+    assert_eq!(asked("commit").await, first);
+    assert_eq!(console.run_request(expecting(first)).await.on, first);
+    let partly = console.run("select 1; select 1 / 0").await;
+    assert_eq!((partly.on, partly.code()), (first, "22012"));
+
+    console.run_in(Some("sales"), "select 1").await;
+    refused(first).await;
+    let second = asked(WHICH).await;
+    assert_ne!(second, first);
+    console.session.close_tab(console.tab).await;
+    refused(second).await;
+    refused(second).await;
+    assert_eq!(
+        found(&console.run_request(expecting(None)).await),
+        ["public"]
+    );
+}
+
+/// The path that `set local` chose ends there too.
+async fn a_question_does_not_look_past_the_end_of_a_transaction(server: Server) {
+    let console = Console::with_schemas(&server).await;
+    console
+        .setup("set search_path to own; begin; savepoint a; set local search_path to public")
+        .await;
+    assert_eq!(console.foreseen(None).await, Read);
+    for end in ["commit", "rollback", "rollback to a"] {
+        let source = format!("{WHICH}; {end}; {WHICH}; create table later (id int)");
+        let asked = console.ask_in(None, &source).await.unwrap().operations;
+        let risks: Vec<_> = asked.iter().map(|it| it.risk).collect();
+        assert_eq!(risks, [Read, High, High, High], "{end}");
+    }
+    let source = format!("savepoint b; release b; {WHICH}");
+    let asked = console.ask_in(None, &source).await.unwrap().operations;
+    assert_eq!(asked[2].risk, Read);
 }
 
 async fn without_a_schema_nothing_is_added(server: Server) {
@@ -604,8 +657,7 @@ async fn without_a_schema_nothing_is_added(server: Server) {
     // As agents ask, without holding a connection for the tab.
     tab.prepare(WHICH).await;
     assert_eq!(others.value(count).await, Value::Int64(before));
-    let asked = tab.ask_in(None, WHICH).await.unwrap();
-    assert_eq!(asked.schema, None);
+    tab.ask_in(None, WHICH).await.unwrap();
     assert_eq!(others.value(count).await, Value::Int64(before + 1));
     let source = "select source from pg_settings where name = 'search_path'";
     assert_eq!(tab.value(source).await, Value::Text("default".to_owned()));

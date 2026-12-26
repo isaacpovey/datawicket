@@ -90,7 +90,9 @@ impl Ran {
         };
         while let Some(event) = events.recv().await {
             match event {
-                RunEvent::Started { index, operation } => {
+                RunEvent::Started {
+                    index, operation, ..
+                } => {
                     assert_eq!(index, ran.started.len());
                     ran.started.push(operation);
                 }
@@ -240,6 +242,7 @@ pub fn request(source: &str) -> RunRequest {
         source: source.to_owned(),
         database: None,
         schema: None,
+        on: None,
         limits: Limits {
             rows: NonZeroU64::new(500).unwrap(),
             bytes: Some(NonZeroU64::MAX),

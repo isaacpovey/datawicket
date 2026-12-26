@@ -107,6 +107,7 @@ fn request(source: &str, gate: Arc<dyn Gate>) -> RunRequest {
         source: source.to_owned(),
         database: None,
         schema: None,
+        on: None,
         limits: Limits {
             rows: NonZeroU64::new(500).unwrap(),
             bytes: None,

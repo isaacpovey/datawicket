@@ -1,6 +1,9 @@
 use std::{env, num::NonZeroU64, path::PathBuf, sync::Arc};
 
-use datawicket_core::{connection::Connection, engine::Limits};
+use datawicket_core::{
+    connection::{Connection, ServerConnectionId},
+    engine::Limits,
+};
 use gpui::{Context, Window};
 use tokio::sync::{oneshot::error::RecvError, watch};
 
@@ -11,7 +14,6 @@ use super::{
     problem::Problem,
     run::TIME_LIMIT,
     runner::Export,
-    schema::Stay,
     words::{count, title_of},
     work::{Start, Work, WorkKind},
 };
@@ -27,7 +29,8 @@ const EVERY_ROW: Limits = Limits {
 struct Origin {
     source: Arc<String>,
     database: Option<String>,
-    stay: Stay,
+    schema: Option<String>,
+    on: Option<ServerConnectionId>,
     connection: Connection,
 }
 
@@ -79,7 +82,8 @@ impl Console {
         Some(Origin {
             source: Arc::clone(source),
             database: shown.database.clone(),
-            stay: shown.stay.clone(),
+            schema: shown.schema.clone(),
+            on: shown.on,
             connection: shown.connection.clone()?,
         })
     }
@@ -92,7 +96,8 @@ impl Console {
         let Origin {
             source,
             database,
-            stay,
+            schema,
+            on,
             connection,
         } = origin;
         self.end_work(cx);
@@ -101,11 +106,6 @@ impl Console {
             self.say(Problem::other_connection());
             return cx.notify();
         };
-        // Its `set search_path` is gone, so the same words could mean another table.
-        if link.stay != stay {
-            self.say(Problem::other_schema());
-            return cx.notify();
-        }
         let cancel = link.runner.cancellation();
         let path = target.path.clone();
         let noun = match target.subject {
@@ -117,7 +117,8 @@ impl Console {
             run: Run {
                 source,
                 database,
-                schema: stay.schema,
+                schema,
+                on,
                 limits: EVERY_ROW,
                 cancel: cancel.clone(),
             },

@@ -30,7 +30,7 @@ use std::{collections::HashMap, sync::Arc, time::Instant};
 
 use datawicket_core::{
     catalog::ObjectRef,
-    connection::{Connection, ConnectionId},
+    connection::{Connection, ConnectionId, ServerConnectionId},
     engine::{Language, Returns},
 };
 use datawicket_runtime::ConnectionState;
@@ -56,7 +56,6 @@ use self::{
     results::Results,
     run::Asked,
     runner::{Runner, session_key},
-    schema::Stay,
     underline::Failed,
     work::Work,
 };
@@ -125,7 +124,6 @@ struct Link {
     database: Option<String>,
     /// Where a name without a schema is looked for. `None` leaves it to the server.
     schema: Option<String>,
-    stay: Stay,
     /// The names on the server, as far as they were read.
     places: HashMap<Place, Vec<String>>,
     access: Access,
@@ -140,7 +138,8 @@ struct Shown {
     /// Where they came from.
     connection: Option<Connection>,
     database: Option<String>,
-    stay: Stay,
+    schema: Option<String>,
+    on: Option<ServerConnectionId>,
     source: Arc<String>,
     /// Only when a script ran.
     script: Option<Script>,
@@ -422,7 +421,6 @@ impl Console {
             connection,
             database,
             schema,
-            stay: Stay::default(),
             places: HashMap::new(),
             _changes: [
                 redraw_on_change(state.clone(), cx),

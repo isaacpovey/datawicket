@@ -44,8 +44,6 @@ pub struct Dangers {
     changes: Vec<Danger>,
     /// Of the changes that are not listed.
     hidden: usize,
-    /// Where the tab looks first for names without a schema.
-    schema: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,21 +115,16 @@ pub fn dangers(prepared: &Prepared) -> Option<Dangers> {
         reasons: reasons.copied().map(danger_of).collect(),
         changes: changes.take(DANGERS_SHOWN).map(Danger::of).collect(),
         hidden: count.saturating_sub(DANGERS_SHOWN),
-        schema: prepared.schema.clone(),
     })
 }
 
 impl Console {
-    /// Names the server and the chosen database or schema. An earlier `set search_path` may have
-    /// led the tab away from the schema, and then it is not named.
-    pub(super) fn question(&self, dangers: &Dangers, cx: &App) -> String {
+    /// Does not name the schema, because the source can use tables from anywhere.
+    pub(super) fn question(&self, cx: &App) -> String {
         let name = self.connection(cx).map(|it| it.face.name.as_ref());
         let name = name.unwrap_or_default();
-        let schema = self
-            .schema(cx)
-            .filter(|_| dangers.schema == self.schema(cx));
-        match self.database(cx).or(schema) {
-            Some(place) => format!("Run this in {} on {name}?", one_line(&place)),
+        match self.database(cx) {
+            Some(database) => format!("Run this in {} on {name}?", one_line(&database)),
             None => format!("Run this on {name}?"),
         }
     }
@@ -142,7 +135,7 @@ impl Console {
         dangers: Dangers,
         (window, cx): (&mut Window, &mut Context<Self>),
     ) -> mpsc::Receiver<()> {
-        let title = self.question(&dangers, cx);
+        let title = self.question(cx);
         let (agree, agreed) = mpsc::channel(1);
         let dangers = Rc::new(dangers);
         let question = window.open_alert_dialog(cx, move |alert, _, cx| {
@@ -229,7 +222,7 @@ mod tests {
                 })
                 .collect(),
             complete: true,
-            schema: None,
+            on: None,
         }
     }
 

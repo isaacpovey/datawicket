@@ -41,11 +41,8 @@ use semver::Version;
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
 
+pub use self::{fake_database::FakeDatabase, open_browser::OpenBrowser};
 use self::{fake_database::FakeEngine, late_clock::LateClock};
-pub use self::{
-    fake_database::{FakeDatabase, LED_AWAY},
-    open_browser::OpenBrowser,
-};
 use crate::{
     agents::{Asking, Guide, KnownAgents, Setup},
     approvals::Waiting,

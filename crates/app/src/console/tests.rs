@@ -90,19 +90,10 @@ impl Open<'_> {
             .read_with(self.cx, |console, _| console.problem.is_some())
     }
 
-    /// What it would say in the title.
-    fn question_about(&mut self, source: &str) -> String {
-        let answer = self.console.read_with(self.cx, |console, cx| {
-            let prepare = Prepare {
-                source: Arc::new(source.to_owned()),
-                schema: console.schema(cx),
-                cancel: CancellationToken::new(),
-            };
-            console.link.as_ref().unwrap().runner.dangers(prepare)
-        });
-        let dangers = self.world.block_on(answer).unwrap().unwrap().unwrap();
+    /// The title of the one before a change.
+    fn question(&mut self) -> String {
         self.console
-            .read_with(self.cx, |console, cx| console.question(&dangers, cx))
+            .read_with(self.cx, |console, cx| console.question(cx))
     }
 
     /// Cancel has the focus at first.

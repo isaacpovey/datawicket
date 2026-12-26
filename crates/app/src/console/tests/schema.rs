@@ -5,7 +5,7 @@ use super::*;
 use crate::{
     complete::{Known, sql::tests::shop},
     console::{database::Place, problem::Problem},
-    test_world::{LED_AWAY, connection, script_connection},
+    test_world::{connection, script_connection},
 };
 
 fn some(name: &str) -> Option<String> {
@@ -76,14 +76,21 @@ fn the_question_and_the_run_are_about_the_same_schema(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_question_only_names_the_schema_that_the_tab_is_in(cx: &mut TestAppContext) {
+fn a_run_does_not_leave_the_connection_that_the_question_was_about(cx: &mut TestAppContext) {
     let world = World::new(&[Environment::Production]);
-    let mut open = open(&world, "", cx);
-    let led_away = format!("update {LED_AWAY}");
-    let without = open.question_about("update orders");
-    open.choose_schema(Some("sales"));
-    assert_eq!(open.question_about(&led_away), without);
-    assert!(open.question_about("update orders").contains("sales"));
+    let mut open = open(&world, "update orders", cx);
+    open.toggle_access();
+    for is_lost in [true, false] {
+        open.run_all();
+        open.wait_for_question();
+        if is_lost {
+            world.database.reconnect();
+        }
+        open.say_yes();
+        open.wait_for_end();
+        assert_eq!(open.has_problem(), is_lost);
+        assert_eq!(open.ran().is_empty(), is_lost);
+    }
 }
 
 #[gpui::test]
@@ -103,33 +110,61 @@ fn choosing_a_schema_ends_a_run_that_was_meant_for_the_one_before(cx: &mut TestA
 }
 
 #[gpui::test]
-fn rows_from_before_a_run_in_another_schema_are_not_exported(cx: &mut TestAppContext) {
-    let world = World::new(&[Environment::Production]);
+fn choosing_a_schema_reads_the_names_again_if_a_run_may_have_changed_them(cx: &mut TestAppContext) {
+    let world = World::new(&[Environment::Development]);
+    *world.database.names.lock().unwrap() = Some(shop::data());
     let mut open = open(&world, "select 1", cx);
-    open.toggle_access();
-    open.choose_schema(Some("sales"));
     open.run_all();
     open.wait_for_end();
-    open.write("update orders");
-    // Back in the first one, on another server connection than before.
-    for schema in ["archive", "sales"] {
-        open.choose_schema(Some(schema));
-        open.run_all();
-        open.wait_for_question();
-        open.cx.simulate_keystrokes("escape");
-        open.wait_until_question_is_gone();
-        open.wait_for_end();
-    }
-    assert!(!open.has_problem());
-    assert!(open.export());
-    open.cx
-        .simulate_new_path_selection(|folder| Some(folder.join("orders.csv")));
-    let console = open.console.clone();
-    wait_until(open.cx, |cx| {
-        console.read_with(cx, |console, _| console.problem.is_some())
+    open.wait_for_table_named("billing.orders");
+    let asked = *world.database.names_asked.lock().unwrap();
+    open.write("linger");
+    open.run_all();
+    open.wait_until_sent("linger");
+    open.choose_schema(Some("billing"));
+    wait_until(open.cx, |_| {
+        *world.database.names_asked.lock().unwrap() > asked
     });
-    assert_eq!(open.problem(), Some(Problem::other_schema()));
-    assert_eq!(open.ran(), ["select 1"]);
+}
+
+#[gpui::test]
+fn rows_of_a_lost_connection_are_not_exported(cx: &mut TestAppContext) {
+    let world = World::new(&[Environment::Development]);
+    let folder = tempfile::TempDir::new().unwrap();
+    let mut open = open(&world, "", cx);
+    for (text, is_lost) in [
+        ("select 1", false),
+        ("select 1", true),
+        ("select 1; fail", true),
+    ] {
+        let path = folder.path().join("orders.csv");
+        open.write(text);
+        open.run_all();
+        open.wait_for_end();
+        open.console.update(open.cx, |console, cx| {
+            console.show_page(Page::Statement(0), cx);
+        });
+        let ran = open.ran().len();
+        if is_lost {
+            world.database.reconnect();
+        }
+        assert!(open.export());
+        let chosen = path.clone();
+        open.cx.simulate_new_path_selection(move |_| Some(chosen));
+        let console = open.console.clone();
+        wait_until(open.cx, |cx| {
+            console.read_with(cx, |console, _| {
+                console.exported.is_some() || console.problem.is_some()
+            })
+        });
+        assert_eq!(open.ran().len() == ran, is_lost, "{text}");
+        assert_eq!(path.exists(), !is_lost, "{text}");
+        let expected = is_lost.then(Problem::rows_left_behind);
+        assert_eq!(open.problem(), expected, "{text}");
+        if !is_lost {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
 }
 
 #[gpui::test]

@@ -64,7 +64,9 @@ impl Script {
     /// Gives back what every console shows in the same way.
     pub fn take(&mut self, event: RunEvent, (layout, cx): (Layout, &mut App)) -> Option<RunEvent> {
         match event {
-            RunEvent::Started { index, operation } => {
+            RunEvent::Started {
+                index, operation, ..
+            } => {
                 self.panel
                     .update(cx, |panel, cx| panel.start((index, operation), cx));
                 None

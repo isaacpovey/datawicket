@@ -92,6 +92,7 @@ async fn query(session: &dyn Session) -> Result<(), EngineError> {
         source: "select 1".to_owned(),
         database: None,
         schema: None,
+        on: None,
         limits: Limits {
             rows: 500.try_into().unwrap(),
             bytes: None,

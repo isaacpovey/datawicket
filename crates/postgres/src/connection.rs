@@ -6,7 +6,7 @@ use std::{
 };
 
 use datawicket_core::{
-    connection::{HostPort, SignIn, Target, Tls},
+    connection::{HostPort, ServerConnectionId, SignIn, Target, Tls},
     engine::{ConnectRequest, Credentials, EngineError, ServerInfo, SpecError},
 };
 use secrecy::ExposeSecret;
@@ -53,6 +53,7 @@ pub(crate) struct Connection {
 
 /// What a run needs next to the client: the server's notices, and a way to interrupt it.
 pub(crate) struct Link {
+    pub id: ServerConnectionId,
     pub notices: mpsc::Receiver<String>,
     canceller: Canceller,
     /// `None` once the socket was dropped.
@@ -121,6 +122,7 @@ impl Connector {
         let server = server_info(&connection);
         let (sender, notices) = mpsc::channel(NOTICE_BUFFER);
         let mut link = Link {
+            id: ServerConnectionId::generate(),
             notices,
             canceller: Canceller {
                 token: client.cancel_token(),
@@ -147,25 +149,19 @@ fn no_schema(name: &str) -> EngineError {
     }
 }
 
-pub(crate) async fn current_schema(
-    client: &Client,
-) -> Result<Option<String>, tokio_postgres::Error> {
-    let current = "select pg_catalog.current_schema()::pg_catalog.text";
-    client.query_typed_one(current, &[]).await?.try_get(0)
-}
-
 impl Connection {
     /// `None` when names are not looked for there, such as for `$user` or one that is gone.
     async fn choose(&mut self, schema: &str) -> Result<Option<()>, tokio_postgres::Error> {
         let choose =
             "select pg_catalog.set_config('search_path', pg_catalog.quote_ident($1), false)";
+        let current = "select pg_catalog.current_schema()::pg_catalog.text";
         let client = &self.client;
         let choosing = pin!(async {
             client.query_typed(choose, &[(&schema, Type::TEXT)]).await?;
-            current_schema(client).await
+            client.query_typed_one(current, &[]).await?.try_get(0)
         });
-        let current = self.link.discard_notices_during(choosing).await?;
-        Ok((current.as_deref() == Some(schema)).then_some(()))
+        let chosen: Option<String> = self.link.discard_notices_during(choosing).await?;
+        Ok((chosen.as_deref() == Some(schema)).then_some(()))
     }
 
     /// Says goodbye, so the server rolls back an open transaction before this returns.

@@ -17,8 +17,9 @@ use super::{
     problem::{Problem, sentence},
     runner::session_key,
     schema::DEFAULT_SCHEMA,
+    work::Work,
 };
-use crate::grid::one_line;
+use crate::{complete::Stale, grid::one_line};
 
 /// What a run can start out in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -82,6 +83,10 @@ impl Console {
     /// they came from.
     pub(super) fn leave(&mut self, place: Place, cx: &mut Context<Self>) {
         if self.work.as_ref().is_some_and(|work| !work.is_export()) {
+            // Nobody hears any more what it changes.
+            if self.work.as_ref().is_some_and(Work::may_write) {
+                self.stale = Stale::Everything;
+            }
             self.end_work(cx);
             self.refresh_names(cx);
             self.say(Problem::place_changed(place));

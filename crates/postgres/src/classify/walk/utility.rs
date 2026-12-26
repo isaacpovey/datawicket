@@ -23,8 +23,8 @@ use pg_query::{
         DropdbStmt, ExecuteStmt, FetchStmt, GrantRoleStmt, GrantStmt, ImportForeignSchemaStmt,
         IndexStmt, ListenStmt, LoadStmt, LockStmt, NotifyStmt, ObjectType, PrepareStmt, RangeVar,
         ReassignOwnedStmt, RefreshMatViewStmt, ReindexStmt, RenameStmt, RuleStmt, SecLabelStmt,
-        TransactionStmt, TruncateStmt, UnlistenStmt, VacuumStmt, VariableSetKind, VariableSetStmt,
-        ViewStmt,
+        TransactionStmt, TransactionStmtKind, TruncateStmt, UnlistenStmt, VacuumStmt,
+        VariableSetKind, VariableSetStmt, ViewStmt,
     },
 };
 
@@ -404,6 +404,13 @@ impl Walk for TransactionStmt {
         let kind = self.kind().as_str_name().trim_start_matches("TRANS_STMT_");
         contents.add_risk(Risk::High);
         contents.add_effect(kind.to_lowercase().replace('_', " "));
+        contents.leaves_transaction = matches!(
+            self.kind(),
+            TransactionStmtKind::TransStmtCommit
+                | TransactionStmtKind::TransStmtRollback
+                | TransactionStmtKind::TransStmtRollbackTo
+                | TransactionStmtKind::TransStmtPrepare
+        );
     }
 }
 

@@ -24,6 +24,7 @@ id!(FolderId);
 id!(AgentId);
 id!(RequestId);
 id!(TabId);
+id!(ServerConnectionId);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Folder {

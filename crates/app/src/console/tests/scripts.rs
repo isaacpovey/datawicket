@@ -210,7 +210,7 @@ fn choosing_a_database_ends_a_run_that_was_meant_for_the_one_before(cx: &mut Tes
     open.write("drop carts");
     open.run_all();
     open.wait_for_question();
-    assert!(open.question_about("drop carts").contains("other"));
+    assert!(open.question().contains("other"));
     open.choose_database("activity");
     open.wait_until_question_is_gone();
     assert!(!open.is_working());

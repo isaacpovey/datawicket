@@ -95,6 +95,8 @@ pub(crate) struct Contents {
     pub names: Vec<Name>,
     pub execution: Execution,
     pub answer: Answer,
+    /// Ends a transaction or goes back in it, and so undoes a `set local`.
+    pub leaves_transaction: bool,
     seen: HashSet<Name>,
     /// What it does besides reading, in plain words.
     effects: Vec<String>,
@@ -112,6 +114,7 @@ impl Contents {
             names: vec![],
             execution: Execution::Runs,
             answer: Answer::TheSame,
+            leaves_transaction: false,
             seen: HashSet::new(),
             effects: vec![],
             common_tables: vec![],

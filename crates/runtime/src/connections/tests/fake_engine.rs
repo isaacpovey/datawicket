@@ -228,6 +228,7 @@ fn started((index, source): (usize, &str)) -> RunEvent {
     RunEvent::Started {
         index,
         operation: operation(source),
+        on: None,
     }
 }
 
@@ -371,7 +372,7 @@ impl Session for Client {
         self.0.answer(Prepared {
             operations: vec![operation(request.source)],
             complete: true,
-            schema: None,
+            on: None,
         })
     }
 

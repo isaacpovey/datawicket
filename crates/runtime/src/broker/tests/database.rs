@@ -318,7 +318,12 @@ impl Script {
 
     async fn start(&self, (index, source): (usize, &str)) {
         let operation = operation(source);
-        self.tell(RunEvent::Started { index, operation }).await;
+        self.tell(RunEvent::Started {
+            index,
+            operation,
+            on: None,
+        })
+        .await;
     }
 
     async fn perform(&self, (index, source): (usize, &str)) -> Step {
@@ -447,7 +452,7 @@ impl Session for ClientSession {
         Ok(Prepared {
             operations: source.lines().filter_map(foreseen).collect(),
             complete: !source.contains("surprise"),
-            schema: None,
+            on: None,
         })
     }
 

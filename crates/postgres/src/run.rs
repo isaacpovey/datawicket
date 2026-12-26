@@ -14,8 +14,8 @@ use tokio_postgres::{
 use uuid::Uuid;
 
 use crate::{
-    classify::{Parsed, label_all, statements},
-    connection::{CONNECT_TIMEOUT, Connection, Link, current_schema},
+    classify::{Parsed, distrust_what_follows_transaction, label_all, statements},
+    connection::{CONNECT_TIMEOUT, Connection, Link},
     decode::type_name,
     error::{Attempt, PostgresError},
     reader::Reader,
@@ -119,7 +119,11 @@ impl Runner<'_> {
         self.admit(&operation).await?;
         let source = operation.source.clone();
         self.reader
-            .send(RunEvent::Started { index, operation })
+            .send(RunEvent::Started {
+                index,
+                operation,
+                on: Some(self.link.id),
+            })
             .await
             .or(Err(EngineError::Cancelled))?;
         let started = Instant::now();
@@ -169,19 +173,15 @@ impl Runner<'_> {
     async fn foresee(
         &mut self,
         client: &Client,
-        statements: Vec<Parsed>,
+        mut statements: Vec<Parsed>,
     ) -> Result<Prepared, PostgresError> {
         if !statements.iter().any(Parsed::needs_facts) {
-            let labels = label_all(statements, client);
-            return Ok(Prepared {
-                operations: self.watch(Notices::Drop, labels).await?,
-                complete: true,
-                schema: None,
-            });
+            return self.look_ahead(client, statements).await;
         }
         if !self.settle(pin!(is_in_transaction(client))).await? {
             return self.look_ahead(client, statements).await;
         }
+        distrust_what_follows_transaction(&mut statements);
         let start = client.batch_execute("savepoint datawicket_question");
         self.settle(pin!(start)).await?;
         let outcome = self.look_ahead(client, statements).await;
@@ -199,15 +199,10 @@ impl Runner<'_> {
         statements: Vec<Parsed>,
     ) -> Result<Prepared, PostgresError> {
         let labels = label_all(statements, client);
-        let operations = self.watch(Notices::Drop, labels).await?;
-        let schema = match self.request.schema {
-            None => None,
-            Some(_) => self.watch(Notices::Drop, current_schema(client)).await?,
-        };
         Ok(Prepared {
-            operations,
+            operations: self.watch(Notices::Drop, labels).await?,
             complete: true,
-            schema,
+            on: Some(self.link.id),
         })
     }
 

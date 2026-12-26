@@ -48,6 +48,19 @@ impl Parsed {
     }
 }
 
+/// For a source that starts in a transaction. What a name stands for after its end cannot be
+/// looked up before.
+pub(crate) fn distrust_what_follows_transaction(statements: &mut [Parsed]) {
+    let leaves = |it: &Parsed| it.contents.leaves_transaction;
+    let after = statements
+        .iter()
+        .position(leaves)
+        .map_or(statements.len(), |it| it + 1);
+    for statement in statements[after..].iter_mut().filter(|it| it.needs_facts()) {
+        statement.contents.add_unknown();
+    }
+}
+
 /// Labels the statements of a source in order, as if each ran right now.
 pub(crate) async fn label_all(
     statements: Vec<Parsed>,

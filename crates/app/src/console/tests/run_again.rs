@@ -45,7 +45,7 @@ impl Open<'_> {
     pub(super) fn look_away_until_it_ended(&mut self) {
         let next_job = self.console.read_with(self.cx, |console, _| {
             let runner = &console.link.as_ref().unwrap().runner;
-            runner.dangers(Prepare {
+            runner.prepare(Prepare {
                 source: Arc::default(),
                 schema: None,
                 cancel: CancellationToken::new(),

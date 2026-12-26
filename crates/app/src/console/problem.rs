@@ -44,10 +44,11 @@ impl Problem {
         )
     }
 
-    pub fn other_schema() -> Self {
+    /// With what an earlier `set search_path` left there, the same words could mean other tables.
+    pub fn rows_left_behind() -> Self {
         Self::needs_attention(
             "Nothing was exported",
-            "This tab was used in another schema since these rows came. Run it again first.",
+            "The server connection that these rows came from is gone. Run it again first.",
         )
     }
 
@@ -164,6 +165,9 @@ impl Problem {
             ExportError::Run(RunError::Connection(ConnectionError::Engine(
                 EngineError::Refused(_),
             ))) => "An export runs this again, and it may change data.".to_owned(),
+            ExportError::Run(RunError::Connection(ConnectionError::Engine(EngineError::Lost))) => {
+                return Self::rows_left_behind();
+            }
             ExportError::Run(error) => return Self::of_run(error).titled("Export failed"),
             ExportError::File(_)
             | ExportError::NoRows

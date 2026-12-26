@@ -5,6 +5,7 @@ use std::{
 };
 
 use datawicket_core::{
+    connection::ServerConnectionId,
     engine::{Engine, EngineError, Limits, Returns, RunEvent},
     operation::{Operation, Risk, Trait},
 };
@@ -23,8 +24,7 @@ use super::{
     question::Question,
     results::{Ending, Results},
     run_error::RunError,
-    runner::{Prepare, Runner, Update},
-    schema::Stay,
+    runner::{Prepare, Prepared, Runner, Update},
     statement::{NoSource, Source, Wanted, find_source, line_at, word_at},
     underline::Failed,
     work::{Start, Work, WorkKind},
@@ -71,7 +71,7 @@ pub struct Asked {
 struct Plan {
     engine: Arc<dyn Engine>,
     database: Option<String>,
-    stay: Stay,
+    schema: Option<String>,
     wanted: Wanted,
     access: Access,
     question: Question,
@@ -83,7 +83,7 @@ struct Plan {
 struct Ran {
     source: Arc<String>,
     database: Option<String>,
-    stay: Stay,
+    schema: Option<String>,
     returns: Returns,
     start: usize,
     revision: u64,
@@ -136,9 +136,6 @@ impl Console {
             return;
         };
         self.end_work(cx);
-        if let Some(link) = &mut self.link {
-            link.stay.clone_from(&plan.stay);
-        }
         self.unstarted = Some(asked);
         let (access, cancel) = (plan.access, plan.cancel.clone());
         let steps = cx.spawn_in(window, async move |console, cx| {
@@ -186,7 +183,7 @@ impl Console {
             engine: Arc::clone(&self.connection(cx)?.engine),
             // By name, or a changed connection could start it on another one than is shown.
             database: self.database(cx),
-            stay: link.stay.for_run_in(self.schema(cx)),
+            schema: self.schema(cx),
             wanted: asked.wanted,
             access: link.access,
             question: Question::about((link.access, link.connection.environment)),
@@ -251,7 +248,8 @@ impl Console {
         }
         let (layout, documents_as) = (self.layout, self.documents_as);
         let shown = self.shown_run(ran, cx);
-        if let RunEvent::Started { operation, .. } = &event {
+        if let RunEvent::Started { operation, on, .. } = &event {
+            shown.on = *on;
             shown.may_have_changed |= !operation.is_plain_read();
         }
         let event = match &mut shown.script {
@@ -297,7 +295,8 @@ impl Console {
             Shown {
                 connection: link.map(|link| link.connection.clone()),
                 database: ran.database.clone(),
-                stay: ran.stay.clone(),
+                schema: ran.schema.clone(),
+                on: None,
                 source: Arc::clone(&ran.source),
                 script,
                 results: Results::default(),
@@ -460,7 +459,7 @@ async fn follow(
     cx: &mut AsyncWindowContext,
 ) -> Result<(Ran, Option<Write>), NotRun> {
     let cancel = plan.cancel.clone();
-    let source = cancel
+    let (source, on) = cancel
         .run_until_cancelled(agree_on_source((console, &plan), cx))
         .await
         .ok_or(NotRun::Declined)??;
@@ -468,7 +467,7 @@ async fn follow(
     let ran = Ran {
         source: Arc::clone(&source.text),
         database: plan.database.clone(),
-        stay: plan.stay.clone(),
+        schema: plan.schema.clone(),
         returns,
         start: source.start,
         revision: plan.revision,
@@ -477,7 +476,8 @@ async fn follow(
         let run = Run {
             source: source.text,
             database: plan.database,
-            schema: plan.stay.schema,
+            schema: plan.schema,
+            on,
             limits: match returns {
                 Returns::Rows => FOR_THE_GRID,
                 Returns::Documents => FOR_DOCUMENTS,
@@ -502,20 +502,20 @@ async fn follow(
 async fn agree_on_source(
     (console, plan): (&WeakEntity<Console>, &Plan),
     cx: &mut AsyncWindowContext,
-) -> Result<Source, NotRun> {
+) -> Result<(Source, Option<ServerConnectionId>), NotRun> {
     let source = find((console, plan), cx).await?;
-    match plan.question {
-        Question::None => {}
+    let on = match plan.question {
+        Question::None => None,
         Question::BeforeChanges => {
             let prepare = Prepare {
                 source: Arc::clone(&source.text),
-                schema: plan.stay.schema.clone(),
+                schema: plan.schema.clone(),
                 cancel: plan.cancel.clone(),
             };
-            ask((console, prepare), cx).await?;
+            ask((console, prepare), cx).await?
         }
-    }
-    Ok(source)
+    };
+    Ok((source, on))
 }
 
 async fn find(
@@ -561,16 +561,16 @@ fn with_runner<T>(
         .ok_or(NotRun::Declined)
 }
 
-/// A courtesy. The gate decides again when the statement runs.
+/// A courtesy. The gate decides again when the statement runs. Gives back where that has to be.
 async fn ask(
     (console, prepare): (&WeakEntity<Console>, Prepare),
     cx: &mut AsyncWindowContext,
-) -> Result<(), NotRun> {
-    let dangers = with_runner(console, cx, |runner| runner.dangers(prepare))?
+) -> Result<Option<ServerConnectionId>, NotRun> {
+    let Prepared { dangers, on } = with_runner(console, cx, |runner| runner.prepare(prepare))?
         .await
         .or(Err(RunError::NoAnswer))??;
     let Some(dangers) = dangers else {
-        return Ok(());
+        return Ok(on);
     };
     let mut agreed = console
         .update_in(cx, |console, window, cx| console.ask(dangers, (window, cx)))
@@ -582,5 +582,6 @@ async fn ask(
                 work.go_on();
             }
         })
-        .or(Err(NotRun::Declined))
+        .or(Err(NotRun::Declined))?;
+    Ok(on)
 }

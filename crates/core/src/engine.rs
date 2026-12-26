@@ -9,7 +9,9 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     browse::{BrowseRequest, CountRequest, FilterRequest, Page},
     catalog::{CatalogObject, CompletionData, ObjectDetail, ObjectRef, TypeShare},
-    connection::{Connection, EngineId, RouteKind, SignIn, SignInKind, TabId, Target, Tls},
+    connection::{
+        Connection, EngineId, RouteKind, ServerConnectionId, SignIn, SignInKind, TabId, Target, Tls,
+    },
     edit::{PlannedEdit, RowEdit},
     operation::Operation,
     value::Value,
@@ -224,8 +226,8 @@ pub struct Prepared {
     /// False for scripts, where later operations depend on earlier results.
     /// The gate sees the real operations while the script runs.
     pub complete: bool,
-    /// Where the tab looks first for a name without a schema right now, if it was asked for one.
-    pub schema: Option<String>,
+    /// Of the tab, where an engine keeps one for it.
+    pub on: Option<ServerConnectionId>,
 }
 
 pub struct PreviewRequest {
@@ -275,6 +277,9 @@ pub struct RunRequest {
     /// it starts. Naming another one than the run before ends the tab's server connection and
     /// starts a new one, but is refused while a transaction is open. `None` is as the server has it.
     pub schema: Option<String>,
+    /// From [`Prepared::on`] or [`RunEvent::Started`]. Once the tab has another one or none, where
+    /// the same names can mean something else, the run fails with [`EngineError::Lost`].
+    pub on: Option<ServerConnectionId>,
     pub limits: Limits,
     pub read_only: bool,
     pub gate: Arc<dyn Gate>,
@@ -315,6 +320,8 @@ pub enum RunEvent {
     Started {
         index: usize,
         operation: Operation,
+        /// As in [`Prepared::on`].
+        on: Option<ServerConnectionId>,
     },
     Columns(Vec<Column>),
     Rows(Vec<Vec<Value>>),

@@ -8,7 +8,7 @@ use tokio::{
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::{
-    connection::{Connection, Connector},
+    connection::{Connection, Connector, Link},
     outbox::{FinishedPlace, Outbox},
     reader::Reader,
     run::Run,
@@ -160,13 +160,19 @@ impl Worker {
                 answer.send(outcome).is_ok()
             }
         };
-        // Otherwise the next turn hears that the connection is gone, and with it a transaction.
+        // Otherwise the next turn hears that the connection is gone, and with it a transaction,
+        // even if it needs nothing from the server.
         if was_heard {
             self.open.take_if(|open| open.connection.link.is_cut());
         }
     }
 
     async fn connect_for(&mut self, run: &mut Run) -> Result<&mut Connection, EngineError> {
+        let link = self.open.as_ref().map(|open| &open.connection.link);
+        let is_another = |on| link.is_none_or(|link| link.id != on);
+        if link.is_some_and(Link::is_cut) || run.request.on.is_some_and(is_another) {
+            return Err(EngineError::Lost);
+        }
         let schema = run.request.schema.clone();
         if let Some(other) = self.open.as_mut().filter(|open| open.schema != schema) {
             run.may_leave(&mut other.connection).await?;

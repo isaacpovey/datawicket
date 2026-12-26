@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use datawicket_core::{
     browse::{BrowseRequest, CountRequest, FilterRequest, Page},
     catalog::{CatalogObject, CompletionData, CompletionObject, ObjectDetail, ObjectRef},
-    connection::{Connection, EngineId, TabId},
+    connection::{Connection, EngineId, ServerConnectionId, TabId},
     edit::{PlannedEdit, RowEdit},
     engine::{
         Column, ConnectRequest, DatabaseChoice, EditRequest, Engine, EngineDescriptor, EngineError,
@@ -33,6 +33,8 @@ pub struct FakeDatabase {
     pub databases: Mutex<Vec<Option<String>>>,
     /// Of every run and every look at a source before one.
     pub schemas: Mutex<Vec<Option<String>>>,
+    /// The one that every tab is on.
+    connection: Mutex<Option<ServerConnectionId>>,
     pub closed_tabs: Mutex<Vec<TabId>>,
     pub cancelled: Mutex<usize>,
     /// While it is set, no connection opens, `hold` does not end, and `linger` does not stop after
@@ -79,6 +81,24 @@ pub struct FakeDatabase {
 }
 
 impl FakeDatabase {
+    /// What was set on the connection before is gone.
+    pub fn reconnect(&self) {
+        *self.connection.lock().unwrap() = None;
+    }
+
+    fn started(&self, (index, operation): (usize, Operation)) -> RunEvent {
+        RunEvent::Started {
+            index,
+            operation,
+            on: Some(self.connection()),
+        }
+    }
+
+    fn connection(&self) -> ServerConnectionId {
+        let mut connection = self.connection.lock().unwrap();
+        *connection.get_or_insert_with(ServerConnectionId::generate)
+    }
+
     pub fn sources(&self) -> Vec<String> {
         let ran = self.ran.lock().unwrap();
         ran.iter().map(|(source, _)| source.clone()).collect()
@@ -167,8 +187,6 @@ impl FakeEngine {
 
 const SCRIPT: &str = "script";
 const SURPRISE: &str = "surprise ";
-/// An earlier run changed the search path.
-pub const LED_AWAY: &str = "led away";
 
 fn split(source: &str) -> Vec<Range<usize>> {
     let mut end = 0;
@@ -282,10 +300,8 @@ async fn perform(
         let sent = (source.clone(), request.read_only);
         database.ran.lock().unwrap().push(sent);
         let (mut affected, mut found) = (None, None);
-        events
-            .send(RunEvent::Started { index, operation })
-            .await
-            .unwrap();
+        let started = database.started((index, operation));
+        events.send(started).await.unwrap();
         end_early(database, request, (&source, start)).await?;
         match source.split(' ').next() {
             Some("select") => {
@@ -471,8 +487,7 @@ impl Session for FakeSession {
         PrepareRequest { source, place }: PrepareRequest<'_>,
     ) -> Result<Prepared, EngineError> {
         let schema = place.and_then(|place| place.schema).map(str::to_owned);
-        let asked = schema.clone();
-        self.database.schemas.lock().unwrap().push(asked);
+        self.database.schemas.lock().unwrap().push(schema);
         if source.contains("slow") {
             let _preparing = Arc::clone(&self.database.preparing);
             std::future::pending::<()>().await;
@@ -486,7 +501,7 @@ impl Session for FakeSession {
         Ok(Prepared {
             operations,
             complete: !source.starts_with(SCRIPT),
-            schema: schema.filter(|_| !source.contains(LED_AWAY)),
+            on: Some(self.database.connection()),
         })
     }
 
@@ -498,13 +513,16 @@ impl Session for FakeSession {
             database.databases.lock().unwrap().push(asked);
             let asked = request.schema.clone();
             database.schemas.lock().unwrap().push(asked);
-            let finished = perform(&database, &request, &sender)
-                .await
-                .map(|returned| RunSummary {
-                    returned,
-                    truncated: false,
-                    took: Duration::from_millis(1),
-                });
+            let is_lost = request.on.is_some_and(|on| on != database.connection());
+            let performed = match is_lost {
+                true => Err(EngineError::Lost),
+                false => perform(&database, &request, &sender).await,
+            };
+            let finished = performed.map(|returned| RunSummary {
+                returned,
+                truncated: false,
+                took: Duration::from_millis(1),
+            });
             sender.send(RunEvent::Finished(finished)).await.ok();
         });
         Ok(RunHandle { events })

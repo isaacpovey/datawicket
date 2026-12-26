@@ -161,6 +161,7 @@ fn question(source: &str, Place { tab, schema }: Place<'_>) -> RunRequest {
         source: source.to_owned(),
         database: None,
         schema: schema.map(str::to_owned),
+        on: None,
         limits: Limits {
             rows: NonZeroU64::MIN,
             bytes: None,
@@ -256,7 +257,7 @@ impl Session for PostgresSession {
         Ok(Prepared {
             operations,
             complete: true,
-            schema: None,
+            on: None,
         })
     }
 

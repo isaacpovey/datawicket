@@ -10,8 +10,8 @@ use std::{
 use async_trait::async_trait;
 use datawicket_core::{
     connection::{
-        Connection, ConnectionId, EngineId, Environment, HostPort, Route, SignIn, TabId, Target,
-        Tls,
+        Connection, ConnectionId, EngineId, Environment, HostPort, Route, ServerConnectionId,
+        SignIn, TabId, Target, Tls,
     },
     engine::{
         AwsKeys, Column, ConnectRequest, Credentials, Engine, EngineError, Gate, Limits,
@@ -154,6 +154,7 @@ impl Console {
             source: source.to_owned(),
             database: None,
             schema: None,
+            on: None,
             limits: Limits {
                 rows: NonZeroU64::new(1_000).unwrap(),
                 bytes: None,
@@ -192,6 +193,7 @@ impl Console {
 
 pub struct Outcome {
     pub started: usize,
+    pub on: Option<ServerConnectionId>,
     pub columns: Vec<Column>,
     pub rows: Vec<Vec<Value>>,
     pub notices: Vec<String>,
@@ -203,6 +205,7 @@ impl Outcome {
     pub async fn of(mut handle: RunHandle) -> Self {
         let mut outcome = Self {
             started: 0,
+            on: None,
             columns: vec![],
             rows: vec![],
             notices: vec![],
@@ -216,7 +219,10 @@ impl Outcome {
                 .await
                 .expect("a run ends with Finished")
             {
-                RunEvent::Started { .. } => outcome.started += 1,
+                RunEvent::Started { on, .. } => {
+                    outcome.started += 1;
+                    outcome.on = on;
+                }
                 RunEvent::Columns(columns) => outcome.columns = columns,
                 RunEvent::Rows(rows) => outcome.rows.extend(rows),
                 RunEvent::Notice(notice) => outcome.notices.push(notice),
