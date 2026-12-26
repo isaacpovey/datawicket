@@ -7,9 +7,10 @@ use datawicket_core::{
     operation::{Operation, Trait},
     value::Value,
 };
-use mongodb::bson::{Document, RawDocument, RawDocumentBuf, doc};
+use mongodb::bson::{Document, RawDocument, RawDocumentBuf};
 
 use super::{
+    by_index::PageReader,
     filter,
     order::{Last, Order, order_at_first},
 };
@@ -18,7 +19,7 @@ use crate::{
         Catalog,
         error::CatalogError,
         namespace::{CollectionKind, Namespace},
-        read::{Command, Reader},
+        read::Reader,
         view::{JavaScript, javascript},
     },
     script::{Label, filter_label},
@@ -40,7 +41,7 @@ struct Reading<'a> {
     order: Order,
 }
 
-struct Answers {
+pub(super) struct Answers {
     limit: usize,
     kept: Vec<RawDocumentBuf>,
     /// Of what is kept.
@@ -70,28 +71,18 @@ impl Catalog {
         let operation = self.operation(&reading, javascript(reader, &namespace, kind).await?)?;
         gate.admit(&operation).await?;
 
-        let Reading { filter, order, .. } = reading;
-        // One more says whether there is another page
-        let rows = i64::from(request.limit.get()) + 1;
-        let pipeline: Vec<_> = [doc! { "$match": filter }]
-            .into_iter()
-            .chain(order.stages(start, rows))
-            .collect();
-        let document = doc! {
-            "aggregate": &namespace.collection,
-            "pipeline": pipeline,
-            "cursor": { "batchSize": if order.sends_keys() { 2 * rows } else { rows } },
+        let page = PageReader {
+            reader,
+            namespace: &namespace,
+            filter: &reading.filter,
+            order: &reading.order,
+            start: &start,
+            limit: usize::try_from(request.limit.get()).unwrap_or(usize::MAX),
         };
-        let command = Command {
-            database: &namespace.database,
-            document,
-        };
-        let limit = usize::try_from(request.limit.get()).unwrap_or(usize::MAX);
-        let mut answers = Answers::up_to(limit, &order);
-        reader.each(command, |answer| answers.take(answer)).await?;
+        let answers = page.answers().await?;
         Ok(Page {
             order_at_first: order_at_first(kind),
-            ..answers.page(&order)?
+            ..answers.page(&reading.order)?
         })
     }
 
@@ -174,7 +165,7 @@ pub(super) fn shell_text(document: &Document) -> Result<String, CatalogError> {
 }
 
 impl Answers {
-    fn up_to(limit: usize, order: &Order) -> Self {
+    pub(super) fn up_to(limit: usize, order: &Order) -> Self {
         Self {
             limit,
             kept: vec![],
@@ -187,7 +178,16 @@ impl Answers {
         }
     }
 
-    fn take(&mut self, answer: &RawDocument) -> ControlFlow<()> {
+    pub(super) fn has_more(&self) -> bool {
+        self.has_more
+    }
+
+    /// One more than fits says whether there is another page.
+    pub(super) fn room(&self) -> i64 {
+        i64::try_from(self.limit - self.kept.len()).map_or(i64::MAX, |left| left.saturating_add(1))
+    }
+
+    pub(super) fn take(&mut self, answer: &RawDocument) -> ControlFlow<()> {
         if self.keys.is_next {
             self.keys.last = Some(answer.to_owned());
             self.keys.is_next = false;

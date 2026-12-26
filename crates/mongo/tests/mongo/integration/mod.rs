@@ -5,6 +5,7 @@ mod browse;
 mod catalog;
 mod cells;
 mod edits;
+mod indexed_sort;
 mod indexes;
 mod limits;
 mod preview;

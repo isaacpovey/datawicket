@@ -30,7 +30,7 @@ on_each_version!(
 
 /// The documents of `mixed` have a value of every kind, most of them twice, and ids of several
 /// kinds.
-const MIXED: &str = r#"
+pub const MIXED: &str = r#"
 const values = [
   MinKey(), null, undefined, NaN, -Infinity, -1.5, 0, NumberLong("9007199254740993"),
   Double(9007199254740992), NumberDecimal("0.1"), NumberDecimal("NaN"), Infinity, "", "a", "B", "é",
@@ -69,35 +69,35 @@ pub fn request(name: &str, limit: u32) -> BrowseRequest {
     }
 }
 
-fn ascending(path: &[&str]) -> Sort {
+pub fn ascending(path: &[&str]) -> Sort {
     Sort {
         path: path.iter().map(|name| (*name).to_owned()).collect(),
         descending: false,
     }
 }
 
-fn descending(path: &[&str]) -> Sort {
+pub fn descending(path: &[&str]) -> Sort {
     Sort {
         descending: true,
         ..ascending(path)
     }
 }
 
-fn sorted(name: &str, sort: Sort) -> BrowseRequest {
+pub fn sorted(name: &str, sort: Sort) -> BrowseRequest {
     BrowseRequest {
         sort: Some(sort),
         ..request(name, 4)
     }
 }
 
-fn documents(page: &Page) -> &[Value] {
+pub fn documents(page: &Page) -> &[Value] {
     match &page.content {
         PageContent::Documents(documents) => documents,
         PageContent::Rows { .. } => panic!("not documents"),
     }
 }
 
-fn id(document: &Value) -> Value {
+pub fn id(document: &Value) -> Value {
     let Value::Document(fields) = document else {
         panic!("{document:?}");
     };
@@ -342,13 +342,16 @@ async fn large_values_to_sort_by(version: &str) {
         )
         .await;
     let session = &*ready(direct(target(vec![server.address().await])), None).await;
-    for (sort, expected) in [
-        (ascending(&["text"]), [0, 2, 3, 1, 4]),
-        (descending(&["text"]), [4, 1, 3, 2, 0]),
-    ] {
-        let request = sorted("large", sort);
-        let ids = Pages { session, request }.all().await;
-        assert_eq!(ids, expected.map(Value::Int32));
+    for index in ["", "db.large.createIndex({ text: 1 })"] {
+        server.script(index).await;
+        for (sort, expected) in [
+            (ascending(&["text"]), [0, 2, 3, 1, 4]),
+            (descending(&["text"]), [4, 1, 3, 2, 0]),
+        ] {
+            let request = sorted("large", sort);
+            let ids = Pages { session, request }.all().await;
+            assert_eq!(ids, expected.map(Value::Int32));
+        }
     }
     for (sort, expected) in [
         (ascending(&["_id", "name"]), [0, 2, 3, 1, 4]),

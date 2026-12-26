@@ -1,3 +1,5 @@
+mod narrow;
+
 use datawicket_core::browse::{PageKey, Sort};
 use mongodb::bson::{Bson, Document, RawDocument, doc};
 
@@ -5,6 +7,8 @@ use crate::{
     catalog::{error::CatalogError, namespace::CollectionKind},
     value::{to_bson, to_value},
 };
+
+pub(super) use narrow::{Between, Equals, Nth, can_narrow};
 
 const ID: &str = "_id";
 const DOCUMENT: &str = "document";
@@ -47,10 +51,20 @@ enum Next {
 }
 
 /// The values of the last document of a page.
+#[derive(Clone)]
 pub(super) enum Start {
     First,
     AfterId(Bson),
     AfterKey { value: Bson, id: Bson },
+}
+
+impl Start {
+    pub(super) fn after_key(&self) -> Option<(&Bson, &Bson)> {
+        match self {
+            Self::AfterKey { value, id } => Some((value, id)),
+            Self::First | Self::AfterId(_) => None,
+        }
+    }
 }
 
 /// What a page ends with.
@@ -65,6 +79,13 @@ impl Direction {
         match sort.descending {
             true => Self::Descending,
             false => Self::Ascending,
+        }
+    }
+
+    fn opposite(self) -> Self {
+        match self {
+            Self::Ascending => Self::Descending,
+            Self::Descending => Self::Ascending,
         }
     }
 
@@ -226,7 +247,7 @@ impl ByField {
     /// A filter's `$gt` only finds values of the same type, and a sort has its own rules for
     /// arrays and missing fields. So each document gets one key, and both use that.
     fn sorted(&self, start: Start) -> Vec<Document> {
-        let mut key = doc! { VALUE: sort_value(&format!("${}", self.path), self.direction) };
+        let mut key = doc! { VALUE: self.sort_value() };
         if self.next.has_ids() {
             key.insert(LAST, format!("${ID}"));
         }
@@ -241,6 +262,10 @@ impl ByField {
         };
         let sort = doc! { "$sort": { KEY: self.direction.sign() } };
         [keyed].into_iter().chain(after).chain([sort]).collect()
+    }
+
+    pub(super) fn sort_value(&self) -> Document {
+        sort_value(&format!("${}", self.path), self.direction)
     }
 
     /// For a path inside the `_id`. The server takes the value out of the last one again.
