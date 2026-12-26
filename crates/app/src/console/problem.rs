@@ -9,8 +9,6 @@ use super::{export::ExportError, results::Ending, run_error::RunError, words::ti
 const MESSAGE_CHARACTERS: usize = 2_000;
 const MAY_HAVE_FINISHED: &str =
     "It is not known whether the database finished this. The next run connects again.";
-const MAY_HAVE_SAVED_SOME: &str =
-    "Some of its changes may have been saved, so look at the data first.";
 
 /// Why there is no result, in words for the person who asked for it.
 #[derive(Debug, Clone, PartialEq)]
@@ -76,16 +74,21 @@ impl Problem {
     /// About a run that may have changed data, and the one that waited for its end.
     pub fn next_did_not_start(ending: &Ending) -> Self {
         let before = match ending {
-            Ending::Finished(_) => Self::needs_attention(
-                "The next run did not start",
-                "The one before it finished, and may have changed data.",
-            ),
-            Ending::Cancelled => {
-                Self::needs_attention("The run was cancelled", MAY_HAVE_SAVED_SOME)
+            Ending::Finished(_) => "The one before it finished, and may have changed data.",
+            Ending::Cancelled | Ending::Failed(_) => {
+                "The one before it did not finish, and some of its changes may have been saved. \
+                 Look at the data first."
             }
-            Ending::Failed(error) => Self::of_run(error).adding(MAY_HAVE_SAVED_SOME),
         };
-        before.adding("What you ran after it did not start. Press Run again if you still want it.")
+        let refused = Self::needs_attention("The next run did not start", before)
+            .adding("Press Run again if you still want it.");
+        match ending {
+            // Last, because it can be long.
+            Ending::Failed(error) => {
+                refused.adding(&format!("Its error: {}", Self::of_run(error).message))
+            }
+            Ending::Finished(_) | Ending::Cancelled => refused,
+        }
     }
 
     /// The worker behind the tab stopped without an answer.

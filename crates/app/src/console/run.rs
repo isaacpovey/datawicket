@@ -355,33 +355,31 @@ impl Console {
         if let Some(write) = write.filter(|_| is_settled) {
             write.settle();
         }
-        let problem = match (held_up, &ending) {
-            (Some(_), ending) => Some(Problem::next_did_not_start(ending)),
-            (None, Ending::Failed(error)) => Some(Problem::of_run(error)),
-            (None, Ending::Finished(_) | Ending::Cancelled) => None,
-        };
-        self.show_ending((ran, ending, problem), cx);
+        let refused = held_up.map(|_| Problem::next_did_not_start(&ending));
+        self.show_ending((ran, ending), cx);
+        if refused.is_some() {
+            self.problem = refused;
+        }
         waiting
     }
 
-    fn show_ending(
-        &mut self,
-        (ran, ending, problem): (&Ran, Ending, Option<Problem>),
-        cx: &mut Context<Self>,
-    ) {
+    fn show_ending(&mut self, (ran, ending): (&Ran, Ending), cx: &mut Context<Self>) {
+        let error = match ending {
+            Ending::Finished(_) | Ending::Cancelled => None,
+            Ending::Failed(error) => Some(error),
+        };
+        let problem = error.as_ref().map(Problem::of_run);
         let shown = self.shown_run(ran, cx);
         shown.finished = Some(Instant::now());
         if let Some(script) = &shown.script {
             script.end(cx);
-            if matches!(ending, Ending::Failed(_)) {
-                shown.failure.clone_from(&problem);
-            }
+            shown.failure.clone_from(&problem);
         }
         shown.page = shown.page_at_end();
-        if shown.failure.is_none() && problem.is_some() {
+        if shown.script.is_none() && problem.is_some() {
             self.problem.clone_from(&problem);
         }
-        if let (Ending::Failed(error), Some(problem)) = (ending, problem) {
+        if let (Some(error), Some(problem)) = (error, problem) {
             self.underline_failed((&error, ran, &problem.message), cx);
         }
         self.redraw_in_a_minute(cx);

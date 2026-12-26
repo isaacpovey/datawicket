@@ -63,7 +63,7 @@ impl Open<'_> {
                 .shown
                 .as_ref()
                 .and_then(|shown| shown.failure.clone());
-            failure.or(console.problem.clone())
+            console.problem.clone().or(failure)
         })
     }
 

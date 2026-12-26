@@ -215,23 +215,31 @@ impl Relay {
                 });
             }
             self.watch(&event);
-            let started = matches!(event, RunEvent::Started { .. }).then(|| event.clone());
-            self.is_cut_off = self.is_cut_off || !self.forward(event).await;
-            if self.is_cut_off {
-                self.missed.extend(started);
-            }
+            let missed = match self.is_cut_off {
+                true => Some(event),
+                false => self.forward(event).await,
+            };
+            self.is_cut_off = missed.is_some();
+            let started = missed.filter(|event| matches!(event, RunEvent::Started { .. }));
+            self.missed.extend(started);
         }
         // An engine that stops without a word may have sent anything.
         Err(EngineError::Lost)
     }
 
-    /// Whether the reader got it. A stopped run does not wait for a reader that is not reading.
-    async fn forward(&self, event: RunEvent) -> bool {
-        tokio::select! {
+    /// Gives back what the reader did not get. A stopped run does not wait for a reader that is
+    /// not reading.
+    async fn forward(&self, event: RunEvent) -> Option<RunEvent> {
+        let room = tokio::select! {
             biased;
-            sent = self.reader.send(event) => sent.is_ok(),
-            () = self.stop.cancelled() => false,
-        }
+            room = self.reader.reserve() => room.ok(),
+            () = self.stop.cancelled() => None,
+        };
+        let Some(room) = room else {
+            return Some(event);
+        };
+        room.send(event);
+        None
     }
 
     fn watch(&mut self, event: &RunEvent) {

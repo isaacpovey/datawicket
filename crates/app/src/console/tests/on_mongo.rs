@@ -58,25 +58,37 @@ fn nothing_follows_a_change_that_failed_midway(version: &str, cx: &mut TestAppCo
     assert_eq!(world.block_on(untouched(elsewhere.as_ref())), 1);
 
     // On a slow machine it can be over before anybody presses Run.
-    loop {
+    let was_in_time = (0..20).any(|_| {
         open.write(ADD_ONE);
         open.run_all();
         open.wait_until_it_started();
         open.write("1 + 1");
         open.look_away_until_it_ended();
-        if open.is_working() {
-            break;
-        }
-    }
+        open.is_working()
+    });
+    assert!(was_in_time, "it was always over before Run was pressed");
     open.run_all();
     open.wait_for_end();
     assert_eq!(world.block_on(untouched(elsewhere.as_ref())), 0);
-    open.console.read_with(open.cx, |console, _| {
+    let refused = open.console.read_with(open.cx, |console, _| {
         let shown = console.shown.as_ref().unwrap();
         let ending = shown.results.ending.clone().unwrap();
         assert!(matches!(ending, Ending::Failed(_)));
-        assert_eq!(shown.failure, Some(Problem::next_did_not_start(&ending)));
+        Some(Problem::next_did_not_start(&ending))
     });
+    let said = |open: &mut Open<'_>| {
+        open.console
+            .read_with(open.cx, |console, _| console.problem.clone())
+    };
+    assert_eq!(said(&mut open), refused);
+
+    open.run_all();
+    open.wait_for_end();
+    assert_eq!(
+        said(&mut open),
+        refused,
+        "a sum sends nothing to the server"
+    );
 }
 
 #[gpui::test]
