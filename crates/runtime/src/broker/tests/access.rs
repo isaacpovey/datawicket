@@ -1,13 +1,19 @@
 //! What happens to a run when the access it started with is taken away.
 
 use datawicket_access::Reason;
-use datawicket_core::operation::Risk;
+use datawicket_core::{
+    connection::{Connection, Environment},
+    operation::Risk,
+};
 use datawicket_store::{Agent, NewGrant};
 use time::OffsetDateTime;
 
 use super::scene::{ALLOW, ASK, CAREFUL, READ_ONLY, Scene, caller, unverified};
 use crate::{
-    broker::{AgentAccess, Broker, BrokerError, BrokerSetup, DenyReason, Outcome, Verdict},
+    broker::{
+        AgentAccess, Broker, BrokerError, BrokerSetup, Changes, DenyReason, Outcome, StoppedRun,
+        Verdict,
+    },
     connections::tests::world::{eventually, soon},
 };
 
@@ -75,8 +81,47 @@ async fn taking_access_away_stops_what_runs() {
             panic!("not denied: {outcome:?}")
         };
         assert_eq!(reason, taken.reason());
-        assert_eq!(changes.listed.len(), 1);
+        assert_eq!((changes.listed.len(), changes.run), (1, StoppedRun::Over));
         assert_eq!(scene.database.sent(), ["change orders"]);
+    }
+}
+
+async fn halted_as((halt, source): (&str, &str)) -> (&'static str, Changes) {
+    let scene = Scene::with(ALLOW).await;
+    let call = scene.start(source);
+    scene.sees(&["change orders"]).await;
+    scene.settles().await;
+    match halt {
+        "denied" => Taken::Paused.from(&scene).await,
+        "needs approval" => scene.set_levels(ASK).await,
+        _ => {
+            let changed = Connection {
+                environment: Environment::Staging,
+                ..scene.connection.clone()
+            };
+            scene.world.saved().update(changed).await.unwrap();
+        }
+    }
+    match call.await.unwrap().unwrap() {
+        Outcome::Denied { changes, .. } => ("denied", changes),
+        Outcome::StoppedPartWay { changes, .. } => ("needs approval", changes),
+        Outcome::Failed { changes, .. } => ("failed", changes),
+        Outcome::Done(_)
+        | Outcome::Pending { .. }
+        | Outcome::Running { .. }
+        | Outcome::Rejected { .. }
+        | Outcome::Expired { .. } => panic!("not stopped"),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn access_that_goes_away_from_a_run_that_does_not_stop() {
+    for halt in ["denied", "needs approval", "failed"] {
+        for source in ["slow change orders", "unanswered change orders"] {
+            let (ended_as, changes) = halted_as((halt, source)).await;
+            assert_eq!((ended_as, changes.run), (halt, StoppedRun::MayGoOn));
+            assert_eq!(changes.listed.len(), 1);
+        }
     }
 }
 

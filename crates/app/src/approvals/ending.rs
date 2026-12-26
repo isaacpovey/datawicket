@@ -1,8 +1,13 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use datawicket_access::Reason;
-use datawicket_core::operation::Operation;
-use datawicket_runtime::{AgentResult, Change, ChangeEnding, Changes, DenyReason, Moment, Outcome};
+use datawicket_core::{
+    engine::{EngineError, Stop},
+    operation::Operation,
+};
+use datawicket_runtime::{
+    AgentResult, Change, ChangeEnding, Changes, DenyReason, Failure, Moment, Outcome, StoppedRun,
+};
 use datawicket_ui::{ActiveTokens, Tokens, Tone, code_text, read_as};
 use gpui::{
     AnyElement, App, AppContext, Div, Entity, FontWeight, InteractiveElement, IntoElement,
@@ -23,6 +28,7 @@ const MOST_CHANGES: usize = 10;
 const MOST_LINES: usize = 100;
 const LONGEST_LINE: usize = 400;
 const SET_HEIGHT: Pixels = px(220.);
+const MAY_STILL_RUN: (Tone, &str) = (Tone::Warning, "It may still be running");
 
 /// How a request ended, in place of the buttons that led to it.
 pub struct Ending {
@@ -95,24 +101,51 @@ impl Words {
                 format!("{} The agent can ask again.", never_approved(*asked)),
             ),
             Some(Outcome::Denied { reason, changes }) => Self::new(
-                bad("Denied"),
+                stopped_as((bad("Denied"), changes)),
                 format!("{} {}", denied(*reason), so_far(changes)),
             ),
             Some(Outcome::StoppedPartWay { needs, changes }) => {
                 let Line { shown, read } = stopped((needs, changes));
-                Self::new(unclear("Stopped part way"), shown).read_as(read)
+                Self::new(stopped_as((unclear("Stopped part way"), changes)), shown).read_as(read)
             }
-            Some(Outcome::Failed { error, changes }) => {
-                let error = sentence(&plain(&error.to_string()));
-                let so_far = so_far(changes);
-                Self::new(bad("It failed"), format!("{error} {so_far}"))
-                    .read_as(format!("{so_far} The error: {error}"))
-            }
+            Some(Outcome::Failed { error, changes }) => Self::failed((error, changes)),
             Some(Outcome::Pending { .. } | Outcome::Running { .. }) | None => Self::new(
                 unclear("Not waiting any more"),
                 "What came of it is not kept any longer. If it ran, it is in History.",
             ),
         }
+    }
+
+    fn failed((error, changes): (&Failure, &Changes)) -> Self {
+        match error {
+            Failure::Running(EngineError::StopUnconfirmed(stop)) => {
+                Self::new(MAY_STILL_RUN, may_still_run((*stop, changes)))
+            }
+            Failure::Running(EngineError::TimedOut(limit)) => Self::new(
+                (Tone::Danger, "It took too long"),
+                too_long((*limit, changes)),
+            ),
+            Failure::Running(_)
+            | Failure::Opening(_)
+            | Failure::ConnectionChanged
+            | Failure::TooManyOperations
+            | Failure::Store(_) => {
+                let error = sentence(&plain(&error.to_string()));
+                let so_far = so_far(changes);
+                Self::new(
+                    stopped_as(((Tone::Danger, "It failed"), changes)),
+                    format!("{error} {so_far}"),
+                )
+                .read_as(format!("{so_far} The error: {error}"))
+            }
+        }
+    }
+}
+
+fn stopped_as((heading, changes): ((Tone, &'static str), &Changes)) -> (Tone, &'static str) {
+    match changes.run {
+        StoppedRun::Over => heading,
+        StoppedRun::MayGoOn => MAY_STILL_RUN,
     }
 }
 
@@ -145,13 +178,49 @@ fn denied(reason: DenyReason) -> &'static str {
 }
 
 fn so_far(changes: &Changes) -> &'static str {
-    match changes.is_empty() {
-        true => "As far as is known, it changed nothing.",
-        false => "It may have changed something before that.",
+    match (changes.run, changes.is_empty()) {
+        (StoppedRun::Over, true) => "As far as is known, it changed nothing.",
+        (StoppedRun::Over, false) => "It may have changed something before that.",
+        (StoppedRun::MayGoOn, true) => {
+            "The server did not confirm that it stopped. As far as is known, it changed nothing."
+        }
+        (StoppedRun::MayGoOn, false) => {
+            "The server did not confirm that it stopped, so it may still change something."
+        }
     }
 }
 
+/// The server may have finished it all the same, after the limit.
+fn too_long((limit, changes): (Duration, &Changes)) -> String {
+    let so_far = match changes.is_empty() {
+        true => so_far(changes),
+        false => "It may have changed something.",
+    };
+    let limit = time_taken(limit);
+    format!("It reached its time limit of {limit}, and it is over now. {so_far}")
+}
+
+fn may_still_run((stop, changes): (Stop, &Changes)) -> String {
+    let asked = match stop {
+        Stop::TimedOut(limit) => format!("It reached its time limit of {}", time_taken(limit)),
+        Stop::Cancelled => "It was cancelled".to_owned(),
+    };
+    let so_far = match changes.is_empty() {
+        true => so_far(changes),
+        false => "It may still change something.",
+    };
+    format!("{asked}, and the server did not confirm that it stopped. {so_far}")
+}
+
 fn stopped((needs, changes): (&Operation, &Changes)) -> Line {
+    let needed = plain(&needs.summary);
+    if changes.run == StoppedRun::MayGoOn {
+        let rest = format!("{} The agent has to ask for what is left.", so_far(changes));
+        return Line {
+            shown: format!("It came to “{needed}”, which needs your approval too. {rest}"),
+            read: format!("It needed your approval again. {rest} It came to: {needed}"),
+        };
+    }
     let endings = || changes.listed.iter().map(|change| change.ending);
     let did_change = |ending| {
         matches!(
@@ -169,14 +238,13 @@ fn stopped((needs, changes): (&Operation, &Changes)) -> Line {
     } else {
         "It ran something that can change data"
     };
-    let needs = plain(&needs.summary);
     let rest = "It does not go on, because starting again would repeat what it did. The agent has \
                 to ask for the rest.";
     Line {
         shown: format!(
-            "{so_far} and then came to “{needs}”, which needs your approval too. {rest}"
+            "{so_far} and then came to “{needed}”, which needs your approval too. {rest}"
         ),
-        read: format!("{so_far} and then needed your approval again. {rest} It came to: {needs}"),
+        read: format!("{so_far} and then needed your approval again. {rest} It came to: {needed}"),
     }
 }
 
@@ -386,7 +454,7 @@ fn boxed((label, content): (impl IntoElement, AnyElement), tokens: &Tokens) -> D
 
 #[cfg(test)]
 mod tests {
-    use datawicket_runtime::{Failure, OperationPreview};
+    use datawicket_runtime::OperationPreview;
 
     use super::{super::titles::tests::asked, *};
 
@@ -428,10 +496,59 @@ mod tests {
         let changes = Changes {
             listed: vec![change(ChangeEnding::MayHaveRun); 12],
             more: 1_000,
+            run: StoppedRun::Over,
         };
         let listed = listed(&changes);
         assert_eq!(listed.len(), 11);
         assert_eq!(listed[10].read, "and 1,002 more");
+    }
+
+    #[test]
+    fn a_run_that_may_go_on_is_not_called_over() {
+        let limit = Duration::from_secs(42);
+        let words = |error| {
+            Words::of(Some(&Outcome::Failed {
+                error: Failure::Running(error),
+                changes: Changes {
+                    listed: vec![change(ChangeEnding::MayHaveRun)],
+                    more: 0,
+                    run: StoppedRun::Over,
+                },
+            }))
+        };
+        let over = words(EngineError::TimedOut(limit));
+        let perhaps = words(EngineError::StopUnconfirmed(Stop::TimedOut(limit)));
+        assert_eq!((over.tone, perhaps.tone), (Tone::Danger, Tone::Warning));
+        assert!(perhaps.detail.contains(&time_taken(limit)));
+    }
+
+    #[test]
+    fn access_that_goes_away_does_not_mean_that_the_run_is_over() {
+        let changes = |run| Changes {
+            listed: vec![change(ChangeEnding::MayHaveRun)],
+            more: 0,
+            run,
+        };
+        let endings: [fn(Changes) -> Outcome; 3] = [
+            |changes| Outcome::Denied {
+                reason: DenyReason::Paused,
+                changes,
+            },
+            |changes| Outcome::StoppedPartWay {
+                changes,
+                needs: Box::new(change(ChangeEnding::MayHaveRun).operation),
+            },
+            |changes| Outcome::Failed {
+                error: Failure::ConnectionChanged,
+                changes,
+            },
+        ];
+        for ending in endings {
+            let over = Words::of(Some(&ending(changes(StoppedRun::Over))));
+            let perhaps = Words::of(Some(&ending(changes(StoppedRun::MayGoOn))));
+            assert_eq!(perhaps.tone, Tone::Warning);
+            assert_ne!((over.title, over.detail), (perhaps.title, perhaps.detail));
+        }
     }
 
     #[test]
@@ -486,6 +603,7 @@ mod tests {
             let changes = Changes {
                 listed: endings.into_iter().map(change).collect(),
                 more: 0,
+                run: StoppedRun::Over,
             };
             let needs = change(may_have_run).operation;
             assert!(stopped((&needs, &changes)).shown.starts_with(expected));

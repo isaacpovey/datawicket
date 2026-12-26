@@ -130,7 +130,7 @@ impl Trouble {
             return could_not_connect;
         };
         match error {
-            EngineError::Lost => Self {
+            EngineError::Lost | EngineError::StopUnconfirmed(_) => Self {
                 remedy: Some(Remedy::Reconnect),
                 ..failed("The connection was lost")
             },

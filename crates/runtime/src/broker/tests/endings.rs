@@ -7,7 +7,7 @@ use std::{
 use datawicket_access::Reason;
 use datawicket_core::{
     connection::TabId,
-    engine::{Column, EngineError},
+    engine::{Column, EngineError, Stop},
     operation::Risk,
     value::Value,
 };
@@ -271,16 +271,27 @@ async fn a_failure_says_what_may_have_run() {
 #[tokio::test(start_paused = true)]
 async fn the_time_limit_is_for_the_whole_run() {
     let scene = Scene::new().await;
-    for source in ["change orders\nwait", "change orders\ndeaf"] {
-        let outcome = scene.outcome(source).await;
+    let limit = Duration::from_secs(30);
+    let unconfirmed = || AgentFailure::StopUnconfirmed(Stop::TimedOut(limit));
+    let maybe = ChangeEnding::MayHaveRun;
+    for (source, expected, second) in [
+        ("wait", AgentFailure::TimedOut(limit), None),
+        ("deaf", unconfirmed(), None),
+        ("cut", unconfirmed(), None),
+        ("slow change carts", unconfirmed(), Some(maybe)),
+        ("unanswered change carts", unconfirmed(), Some(maybe)),
+    ] {
+        let outcome = scene.outcome(&format!("change orders\n{source}")).await;
         let Outcome::Failed { error, changes } = outcome else {
             panic!("not failed: {outcome:?}")
         };
-        assert!(matches!(
-            error,
-            AgentFailure::TimedOut(limit) if limit == Duration::from_secs(30)
-        ));
-        assert_eq!(sources(&changes), [("change orders", DONE)]);
+        assert_eq!(error, expected, "{source}");
+        let second = second.map(|ending| ("change carts", ending));
+        let changed: Vec<_> = [("change orders", DONE)]
+            .into_iter()
+            .chain(second)
+            .collect();
+        assert_eq!(sources(&changes), changed, "{source}");
     }
 }
 
@@ -533,6 +544,10 @@ fn a_failed_run_is_reduced_to_its_kind() {
         (expired, AgentFailure::AwsSessionExpired),
         (EngineError::Driver(host), AgentFailure::Internal),
         (EngineError::Lost, AgentFailure::Lost),
+        (
+            EngineError::StopUnconfirmed(Stop::Cancelled),
+            AgentFailure::StopUnconfirmed(Stop::Cancelled),
+        ),
     ] {
         assert_eq!(AgentFailure::from(Failure::Running(error)), expected);
     }

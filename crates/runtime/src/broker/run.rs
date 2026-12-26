@@ -5,7 +5,7 @@ use std::{
 
 use datawicket_core::{
     connection::TabId,
-    engine::{EngineError, RunEvent, RunRequest, RunSummary, Session},
+    engine::{EngineError, RunEvent, RunRequest, RunSummary, Session, Stop},
 };
 use datawicket_store::Area;
 use tokio::{
@@ -22,7 +22,7 @@ use super::{
     gate::{AgentGate, Objection, Supervised},
     journal::{Closed, Halt, Journal, Sent},
     limits::{DATABASE, MOST_TIME},
-    outcome::{Changes, Outcome},
+    outcome::{Changes, Outcome, StoppedRun},
     question::{AskedOperation, Doubt, Moment, StoredRequest},
     result::Collector,
     standing::access_changed,
@@ -139,6 +139,9 @@ fn conclusion((closed, finished, collector): (Closed, Finished, Collector)) -> C
         (Some(Halt::NeedsApproval { needed, why }), _) if changes.is_empty() => {
             return Conclusion::NeedsApproval { needed, why };
         }
+        (Some(halt), Err(EngineError::StopUnconfirmed(_) | EngineError::Lost)) => {
+            perhaps_stopped((halt, changes))
+        }
         // Also when the engine says that it went well in the end.
         (Some(halt), _) => stopped((halt, changes)),
     };
@@ -192,7 +195,7 @@ impl Supervised {
                 }
                 reason = self.until_halted((changes, ends_at)) => {
                     self.halt(reason);
-                    let late = Err(EngineError::TimedOut(STOPS_WITHIN));
+                    let late = Err(EngineError::StopUnconfirmed(Stop::Cancelled));
                     timeout(STOPS_WITHIN, following).await.unwrap_or(late)
                 }
             }
@@ -291,6 +294,22 @@ fn stopped((halt, changes): (Halt, Changes)) -> Outcome {
         Halt::Left => Failure::Running(EngineError::Cancelled),
     };
     Outcome::Failed { error, changes }
+}
+
+/// Nobody said that it ended, so it may still go on.
+fn perhaps_stopped((halt, changes): (Halt, Changes)) -> Outcome {
+    let stop = match halt {
+        Halt::TimedOut(limit) => Stop::TimedOut(limit),
+        Halt::Left => Stop::Cancelled,
+        Halt::Denied(_) | Halt::NeedsApproval { .. } | Halt::Failed(_) => {
+            let run = StoppedRun::MayGoOn;
+            return stopped((halt, Changes { run, ..changes }));
+        }
+    };
+    Outcome::Failed {
+        error: Failure::Running(EngineError::StopUnconfirmed(stop)),
+        changes,
+    }
 }
 
 fn too_late(limit: Duration) -> Failure {

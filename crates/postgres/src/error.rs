@@ -1,18 +1,31 @@
 use std::{error::Error, io, time::Duration};
 
-use datawicket_core::engine::{EngineError, Refusal};
-use tokio_postgres::error::{DbError, ErrorPosition, Severity, SqlState};
+use datawicket_core::engine::{EngineError, Refusal, Stop};
+use tokio_postgres::{
+    Config,
+    error::{DbError, ErrorPosition, Severity, SqlState},
+};
+
+/// What RDS Proxy says about them does not tell where they come from.
+const OPTIONS_HINT: &str = "The server may not support a search path or other start-up options. \
+                            If so, paste the connection's URL again without search_path and options.";
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum PostgresError {
     #[error(transparent)]
     Server(#[from] tokio_postgres::Error),
+    /// By this side. Nobody asked the server to stop, so it may still be at work.
     #[error("cancelled")]
     Cancelled,
+    /// By this side, like `Cancelled`.
     #[error("the time limit ran out")]
     TimedOut,
+    #[error("the server confirmed that it stopped")]
+    Stopped(Stop),
     #[error("the connection stopped answering")]
     Unresponsive,
+    #[error("the server did not confirm that it stopped")]
+    StopUnconfirmed(Stop),
     #[error("a read-only run while this tab has an open transaction")]
     OpenTransaction,
     #[error("parameters such as $1")]
@@ -72,6 +85,7 @@ impl PostgresError {
             Self::Server(error) => error.as_db_error().is_some_and(|error| !is_fatal(error)),
             Self::Cancelled
             | Self::TimedOut
+            | Self::Stopped(_)
             | Self::OpenTransaction
             | Self::Parameters
             | Self::AnswerTooLarge
@@ -79,7 +93,7 @@ impl PostgresError {
             | Self::NotEditable(_)
             | Self::Conflict { .. }
             | Self::Refused(_) => true,
-            Self::Unresponsive | Self::MissingPortal => false,
+            Self::Unresponsive | Self::StopUnconfirmed(_) | Self::MissingPortal => false,
         }
     }
 
@@ -89,9 +103,11 @@ impl PostgresError {
                 Some(refusal) => during_statement(refusal, attempt),
                 None => broken_connection(error),
             },
-            Self::Cancelled => EngineError::Cancelled,
+            Self::Cancelled | Self::Stopped(Stop::Cancelled) => EngineError::Cancelled,
             Self::TimedOut => EngineError::TimedOut(attempt.time_limit),
+            Self::Stopped(Stop::TimedOut(limit)) => EngineError::TimedOut(*limit),
             Self::Unresponsive => EngineError::Lost,
+            Self::StopUnconfirmed(stop) => EngineError::StopUnconfirmed(*stop),
             Self::OpenTransaction
             | Self::Parameters
             | Self::AnswerTooLarge
@@ -140,6 +156,27 @@ fn broken_connection(error: &tokio_postgres::Error) -> EngineError {
         Some(_) => EngineError::Lost,
         None if error.is_closed() => EngineError::Lost,
         None => EngineError::Driver(with_cause(error)),
+    }
+}
+
+/// Until the server has accepted the connection.
+pub(crate) fn while_starting_up(
+    error: &tokio_postgres::Error,
+    (host, config): (&str, &Config),
+) -> EngineError {
+    let refusal = error.as_db_error().filter(|refusal| {
+        *refusal.code() == SqlState::FEATURE_NOT_SUPPORTED && config.get_options().is_some()
+    });
+    match refusal {
+        Some(refusal) => EngineError::Query {
+            message: format!(
+                "{}. {OPTIONS_HINT}",
+                refusal.message().trim_end_matches('.')
+            ),
+            code: Some(refusal.code().code().to_owned()),
+            position: None,
+        },
+        None => while_connecting(error, host),
     }
 }
 

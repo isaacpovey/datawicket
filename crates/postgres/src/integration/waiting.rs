@@ -28,7 +28,7 @@ async fn soon<T>(work: impl Future<Output = T>) -> T {
 }
 
 impl Console {
-    async fn start(&self, source: &str) -> (RunHandle, CancellationToken) {
+    pub async fn start(&self, source: &str) -> (RunHandle, CancellationToken) {
         let request = self.request(source);
         let cancel = request.cancel.clone();
         (soon(self.session.run(request)).await.unwrap(), cancel)

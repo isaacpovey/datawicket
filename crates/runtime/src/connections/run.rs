@@ -2,7 +2,7 @@ use std::{future::poll_fn, pin::pin, sync::Arc, time::Duration};
 
 use datawicket_core::{
     connection::ConnectionId,
-    engine::{EngineError, RunEvent, RunHandle, RunRequest, RunSummary, Session},
+    engine::{EngineError, RunEvent, RunHandle, RunRequest, RunSummary, Session, Stop},
     operation::Risk,
 };
 use datawicket_store::{History, HistoryEntry, RunOutcome};
@@ -149,7 +149,9 @@ impl Run {
         let outcome = self.until_finished(relay, events).await;
         // Closing a lost session cancels what is left of its runs.
         let outcome = match outcome {
-            Err(EngineError::Cancelled) if self.usage.is_lost() && !relay.cancel.is_cancelled() => {
+            Err(EngineError::Cancelled | EngineError::StopUnconfirmed(Stop::Cancelled))
+                if self.usage.is_lost() && !relay.cancel.is_cancelled() =>
+            {
                 Err(EngineError::Lost)
             }
             outcome => outcome,
@@ -253,7 +255,7 @@ fn outcome_to_save(outcome: &Outcome) -> RunOutcome {
         Ok(_) => RunOutcome::Succeeded,
         Err(EngineError::Cancelled) => RunOutcome::Cancelled,
         Err(EngineError::Refused(_)) => RunOutcome::Refused,
-        Err(EngineError::Lost) => RunOutcome::Lost,
+        Err(EngineError::Lost | EngineError::StopUnconfirmed(_)) => RunOutcome::Lost,
         Err(
             EngineError::Unreachable { .. }
             | EngineError::SignInRefused

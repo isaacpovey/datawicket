@@ -25,6 +25,8 @@ async fn every_run_is_written_down_once_with_its_outcome() {
     let key = world.save(direct()).await;
     let cancelled = request("wait");
     cancelled.cancel.cancel();
+    let unconfirmed = request("wait and do not confirm");
+    unconfirmed.cancel.cancel();
     let refused = RunRequest {
         gate: Arc::new(ConsoleGate::ReadOnly),
         ..request("change")
@@ -33,6 +35,7 @@ async fn every_run_is_written_down_once_with_its_outcome() {
         (request("rows"), 3, RunOutcome::Succeeded),
         (request("fail"), 0, RunOutcome::Failed),
         (cancelled, 0, RunOutcome::Cancelled),
+        (unconfirmed, 0, RunOutcome::Lost),
         (refused, 0, RunOutcome::Refused),
         (request("vanish"), 0, RunOutcome::Lost),
     ] {

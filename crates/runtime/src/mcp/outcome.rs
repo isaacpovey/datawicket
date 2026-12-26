@@ -6,6 +6,7 @@ use std::sync::Arc;
 use datawicket_access::Reason;
 use datawicket_core::{
     connection::RequestId,
+    engine::Stop,
     operation::{Operation, Risk},
     value::Value,
 };
@@ -22,7 +23,7 @@ use super::{
 };
 use crate::broker::{
     AgentFailure, AgentResult, BrokerError, Change, ChangeEnding, Changes, DenyReason, Outcome,
-    RowSet,
+    RowSet, StoppedRun,
 };
 
 const LONGEST_STATEMENT: usize = 300;
@@ -31,6 +32,8 @@ const LONGEST_STATEMENT: usize = 300;
 const CONNECTION_IS_GONE: &str = "The connection was changed, or is not there any more. Call list_connections to see what you can use now.";
 
 const WHAT_IS_LISTED: &str = "A change that was rolled back is listed too. One that is made by something the query uses, such as a function, a trigger, an operator or a cast, is not.";
+
+const MAY_GO_ON: &str = "The database did not confirm that the query ended, so it may still be running, and its changes may still happen. Make sure that it has ended, or ask the user to, before you check what was changed, send any of it again or give it to the user.";
 
 /// The rest of what is known about a query that failed.
 #[derive(Debug, Default)]
@@ -123,7 +126,14 @@ pub(super) fn outcome((outcome, hints): (Outcome<AgentFailure>, Hints)) -> Resul
                 needs_approval: Some(statement(&needs)),
                 ..Report::default()
             };
-            let words = "The query reached a statement that needs the user's approval, and was stopped there. What comes before that statement may have changed data already, so do not send all of it again, or a change can be made twice. Check first what was changed. Then send only what is left, and the user is asked about it.";
+            let words = match changes.run {
+                StoppedRun::Over => {
+                    "The query has a statement that needs the user's approval, so DataWicket stopped it, and it is over now. It may have changed data already, also with that statement, so do not send all of it again, or a change can be made twice. Check first what was changed. Then send only what is left, and the user is asked about it."
+                }
+                StoppedRun::MayGoOn => {
+                    "The query has a statement that needs the user's approval, so DataWicket tried to stop it. That statement may be running already, so do not send it or anything else of the query again until you know what was changed, or a change can be made twice. After that, send only what is left, and the user is asked about it."
+                }
+            };
             problem((words, report, &changes))
         }
         Outcome::Failed { error, changes } => failed((error, &changes, hints)),
@@ -182,6 +192,10 @@ fn problem((words, report, changes): (&str, Report<'_>, &Changes)) -> Result<Ans
     let mut room = Room::new();
     room.reserve(&report)?;
     let report = report.with_changes((changes, &mut room))?;
+    let words = match changes.run {
+        StoppedRun::Over => words,
+        StoppedRun::MayGoOn => &format!("{words} {MAY_GO_ON}"),
+    };
     let words = match changes.is_empty() {
         true => words.to_owned(),
         false => format!(
@@ -277,8 +291,9 @@ fn failed((error, changes, hints): (AgentFailure, &Changes, Hints)) -> Result<An
             "There are too many statements in this query. Send them in smaller parts."
         }
         AgentFailure::TimedOut(_) => {
-            "This took too long and was stopped. Ask for less: filter more, or use an index."
+            "This reached its time limit, and it is over now. If you still need it, ask for less: filter more, or use an index."
         }
+        AgentFailure::StopUnconfirmed(stop) => &may_still_run(stop),
         AgentFailure::Cancelled => "It was stopped. Check what it did before you send it again.",
         AgentFailure::Lost => {
             "The connection to the database was lost. If the query changes data, check what it did before you send it again."
@@ -288,6 +303,19 @@ fn failed((error, changes, hints): (AgentFailure, &Changes, Hints)) -> Result<An
         }
     };
     problem((words, Report::default(), changes))
+}
+
+fn may_still_run(stop: Stop) -> String {
+    let (what, next) = match stop {
+        Stop::TimedOut(_) => (
+            "This took too long.",
+            " Ask for less next time: filter more, or use an index.",
+        ),
+        Stop::Cancelled => ("This was cancelled.", ""),
+    };
+    format!(
+        "{what} DataWicket asked the database to stop it, but the database did not confirm that it did, so it may still be running. If the query changes data, the changes may still happen. Before you send it again, check that it is not running any more, and then what it changed.{next}"
+    )
 }
 
 fn done(result: &AgentResult) -> Result<Answer, Error> {

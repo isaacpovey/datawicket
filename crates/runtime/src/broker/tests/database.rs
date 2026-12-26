@@ -16,7 +16,7 @@ use datawicket_core::{
         Before, Column, ConnectRequest, DatabaseChoice, EditRequest, Engine, EngineDescriptor,
         EngineError, IamRegion, Language, Limits, Matched, ParsedUrl, Prepared, Preview,
         PreviewRequest, PreviewRow, Returns, RunEvent, RunHandle, RunRequest, RunSummary,
-        ServerInfo, Session, SpecError,
+        ServerInfo, Session, SpecError, Stop,
     },
     operation::{Operation, Risk, Trait},
     value::Value,
@@ -181,7 +181,7 @@ fn foreseen(line: &str) -> Option<Operation> {
     let (word, rest) = line.split_once(' ')?;
     match word {
         "read" | "hidden" | "change" | "high" | "drop" => Some(operation(line)),
-        "silent" | "slow" | "broken" => Some(operation(rest)),
+        "silent" | "slow" | "broken" | "unanswered" => Some(operation(rest)),
         _ => None,
     }
 }
@@ -242,6 +242,11 @@ impl Script {
                 () = self.client.closed.cancelled() => Step::Break(EngineError::Lost),
                 () = self.told_to_go_on() => Step::Continue(()),
             },
+            "unanswered" => self.stop_without_an_answer((index, rest)).await,
+            "cut" => {
+                self.request.cancel.cancelled().await;
+                Step::Break(EngineError::Lost)
+            }
             "deaf" => {
                 self.told_to_go_on().await;
                 Step::Continue(())
@@ -257,6 +262,13 @@ impl Script {
                 Step::Continue(())
             }
         }
+    }
+
+    async fn stop_without_an_answer(&self, (index, source): (usize, &str)) -> Step {
+        self.send(source).await?;
+        self.start((index, source)).await;
+        self.request.cancel.cancelled().await;
+        Step::Break(EngineError::StopUnconfirmed(Stop::Cancelled))
     }
 
     async fn show(&self, (word, rest): (&str, &str)) {

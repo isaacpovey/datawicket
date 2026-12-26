@@ -1,6 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
-use datawicket_core::engine::EngineError;
+use datawicket_core::engine::{EngineError, Stop};
 use datawicket_store::StoreError;
 
 use super::outcome::DenyReason;
@@ -53,6 +53,9 @@ pub enum AgentFailure {
     TimedOut(Duration),
     #[error("cancelled")]
     Cancelled,
+    /// So a change it was making may still happen.
+    #[error("the database did not confirm that it stopped, so it may still be running")]
+    StopUnconfirmed(Stop),
     #[error("the connection was lost")]
     Lost,
     #[error("something went wrong in the app")]
@@ -179,6 +182,7 @@ impl AgentFailure {
             | Self::TooManyOperations
             | Self::Statement { .. }
             | Self::Unsupported(_)
+            | Self::StopUnconfirmed(_)
             | Self::Lost
             | Self::Internal => Self::CannotConnect,
         }
@@ -198,6 +202,7 @@ impl AgentFailure {
             EngineError::Unsupported(what) => Self::Unsupported(what),
             EngineError::TimedOut(limit) => Self::TimedOut(limit),
             EngineError::Cancelled => Self::Cancelled,
+            EngineError::StopUnconfirmed(stop) => Self::StopUnconfirmed(stop),
             EngineError::Lost => Self::Lost,
             EngineError::SignInRefused => Self::CannotSignIn,
             EngineError::AwsSessionExpired { .. } => Self::AwsSessionExpired,

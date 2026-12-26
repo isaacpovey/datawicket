@@ -86,7 +86,10 @@ mod tests {
         engine::{AwsKeys, Credentials},
     };
     use secrecy::SecretString;
-    use tokio::{io::AsyncReadExt, net::TcpListener};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::{TcpListener, TcpStream},
+    };
 
     use super::*;
 
@@ -103,8 +106,9 @@ mod tests {
         }
     }
 
-    /// The `options` in the first message to the server, which hangs up after it.
-    async fn sent_options(options: &[(&str, &str)]) -> Option<String> {
+    /// The first message to a server that gives these answers, one for each message, and what
+    /// comes of that.
+    async fn connect(options: &[(&str, &str)], answers: &[Vec<u8>]) -> (Vec<u8>, EngineError) {
         let mut connection = connection(SignIn::None, Route::Direct, Tls::Off);
         connection.target.options = options
             .iter()
@@ -119,14 +123,31 @@ mod tests {
         };
         let first_message = async {
             let (mut socket, _) = server.accept().await.unwrap();
-            let length = usize::try_from(socket.read_u32().await.unwrap()).unwrap();
-            let mut message = vec![0; length - size_of::<u32>()];
-            socket.read_exact(&mut message).await.unwrap();
-            message
+            let first = read_message(&mut socket).await;
+            let (answer, later_answers) = answers.split_first().unwrap();
+            socket.write_all(answer).await.unwrap();
+            for answer in later_answers {
+                let _kind = socket.read_u8().await.unwrap();
+                read_message(&mut socket).await;
+                socket.write_all(answer).await.unwrap();
+            }
+            first
         };
         let engine = PostgresEngine::default();
         let (session, message) = tokio::join!(engine.connect(request), first_message);
-        assert!(session.is_err());
+        (message, session.err().unwrap())
+    }
+
+    async fn read_message(socket: &mut TcpStream) -> Vec<u8> {
+        let length = usize::try_from(socket.read_u32().await.unwrap()).unwrap();
+        let mut message = vec![0; length - size_of::<u32>()];
+        socket.read_exact(&mut message).await.unwrap();
+        message
+    }
+
+    /// The `options` in the first message to the server, which hangs up after it.
+    async fn sent_options(options: &[(&str, &str)]) -> Option<String> {
+        let (message, _) = connect(options, &[vec![]]).await;
         let protocol_version = size_of::<u32>();
         let text = String::from_utf8(message[protocol_version..].to_vec()).unwrap();
         let mut parts = text.split('\0');
@@ -259,6 +280,64 @@ mod tests {
                 expected,
                 "{options:?}"
             );
+        }
+    }
+
+    fn message((kind, body): (u8, &[u8])) -> Vec<u8> {
+        let length = u32::try_from(size_of::<u32>() + body.len()).unwrap();
+        [&[kind], &length.to_be_bytes()[..], body].concat()
+    }
+
+    const SAID: &str = "The server says no.";
+
+    fn refusal(code: &str) -> Vec<u8> {
+        let fields = format!("SFATAL\0VFATAL\0C{code}\0M{SAID}\0\0");
+        message((b'E', fields.as_bytes()))
+    }
+
+    fn signed_in() -> Vec<u8> {
+        let authenticated = message((b'R', &0_u32.to_be_bytes()));
+        [authenticated, message((b'Z', b"I"))].concat()
+    }
+
+    fn said_by_the_server(error: EngineError) -> (String, String) {
+        let EngineError::Query {
+            message,
+            code: Some(code),
+            ..
+        } = error
+        else {
+            panic!("not what the server said: {error:?}")
+        };
+        (message, code)
+    }
+
+    #[tokio::test]
+    async fn refused_options_are_only_a_possible_cause() {
+        let search_path = &[("search_path", "sales")][..];
+        for (options, code, answers, may_be_options) in [
+            (search_path, "0A000", vec![refusal("0A000")], true),
+            (
+                &[("options", "-c jit=off")],
+                "0A000",
+                vec![refusal("0A000")],
+                true,
+            ),
+            (&[], "0A000", vec![refusal("0A000")], false),
+            (search_path, "3D000", vec![refusal("3D000")], false),
+            // It took the options.
+            (
+                search_path,
+                "0A000",
+                vec![signed_in(), refusal("0A000")],
+                false,
+            ),
+        ] {
+            let (_, error) = connect(options, &answers).await;
+            let (message, told) = said_by_the_server(error);
+            assert_eq!(told, code);
+            assert!(message.starts_with(SAID), "{message}");
+            assert_eq!(message != SAID, may_be_options, "{message}");
         }
     }
 }

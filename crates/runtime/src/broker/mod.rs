@@ -47,6 +47,7 @@ pub use self::{
     listing::{Described, ObjectOf, VisibleConnection},
     outcome::{
         AgentResult, Change, ChangeEnding, Changes, DenyReason, NamedValue, Outcome, RowSet,
+        StoppedRun,
     },
     question::{
         Answer, AskedOperation, Counted, Extent, Known, Moment, OperationPreview, PendingApproval,
