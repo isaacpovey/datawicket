@@ -5,6 +5,7 @@ use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     sync::watch,
+    task::JoinHandle,
     time::timeout,
 };
 use tokio_util::sync::{CancellationToken, DropGuard};
@@ -27,6 +28,9 @@ pub enum Silent {
     AfterBytes(usize),
     /// The server never hears that it should roll back. It does hear requests to cancel.
     AtRollback,
+    /// The server hangs up and the client does not hear of it before [`Relay::pass_on_hang_ups`].
+    /// Once the client has nothing more to send, this hangs up at once, like AWS's tunnel program.
+    AtHangUp,
 }
 
 /// Stands before a server and, like RDS Proxy, ignores requests to cancel, unless its [`Silent`]
@@ -34,13 +38,22 @@ pub enum Silent {
 pub struct Relay {
     port: u16,
     line: Line,
-    _end: DropGuard,
+    listening: JoinHandle<Option<Infallible>>,
+    end: DropGuard,
+}
+
+#[derive(PartialEq)]
+enum HangUps {
+    NoneYet,
+    Held,
+    PassedOn,
 }
 
 #[derive(Clone)]
 struct Line {
     silent: Silent,
     cancel_requests: watch::Sender<usize>,
+    hang_ups: watch::Sender<HangUps>,
     cuts: watch::Sender<()>,
 }
 
@@ -51,25 +64,31 @@ impl Relay {
         let line = Line {
             silent,
             cancel_requests: watch::Sender::new(0),
+            hang_ups: watch::Sender::new(HangUps::NoneYet),
             cuts: watch::Sender::new(()),
         };
         let end = CancellationToken::new();
         let accepting = line.clone().accept((listener, server.address()));
-        tokio::spawn(end.clone().run_until_cancelled_owned(accepting));
+        let listening = tokio::spawn(end.clone().run_until_cancelled_owned(accepting));
         Self {
             port,
             line,
-            _end: end.drop_guard(),
+            listening,
+            end: end.drop_guard(),
         }
     }
 
     pub async fn console(&self, server: &Server) -> Console {
-        let mut request: ConnectRequest = plain(server);
+        Console::connect(self.request(server)).await.unwrap()
+    }
+
+    pub fn request(&self, server: &Server) -> ConnectRequest {
+        let mut request = plain(server);
         request.connection.target.hosts = vec![HostPort {
             host: "127.0.0.1".to_owned(),
             port: self.port,
         }];
-        Console::connect(request).await.unwrap()
+        request
     }
 
     pub async fn was_asked_to_cancel(&self, times: usize) {
@@ -79,6 +98,25 @@ impl Relay {
             .await
             .unwrap()
             .unwrap();
+    }
+
+    pub async fn holds_a_hang_up(&self) {
+        let mut hang_ups = self.line.hang_ups.subscribe();
+        let held = hang_ups.wait_for(|hang_ups| *hang_ups == HangUps::Held);
+        timeout(Duration::from_secs(30), held)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    pub fn pass_on_hang_ups(&self) {
+        self.line.hang_ups.send_replace(HangUps::PassedOn);
+    }
+
+    /// Refuses new connections. Those that got through stay.
+    pub async fn stop_listening(self) {
+        drop(self.end);
+        self.listening.await.unwrap();
     }
 
     /// Hangs up on everyone. New connections still get through.
@@ -107,7 +145,7 @@ impl Line {
         let kind = client.read_u32().await.unwrap();
         if kind == CANCEL_REQUEST {
             self.cancel_requests.send_modify(|requests| *requests += 1);
-            if !matches!(self.silent, Silent::AtRollback) {
+            if !matches!(self.silent, Silent::AtRollback | Silent::AtHangUp) {
                 return;
             }
         }
@@ -131,10 +169,23 @@ impl Line {
             sent += bytes.len();
             matches!(self.silent, Silent::AfterBytes(most) if sent > most)
         });
+        let answers = async {
+            answers.await;
+            if matches!(self.silent, Silent::AtHangUp) {
+                self.hold_hang_up().await;
+            }
+        };
         tokio::select! {
             () = asks => {}
             () = answers => {}
         }
+    }
+
+    async fn hold_hang_up(&self) {
+        self.hang_ups.send_replace(HangUps::Held);
+        let mut hang_ups = self.hang_ups.subscribe();
+        let passed_on = hang_ups.wait_for(|hang_ups| *hang_ups == HangUps::PassedOn);
+        passed_on.await.unwrap();
     }
 }
 

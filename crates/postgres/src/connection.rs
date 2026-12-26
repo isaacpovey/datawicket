@@ -1,5 +1,6 @@
 use std::{
     future::poll_fn,
+    net::SocketAddr,
     pin::{Pin, pin},
     sync::Arc,
     time::Duration,
@@ -12,16 +13,19 @@ use datawicket_core::{
 use secrecy::ExposeSecret;
 use tokio::{
     io::{AsyncRead, AsyncWrite},
+    net::lookup_host,
     sync::mpsc,
     task::JoinHandle,
     time::timeout,
 };
 use tokio_postgres::{
-    AsyncMessage, CancelToken, Client, Config, config::SslMode, error::SqlState, types::Type,
+    AsyncMessage, Client, Config, Socket, config::SslMode, error::SqlState, tls::MakeTlsConnect,
+    types::Type,
 };
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 use crate::{
+    cancel::Canceller,
     error::{PostgresError, while_connecting, while_starting_up},
     tls::client_config,
 };
@@ -36,11 +40,19 @@ const NOTICE_BUFFER: usize = 1;
 const SESSION_SETTINGS: &str =
     "set datestyle to iso; set bytea_output to hex; set extra_float_digits to 1";
 
+type SignedIn = (
+    Client,
+    tokio_postgres::Connection<Socket, <MakeRustlsConnect as MakeTlsConnect<Socket>>::Stream>,
+);
+
 /// Opens server connections, signing in afresh each time.
 pub(crate) struct Connector {
     config: Config,
     tls: MakeRustlsConnect,
+    /// The real name, because that is what TLS checks.
     host: String,
+    /// Where the host is, or the tunnel to it.
+    dial: (String, u16),
     sign_in: SignIn,
     credentials: Arc<dyn Credentials>,
 }
@@ -60,18 +72,16 @@ pub(crate) struct Link {
     driver: Option<JoinHandle<()>>,
 }
 
-#[derive(Clone)]
-struct Canceller {
-    token: CancelToken,
-    tls: MakeRustlsConnect,
-}
-
 impl Connector {
     pub(crate) async fn new(request: ConnectRequest) -> Result<Self, EngineError> {
         let endpoint = endpoint(&request.connection.target)
             .map_err(|error| EngineError::Unsupported(error.to_string()))?;
         let config = configure(&request, endpoint);
         let host = endpoint.host.clone();
+        let dial = match request.dial {
+            Some(dial) => (dial.ip().to_string(), dial.port()),
+            None => (host.clone(), endpoint.port),
+        };
         let tls = request.connection.tls;
         let tls = tokio::task::spawn_blocking(move || client_config(&tls))
             .await
@@ -81,6 +91,7 @@ impl Connector {
             config,
             tls: MakeRustlsConnect::new(tls),
             host,
+            dial,
             sign_in: request.connection.sign_in,
             credentials: request.credentials,
         })
@@ -96,9 +107,13 @@ impl Connector {
         }
         timeout(CONNECT_TIMEOUT, self.connect(&config))
             .await
-            .or(Err(EngineError::Unreachable {
-                host: self.host.clone(),
-            }))?
+            .or(Err(self.unreachable()))?
+    }
+
+    fn unreachable(&self) -> EngineError {
+        EngineError::Unreachable {
+            host: self.host.clone(),
+        }
     }
 
     /// The connection looks for names without a schema only in this one, besides the server's own.
@@ -115,10 +130,7 @@ impl Connector {
     }
 
     async fn connect(&self, config: &Config) -> Result<Connection, EngineError> {
-        let (client, connection) = config
-            .connect(self.tls.clone())
-            .await
-            .map_err(|error| while_starting_up(&error, (&self.host, config)))?;
+        let (server_address, (client, connection)) = self.reach(config).await?;
         let server = server_info(&connection);
         let (sender, notices) = mpsc::channel(NOTICE_BUFFER);
         let mut link = Link {
@@ -127,6 +139,8 @@ impl Connector {
             canceller: Canceller {
                 token: client.cancel_token(),
                 tls: self.tls.clone(),
+                host: self.host.clone(),
+                server: server_address,
             },
             driver: Some(tokio::spawn(drive(connection, sender))),
         };
@@ -138,6 +152,21 @@ impl Connector {
             server,
             link,
         })
+    }
+
+    /// The driver would try them all by itself, but not tell which one a cancel has to go to.
+    async fn reach(&self, config: &Config) -> Result<(SocketAddr, SignedIn), EngineError> {
+        let addresses = lookup_host(&self.dial).await;
+        let mut failure = self.unreachable();
+        for address in addresses.or(Err(self.unreachable()))? {
+            let mut config = config.clone();
+            config.hostaddr(address.ip()).port(address.port());
+            match config.connect(self.tls.clone()).await {
+                Ok(signed_in) => return Ok((address, signed_in)),
+                Err(error) => failure = while_starting_up(&error, (&self.host, &config)),
+            }
+        }
+        Err(failure)
     }
 }
 
@@ -182,7 +211,7 @@ impl Connection {
         let driver = self.link.driver.as_ref().map(JoinHandle::abort_handle);
         let stopped = async {
             // Without the cancel, the statement runs until it ends by itself.
-            self.link.cancel_statement().await.unwrap_or(());
+            drop(self.link.canceller.send().await);
             self.close().await;
         };
         if timeout(CONNECT_TIMEOUT, stopped).await.is_err()
@@ -190,15 +219,6 @@ impl Connection {
         {
             driver.abort();
         }
-    }
-}
-
-impl Canceller {
-    async fn cancel(&self) -> Result<(), PostgresError> {
-        timeout(CONNECT_TIMEOUT, self.token.cancel_query(self.tls.clone()))
-            .await
-            .or(Err(PostgresError::Unresponsive))?
-            .map_err(PostgresError::Server)
     }
 }
 
@@ -252,16 +272,11 @@ fn configure(request: &ConnectRequest, endpoint: &HostPort) -> Config {
     let mut config = Config::new();
     config
         .host(&endpoint.host)
-        .port(request.dial.map_or(endpoint.port, |dial| dial.port()))
         .application_name(&request.application_name)
         .ssl_mode(match request.connection.tls {
             Tls::Off => SslMode::Disable,
             Tls::Unverified | Tls::Verified { .. } => SslMode::Require,
         });
-    // `host` stays the real name, because that is what TLS checks.
-    if let Some(dial) = request.dial {
-        config.hostaddr(dial.ip());
-    }
     if let Some(user) = &target.user {
         config.user(user);
     }
