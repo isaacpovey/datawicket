@@ -254,6 +254,52 @@ fn stops_a_write_that_was_sent(production: &mut Production) {
     assert_eq!(production.statuses(), ["sent", "open"]);
 }
 
+/// Both tabs share a session, which ends when one of them loses its connection.
+fn a_commit_does_not_seem_to_work_after_the_rollback(version: &str, cx: &mut TestAppContext) {
+    let runtime = Runtime::new().unwrap();
+    // Dropping the container needs it.
+    let _entered = runtime.enter();
+    let server = runtime.block_on(Server::start(version));
+    runtime.block_on(server.execute(ORDERS));
+    let engine: Arc<dyn Engine> = Arc::new(PostgresEngine::default());
+    let world = World::with_engine(
+        vec![server.connection()],
+        (Arc::new(FakeDatabase::default()), engine),
+    );
+    let mut open = open(&world, "begin; delete from orders", cx);
+    let mut other = open.another_tab("select pg_terminate_backend(pg_backend_pid())");
+    let run = |open: &mut Open| {
+        open.console.update_in(open.cx, |console, window, cx| {
+            console.run(Scope::Everything, (window, cx));
+        });
+        open.wait_for_end();
+        open.has_problem()
+    };
+    assert!(!run(&mut open));
+    std::mem::swap(&mut open.console, &mut other);
+    assert!(run(&mut open), "its own connection was lost");
+    open.write("select 1");
+    assert!(!run(&mut open), "the loss was on screen");
+    std::mem::swap(&mut open.console, &mut other);
+    open.write("commit");
+    assert!(run(&mut open), "there is nothing left to commit");
+    assert!(!run(&mut open), "it was told");
+    let ids = runtime.block_on(server.texts("select id::text from orders order by id"));
+    assert_eq!(ids, ["1", "2"]);
+}
+
+#[gpui::test]
+#[cfg_attr(not(feature = "integration"), ignore = "it starts a container")]
+fn a_commit_does_not_seem_to_work_after_the_rollback_on_postgres_14(cx: &mut TestAppContext) {
+    a_commit_does_not_seem_to_work_after_the_rollback("14", cx);
+}
+
+#[gpui::test]
+#[cfg_attr(not(feature = "integration"), ignore = "it starts a container")]
+fn a_commit_does_not_seem_to_work_after_the_rollback_on_postgres_18(cx: &mut TestAppContext) {
+    a_commit_does_not_seem_to_work_after_the_rollback("18", cx);
+}
+
 #[gpui::test]
 #[cfg_attr(not(feature = "integration"), ignore = "it starts a container")]
 fn changes_on_production_need_a_yes_on_postgres_14(cx: &mut TestAppContext) {

@@ -210,17 +210,7 @@ fn a_yes_for_one_server_is_not_a_yes_for_another(cx: &mut TestAppContext) {
 fn writes_allowed_in_one_tab_are_not_allowed_in_another(cx: &mut TestAppContext) {
     let world = World::new(&[Environment::Production]);
     let mut first = open(&world, "update orders", cx);
-    let services = first
-        .console
-        .read_with(first.cx, |console, _| console.services.clone());
-    let saved = SavedTab {
-        connection: Some(world.connections[0].id),
-        text: "update orders".into(),
-        ..SavedTab::new(TabKind::Console)
-    };
-    let second = first
-        .cx
-        .update(|window, cx| cx.new(|cx| Console::new(&saved, services, (window, cx))));
+    let second = first.another_tab("update orders");
     first.toggle_access();
     second.update_in(first.cx, |console, window, cx| {
         assert_eq!(console.access(), Some(Access::ReadOnly));

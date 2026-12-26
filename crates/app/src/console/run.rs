@@ -318,16 +318,18 @@ impl Console {
     ) {
         let waiting = self.work.take().and_then(Work::into_next);
         self.refresh_names(cx);
-        let next = match ended {
+        let (lost_transaction, next) = match ended {
             Ok((ran, write)) => self.finish((&ran, write, waiting), cx),
-            Err(NotRun::Declined) => waiting,
-            Err(NotRun::Problem(problem)) => {
-                self.say(problem);
-                waiting
-            }
+            Err(NotRun::Declined) => (false, waiting),
+            Err(NotRun::Problem(problem)) => (self.say(problem), waiting),
         };
-        if let Some(next) = next {
-            self.run_asked(next, (window, cx));
+        match next {
+            // It can be the commit, and starting it would hide the news.
+            Some(_) if lost_transaction => {
+                self.problem = self.problem.take().map(Problem::and_next_did_not_start);
+            }
+            Some(next) => self.run_asked(next, (window, cx)),
+            None => {}
         }
         cx.notify();
     }
@@ -341,12 +343,13 @@ impl Console {
     }
 
     /// Gives back the run that waited if it may start. After a change it may not: it could change
-    /// the same data again, and only the person can see what the first one did.
+    /// the same data again, and only the person can see what the first one did. Also gives what
+    /// [`Self::tell`] does.
     fn finish(
         &mut self,
         (ran, write, mut waiting): (&Ran, Option<Write>, Option<Asked>),
         cx: &mut Context<Self>,
-    ) -> Option<Asked> {
+    ) -> (bool, Option<Asked>) {
         let shown = self.shown_run(ran, cx);
         let ending = shown.results.end();
         let may_have_changed =
@@ -363,14 +366,14 @@ impl Console {
             write.settle();
         }
         let refused = held_up.map(|_| Problem::next_did_not_start(&ending));
-        self.show_ending((ran, ending), cx);
+        let lost_transaction = self.show_ending((ran, ending), cx);
         if refused.is_some() {
             self.problem = refused;
         }
-        waiting
+        (lost_transaction, waiting)
     }
 
-    fn show_ending(&mut self, (ran, ending): (&Ran, Ending), cx: &mut Context<Self>) {
+    fn show_ending(&mut self, (ran, ending): (&Ran, Ending), cx: &mut Context<Self>) -> bool {
         let error = match ending {
             Ending::Finished(_) | Ending::Cancelled => None,
             Ending::Failed(error) => Some(error),
@@ -381,6 +384,7 @@ impl Console {
             true => problem,
             false => self.with_what_is_open(problem),
         });
+        let lost_transaction = said.as_ref().is_some_and(|said| self.tell(said));
         let shown = self.shown_run(ran, cx);
         shown.finished = Some(Instant::now());
         if let Some(script) = &shown.script {
@@ -395,6 +399,7 @@ impl Console {
             self.underline_failed((&error, ran, &problem.message), cx);
         }
         self.redraw_in_a_minute(cx);
+        lost_transaction
     }
 
     /// "Ran just now" does not stay true.

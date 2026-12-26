@@ -18,7 +18,8 @@ use tokio_util::{
 use super::{
     Clock, Owner, SessionKey,
     data_change::DataChange,
-    usage::{InUse, TabMark, Usage},
+    tabs::Tab,
+    usage::{InUse, Usage},
 };
 
 /// The engine has a buffer of its own. This one only has to exist.
@@ -130,7 +131,7 @@ impl Run {
     }
 
     async fn hand_over(&self, request: RunRequest) -> Accepted {
-        let using = self.usage.begin()?;
+        let using = self.usage.begin_in(request.tab)?;
         let cancel = request.cancel.clone();
         let accepted = tokio::select! {
             biased;
@@ -192,7 +193,7 @@ struct Relay {
     cancel: CancellationToken,
     /// What the engine sees. Also cancelled when nobody wants the rest of the run.
     stop: CancellationToken,
-    tab: Arc<TabMark>,
+    tab: Tab,
     read_only: bool,
     connection: ConnectionId,
     data_changes: broadcast::Sender<ConnectionId>,
@@ -246,12 +247,17 @@ impl Relay {
         let rows = u64::try_from(event.rows()).unwrap_or(u64::MAX);
         self.rows = self.rows.saturating_add(rows);
         // Everything that can open a transaction has this risk, and so has ending one, so only
-        // closing the tab proves that none is open.
-        if let RunEvent::Started { operation, .. } = event
+        // closing the tab proves that none is open. A tab without a server connection of its own
+        // has none.
+        if let RunEvent::Started {
+            operation,
+            on: Some(_),
+            ..
+        } = event
             && operation.risk == Risk::High
             && !self.read_only
         {
-            self.tab.set();
+            self.tab.mark();
         }
         if let RunEvent::Started { operation, .. } = event
             && !operation.is_plain_read()

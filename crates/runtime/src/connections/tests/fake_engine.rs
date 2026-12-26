@@ -14,7 +14,7 @@ use async_trait::async_trait;
 use datawicket_core::{
     browse::{BrowseRequest, CountRequest, FilterRequest, Page},
     catalog::{CatalogObject, CompletionData, ObjectDetail, ObjectRef},
-    connection::{Connection, EngineId, RouteKind, SignIn, SignInKind, TabId},
+    connection::{Connection, EngineId, RouteKind, ServerConnectionId, SignIn, SignInKind, TabId},
     edit::{PlannedEdit, RowEdit},
     engine::{
         ConnectRequest, DatabaseChoice, EditRequest, Engine, EngineDescriptor, EngineError,
@@ -215,7 +215,7 @@ fn operation(source: &str) -> Operation {
         summary: source.to_owned(),
         source: source.to_owned(),
         risk: match source {
-            "begin" => Risk::High,
+            "begin" | "script" => Risk::High,
             "change" | "change and wait" => Risk::Change,
             _ => Risk::Read,
         },
@@ -228,7 +228,8 @@ fn started((index, source): (usize, &str)) -> RunEvent {
     RunEvent::Started {
         index,
         operation: operation(source),
-        on: None,
+        // Engines without a server connection for each tab have no id for it.
+        on: (source != "script").then(ServerConnectionId::generate),
     }
 }
 

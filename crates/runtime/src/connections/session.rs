@@ -90,7 +90,13 @@ impl Session for OwnedSession {
     }
 
     async fn prepare(&self, request: PrepareRequest<'_>) -> Result<Prepared, EngineError> {
-        self.using(self.session.prepare(request)).await
+        let using = match &request.place {
+            Some(place) => self.usage.begin_in(place.tab)?,
+            None => self.usage.begin()?,
+        };
+        let outcome = self.session.prepare(request).await;
+        using.finish(&outcome);
+        outcome
     }
 
     /// Every failure arrives as `Finished`, so that it is in the history by then.

@@ -14,6 +14,7 @@ mod run;
 mod session;
 mod slots;
 mod state;
+mod tabs;
 #[cfg(test)]
 pub(crate) mod tests;
 mod tunnels;
@@ -23,7 +24,7 @@ use std::sync::Arc;
 
 use datawicket_aws::AwsProfiles;
 use datawicket_core::{
-    connection::{Connection, ConnectionId},
+    connection::{Connection, ConnectionId, TabId},
     engine::Session,
 };
 use datawicket_secrets::Secrets;
@@ -171,6 +172,21 @@ impl Connections {
     /// runs it. Edits of rows count too, and changes from outside the app do not.
     pub fn data_changes(&self) -> broadcast::Receiver<ConnectionId> {
         self.manager.log.data_changes.subscribe()
+    }
+
+    /// Whether closing the tab, or ending its session, may roll back a transaction. Also true when
+    /// that has happened and nobody was told.
+    pub fn may_have_a_transaction(&self, (key, tab): (SessionKey, TabId)) -> bool {
+        self.manager.slots.marks(key).has(tab)
+    }
+
+    /// For whoever shows a person that the tab's server connection is gone. Until then, every run
+    /// and question of a tab that may have had a transaction there fails with
+    /// [`EngineError::Reconnected`]. Gives back whether this was such a tab.
+    ///
+    /// [`EngineError::Reconnected`]: datawicket_core::engine::EngineError::Reconnected
+    pub fn was_told(&self, tab: (SessionKey, TabId)) -> bool {
+        self.manager.slots.was_told(tab)
     }
 
     /// Cancels what runs in it. Does nothing when it is not open.

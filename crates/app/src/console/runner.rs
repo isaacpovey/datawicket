@@ -26,6 +26,7 @@ const UPDATE_BUFFER: usize = 16;
 pub struct Runner {
     /// The user name on the server, once a run has got that far.
     pub user: watch::Receiver<Option<String>>,
+    pub tab: TabId,
     jobs: mpsc::UnboundedSender<Job>,
     alive: CancellationToken,
     _end: DropGuard,
@@ -75,11 +76,12 @@ impl Runner {
         let (jobs, waiting) = mpsc::unbounded_channel();
         let alive = services.workers.cancellation();
         let (user_name, user) = watch::channel(None);
+        let tab = TabId::generate();
         let worker = Worker {
             connections: services.connections.clone(),
             saved: services.saved.store.clone(),
             connection,
-            tab: TabId::generate(),
+            tab,
             session: None,
             writes,
             alive: alive.clone(),
@@ -90,6 +92,7 @@ impl Runner {
             .start(&services.bridge, worker.work(waiting));
         Self {
             user,
+            tab,
             jobs,
             _end: alive.clone().drop_guard(),
             alive,

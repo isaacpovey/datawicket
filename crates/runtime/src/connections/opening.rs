@@ -114,11 +114,12 @@ impl Opening {
     }
 
     async fn keep(&self, opened: Opened) -> Result<Arc<OwnedSession>, ConnectionError> {
+        let clock = Arc::clone(&self.manager.log.clock);
         let session = Arc::new(OwnedSession {
             key: self.id.key,
             session: opened.session,
             default_database: opened.default_database,
-            usage: Arc::new(Usage::new(Arc::clone(&self.manager.log.clock))),
+            usage: Arc::new(Usage::new((clock, self.manager.slots.tabs(self.id)))),
             log: self.manager.log.clone(),
         });
         if self.manager.slots.open(self.id, &session).is_err() {

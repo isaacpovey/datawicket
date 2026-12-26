@@ -12,6 +12,10 @@ const MESSAGE_CHARACTERS: usize = 2_000;
 const MAY_HAVE_FINISHED: &str =
     "It is not known whether the database finished this. The next run connects again.";
 
+/// Nobody knows whether a transaction was open.
+const MAY_BE_GONE: &str = "An open transaction may have been rolled back, and temporary tables and \
+    “set” values may be gone.";
+
 /// Why there is no result, in words for the person who asked for it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Problem {
@@ -20,6 +24,8 @@ pub struct Problem {
     pub severity: Severity,
     /// The AWS profile that has to be signed in to first.
     pub expired_profile: Option<String>,
+    /// Whoever reads this knows that a transaction of the tab may be gone.
+    pub is_connection_gone: bool,
 }
 
 impl Problem {
@@ -48,7 +54,19 @@ impl Problem {
     pub fn rows_left_behind() -> Self {
         Self::needs_attention(
             "Nothing was exported",
-            "The server connection that these rows came from is gone. Run it again first.",
+            format!(
+                "The server connection that these rows came from is gone. {MAY_BE_GONE} Run it \
+                 again first."
+            ),
+        )
+        .after_a_loss()
+    }
+
+    /// Because the settings were changed while nothing ran.
+    pub fn transaction_left() -> Self {
+        Self::needs_attention(
+            "The connection was changed",
+            format!("This tab gets another server connection now. {MAY_BE_GONE}"),
         )
     }
 
@@ -57,6 +75,10 @@ impl Problem {
             "The run was stopped",
             "The settings of this connection were changed. Look at them before you run it again.",
         )
+    }
+
+    pub fn and_transaction_left(self) -> Self {
+        self.adding(MAY_BE_GONE)
     }
 
     pub(super) fn place_changed(place: Place) -> Self {
@@ -102,6 +124,11 @@ impl Problem {
             }
             Ending::Finished(_) | Ending::Cancelled => refused,
         }
+    }
+
+    /// Whatever waited was meant for the connection that is gone.
+    pub fn and_next_did_not_start(self) -> Self {
+        self.adding("The run that waited for it did not start.")
     }
 
     /// The worker behind the tab stopped without an answer.
@@ -185,6 +212,13 @@ impl Problem {
         }
     }
 
+    fn after_a_loss(self) -> Self {
+        Self {
+            is_connection_gone: true,
+            ..self
+        }
+    }
+
     fn titled(self, title: &'static str) -> Self {
         Self {
             title: title.into(),
@@ -198,6 +232,7 @@ impl Problem {
             message: message.into(),
             severity: Severity::Failed,
             expired_profile: None,
+            is_connection_gone: false,
         }
     }
 
@@ -225,12 +260,17 @@ fn of_engine(error: &EngineError) -> Problem {
             Problem::failed("The run failed", cut(message) + &code)
         }
         EngineError::AwsSessionExpired { profile } => Problem::session_expired(profile),
-        EngineError::Lost => Problem::failed("The connection was lost", MAY_HAVE_FINISHED),
+        EngineError::Lost => {
+            Problem::failed("The connection was lost", MAY_HAVE_FINISHED).after_a_loss()
+        }
         EngineError::Reconnected => Problem::needs_attention(
             "Nothing was run",
-            "The server connection was replaced since the question. An open transaction was \
-             rolled back, and what was set for the session is gone.",
-        ),
+            format!(
+                "This tab has another server connection now. {MAY_BE_GONE} Run it again if it does \
+                 not need them."
+            ),
+        )
+        .after_a_loss(),
         EngineError::StopUnconfirmed(stop) => stop_unconfirmed(*stop),
         EngineError::TimedOut(_) => {
             Problem::failed("The run took too long", sentence(&error.to_string()))
@@ -269,7 +309,7 @@ fn stop_unconfirmed(stop: Stop) -> Problem {
             ),
         ),
     };
-    Problem::failed(title, format!("{reason} {MAY_HAVE_FINISHED}"))
+    Problem::failed(title, format!("{reason} {MAY_HAVE_FINISHED}")).after_a_loss()
 }
 
 fn cut(text: &str) -> String {
