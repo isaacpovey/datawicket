@@ -16,10 +16,7 @@ use datawicket_core::{
         RunRequest, ServerInfo, Session,
     },
 };
-use tokio::{
-    sync::mpsc,
-    time::{Instant, timeout, timeout_at},
-};
+use tokio::time::{Instant, timeout, timeout_at};
 use tokio_postgres::Client;
 
 use crate::{
@@ -34,7 +31,7 @@ use crate::{
     outbox::Channel,
     preview,
     shared::Shared,
-    tab::{Tab, TabRun},
+    tab::Tab,
 };
 
 /// For looking up the names in a source.
@@ -115,13 +112,13 @@ impl PostgresSession {
         Ok(outcome.await?)
     }
 
-    fn runs_of(&self, tab: TabId) -> Result<mpsc::Sender<TabRun>, EngineError> {
+    fn run_in_tab(&self, run: (RunRequest, Channel)) -> Result<RunHandle, EngineError> {
         let mut connections = self.connections();
         let tabs = &mut connections.as_mut().ok_or(EngineError::Lost)?.tabs;
         let tab = tabs
-            .entry(tab)
+            .entry(run.0.tab)
             .or_insert_with(|| Tab::new(Arc::clone(&self.connector)));
-        Ok(tab.runs.clone())
+        tab.run(run)
     }
 
     /// Nothing in here can be left half changed by a panic.
@@ -214,18 +211,7 @@ impl Session for PostgresSession {
     async fn run(&self, request: RunRequest) -> Result<RunHandle, EngineError> {
         stay_in_database(request.database.as_deref())?;
         let channel = Channel::open().await.or(Err(EngineError::Lost))?;
-        let run = TabRun {
-            request,
-            outbox: channel.outbox,
-            finished: channel.finished,
-        };
-        self.runs_of(run.request.tab)?
-            .send(run)
-            .await
-            .or(Err(EngineError::Lost))?;
-        Ok(RunHandle {
-            events: channel.events,
-        })
+        self.run_in_tab((request, channel))
     }
 
     async fn preview(&self, request: PreviewRequest) -> Result<Preview, EngineError> {

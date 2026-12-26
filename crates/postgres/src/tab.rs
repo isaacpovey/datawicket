@@ -1,63 +1,120 @@
 use std::sync::Arc;
 
-use datawicket_core::engine::{EngineError, RunEvent, RunRequest};
-use tokio::{sync::mpsc, task::JoinHandle};
+use datawicket_core::engine::{EngineError, RunEvent, RunHandle, RunRequest};
+use tokio::{
+    sync::{mpsc, oneshot},
+    task::JoinHandle,
+};
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::{
     connection::{Connection, Connector},
-    outbox::{FinishedPlace, Outbox},
+    outbox::{Channel, FinishedPlace},
     reader::Reader,
     run::Run,
 };
 
 /// Owns one server connection, made for the first run. Runs take turns.
 pub(crate) struct Tab {
-    pub runs: mpsc::Sender<TabRun>,
-    closed: DropGuard,
+    queue: mpsc::UnboundedSender<Waiting>,
+    closed: CancellationToken,
+    end: DropGuard,
     task: JoinHandle<()>,
 }
 
-pub(crate) struct TabRun {
-    pub request: RunRequest,
-    pub outbox: Outbox,
-    pub finished: FinishedPlace,
+struct TabRun {
+    request: RunRequest,
+    reader: Reader,
+    finished: FinishedPlace,
+}
+
+/// The place of a run in the queue. The run itself is with [`TabRun::wait`], which can end it
+/// before its turn.
+struct Waiting {
+    call: oneshot::Sender<()>,
+    run: oneshot::Receiver<TabRun>,
 }
 
 impl Tab {
     pub(crate) fn new(connector: Arc<Connector>) -> Self {
-        let (runs, queue) = mpsc::channel(1);
+        let (queue, waiting) = mpsc::unbounded_channel();
         let closed = CancellationToken::new();
-        let worker = Worker {
-            connector,
-            closed: closed.clone(),
-        };
+        let worker = Worker { connector };
         Self {
-            runs,
-            closed: closed.drop_guard(),
-            task: tokio::spawn(worker.serve(queue)),
+            queue,
+            end: closed.clone().drop_guard(),
+            closed,
+            task: tokio::spawn(worker.serve(waiting)),
         }
+    }
+
+    pub(crate) fn run(
+        &self,
+        (request, channel): (RunRequest, Channel),
+    ) -> Result<RunHandle, EngineError> {
+        let run = TabRun {
+            reader: Reader {
+                outbox: channel.outbox,
+                cancel: request.cancel.clone(),
+                tab_closed: self.closed.clone(),
+            },
+            request,
+            finished: channel.finished,
+        };
+        let (call, called) = oneshot::channel();
+        let (hand_over, handed_over) = oneshot::channel();
+        let waiting = Waiting {
+            call,
+            run: handed_over,
+        };
+        self.queue.send(waiting).or(Err(EngineError::Lost))?;
+        tokio::spawn(run.wait((called, hand_over)));
+        Ok(RunHandle {
+            events: channel.events,
+        })
     }
 
     /// Cancels the current run and ends the server connection.
     pub(crate) async fn close(self) {
-        drop(self.closed);
-        drop(self.runs);
+        drop(self.end);
+        drop(self.queue);
         // It can only fail by panicking, which drops the connection too.
         self.task.await.unwrap_or(());
     }
 }
 
+impl TabRun {
+    async fn wait(self, (called, hand_over): (oneshot::Receiver<()>, oneshot::Sender<Self>)) {
+        tokio::select! {
+            biased;
+            () = self.reader.stopped() => {
+                self.finished.send(RunEvent::Finished(Err(EngineError::Cancelled)));
+            }
+            // Handing over fails only when the worker is gone.
+            _ = called => hand_over.send(self).unwrap_or(()),
+        }
+    }
+}
+
+impl Waiting {
+    /// `None` when the run has ended already.
+    async fn take_turn(self) -> Option<TabRun> {
+        self.call.send(()).ok()?;
+        self.run.await.ok()
+    }
+}
+
 struct Worker {
     connector: Arc<Connector>,
-    closed: CancellationToken,
 }
 
 impl Worker {
-    async fn serve(self, mut queue: mpsc::Receiver<TabRun>) {
+    async fn serve(self, mut queue: mpsc::UnboundedReceiver<Waiting>) {
         let mut connection = None;
-        while let Some(run) = queue.recv().await {
-            connection = self.perform(run, connection).await;
+        while let Some(waiting) = queue.recv().await {
+            if let Some(run) = waiting.take_turn().await {
+                connection = self.perform(run, connection).await;
+            }
         }
         if let Some(connection) = connection {
             connection.close().await;
@@ -66,11 +123,11 @@ impl Worker {
 
     /// Gives the connection back if it can be used again.
     async fn perform(&self, run: TabRun, connection: Option<Connection>) -> Option<Connection> {
-        let reader = Reader {
-            outbox: run.outbox,
-            cancel: run.request.cancel.clone(),
-            tab_closed: self.closed.clone(),
-        };
+        let TabRun {
+            request,
+            reader,
+            finished,
+        } = run;
         let connected = match connection {
             Some(connection) => Ok(connection),
             None => tokio::select! {
@@ -81,13 +138,12 @@ impl Worker {
         };
         let (connection, outcome) = match connected {
             Ok(mut connection) => {
-                let request = run.request;
                 let outcome = Run { request, reader }.on(&mut connection).await;
                 (Some(connection), outcome)
             }
             Err(error) => (None, Err(error)),
         };
-        run.finished.send(RunEvent::Finished(outcome));
+        finished.send(RunEvent::Finished(outcome));
         connection.filter(|connection| !connection.link.is_cut())
     }
 }
