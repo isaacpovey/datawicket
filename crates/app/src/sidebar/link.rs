@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use datawicket_core::connection::ConnectionId;
+use datawicket_core::connection::{Connection, ConnectionId};
 use datawicket_runtime::{ConnectionState, Owner, SessionKey, Step};
 use gpui::{Context, SharedString, Task};
 use tokio::sync::watch;
@@ -10,6 +10,7 @@ use crate::console::{SHOWN_AFTER, sentence};
 
 /// What the sidebar follows of one saved connection.
 pub struct Link {
+    pub connection: Connection,
     state: watch::Receiver<ConnectionState>,
     /// `None` while the connection is folded up.
     pub contents: Option<Contents>,
@@ -56,9 +57,13 @@ pub enum Status {
 }
 
 impl Link {
-    pub fn new(state: watch::Receiver<ConnectionState>, cx: &Context<Sidebar>) -> Self {
+    pub fn new(
+        (connection, state): (Connection, watch::Receiver<ConnectionState>),
+        cx: &Context<Sidebar>,
+    ) -> Self {
         let mut changes = state.clone();
         Self {
+            connection,
             state,
             contents: None,
             asked: None,

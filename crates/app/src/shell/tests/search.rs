@@ -215,7 +215,7 @@ impl Opened<'_> {
     }
 
     /// Saves other settings, as the form does.
-    fn edit(&mut self, id: ConnectionId, edit: impl FnOnce(&mut Connection)) {
+    pub fn edit(&mut self, id: ConnectionId, edit: impl FnOnce(&mut Connection)) {
         let update = async {
             let before = self.saved.store.load(id).await.unwrap();
             let mut now = before.clone();

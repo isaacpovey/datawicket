@@ -175,6 +175,38 @@ fn a_list_that_cannot_be_refreshed_stays_and_its_connection_says_why(cx: &mut Te
 }
 
 #[gpui::test]
+fn a_list_stays_when_its_connection_cannot_be_opened_again(cx: &mut TestAppContext) {
+    let (mut it, orders) = open_with(&["carts", "customers"], cx);
+    let before = it.rows().len();
+    *it.database.catalog_fails.lock().unwrap() = Some(EngineError::Lost);
+    it.run_on(orders, "call rename_carts");
+    it.wait_for(|it| matches!(it.statuses()[0], Status::Failed(_)), &true);
+    *it.database.refuses.lock().unwrap() = Some(EngineError::SignInRefused);
+    let connects = *it.database.connects.lock().unwrap();
+    it.cx.simulate_keystrokes("cmd-0 up up enter");
+    it.wait_for(|it| *it.database.connects.lock().unwrap(), &(connects + 1));
+    it.wait_for(|it| matches!(it.statuses()[0], Status::Failed(_)), &true);
+    it.cx.run_until_parked();
+    assert_eq!(it.rows().len(), before);
+}
+
+#[gpui::test]
+fn the_tables_of_another_database_go_when_a_connection_is_edited(cx: &mut TestAppContext) {
+    let (mut it, orders) = open_with(&["carts", "customers"], cx);
+    it.edit(orders, |orders| orders.name = "sales".to_owned());
+    it.wait_for(|it| it.rows()[1].clone(), &"  sales".to_owned());
+    assert_eq!(it.rows()[2], "  - carts");
+
+    let refused = EngineError::Unsupported("tables".to_owned());
+    *it.database.catalog_fails.lock().unwrap() = Some(refused);
+    it.edit(orders, |orders| {
+        orders.target.database = Some("archive".to_owned());
+    });
+    it.wait_for(|it| it.rows()[2].starts_with("  (Failed"), &true);
+    assert_eq!(it.rows().len(), 4);
+}
+
+#[gpui::test]
 fn a_first_list_that_fails_says_why_in_its_place(cx: &mut TestAppContext) {
     let mut it = open("activity", cx);
     let refused = EngineError::Unsupported("tables".to_owned());

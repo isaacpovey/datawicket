@@ -12,10 +12,8 @@ use crate::console::sentence;
 
 pub enum Listing {
     Finished(Contents),
-    /// The state of the connection says why.
-    NotOpened,
-    /// While it was listed again.
-    ClosedMeanwhile,
+    /// The connection is not open. Its state says why.
+    NotOpen,
 }
 
 impl Sidebar {
@@ -43,8 +41,7 @@ impl Sidebar {
         let before = link.contents.take();
         link.contents = match listing {
             Listing::Finished(contents) => Some(contents.instead_of(before)),
-            Listing::NotOpened => None,
-            Listing::ClosedMeanwhile => before.filter(|it| *it != Contents::Loading),
+            Listing::NotOpen => before.filter(|it| *it != Contents::Loading),
         };
         let work = link.work.take();
         self.state_changed(cx);
@@ -71,7 +68,7 @@ pub fn follow_listing(
 /// Opens the connection if needed.
 pub async fn list(connections: Connections, connection: ConnectionId) -> Listing {
     let Ok(session) = connections.open(person(connection)).await else {
-        return Listing::NotOpened;
+        return Listing::NotOpen;
     };
     Listing::Finished(match session.catalog().await {
         Ok(catalog) => Contents::Listed(objects(&catalog)),
@@ -83,7 +80,7 @@ pub async fn list(connections: Connections, connection: ConnectionId) -> Listing
 async fn list_again(connections: Connections, connection: ConnectionId) -> Listing {
     match catalog_if_open(connections, connection).await {
         Ok(Some(catalog)) => Listing::Finished(Contents::Listed(objects(&catalog))),
-        Ok(None) | Err(ConnectionError::Engine(EngineError::Lost)) => Listing::ClosedMeanwhile,
+        Ok(None) | Err(ConnectionError::Engine(EngineError::Lost)) => Listing::NotOpen,
         Err(error) => Listing::Finished(failed(&error)),
     }
 }
@@ -119,7 +116,7 @@ mod tests {
         // It starts once somebody waits for it.
         let listing = list_again(connections.clone(), shop);
         connections.close(person(shop));
-        assert!(matches!(world.block_on(listing), Listing::ClosedMeanwhile));
+        assert!(matches!(world.block_on(listing), Listing::NotOpen));
         assert_eq!(*world.database.connects.lock().unwrap(), 1);
     }
 }

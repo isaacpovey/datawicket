@@ -226,7 +226,7 @@ impl KnownNames {
 }
 
 /// Whether what is in one is also in the other.
-fn has_same_names(one: &Connection, other: &Connection) -> bool {
+pub fn has_same_names(one: &Connection, other: &Connection) -> bool {
     // Another tunnel can lead to another server with the same address.
     one.engine == other.engine && one.target == other.target && one.route == other.route
 }

@@ -55,7 +55,7 @@ use self::{
 use crate::{
     connection_form::Subject,
     console::SHOWN_AFTER,
-    palette::{OpenAs, SchemaChanged},
+    palette::{OpenAs, SchemaChanged, has_same_names},
     saved_tree::SavedTree,
     services::Services,
     shell::Page,
@@ -218,13 +218,28 @@ impl Sidebar {
     }
 
     fn follow_known(&mut self, cx: &mut Context<Self>) {
-        let known: BTreeSet<_> = self.saved(cx).connections.iter().map(|it| it.id).collect();
-        self.links.retain(|id, _| known.contains(id));
-        for id in known {
-            let connections = &self.services.connections;
-            self.links
-                .entry(id)
-                .or_insert_with(|| Link::new(connections.state(person(id)), cx));
+        let known: BTreeMap<_, _> = self
+            .saved(cx)
+            .connections
+            .iter()
+            .map(|it| (it.id, it.saved.clone()))
+            .collect();
+        self.links.retain(|id, _| known.contains_key(id));
+        let mut to_list = vec![];
+        for (id, connection) in known {
+            let before = self.links.get(&id);
+            if before.is_some_and(|link| has_same_names(&link.connection, &connection)) {
+                continue;
+            }
+            // What was listed is in another database.
+            if before.is_some_and(|link| link.contents.is_some()) {
+                to_list.push(id);
+            }
+            let state = self.services.connections.state(person(id));
+            self.links.insert(id, Link::new((connection, state), cx));
+        }
+        for id in to_list {
+            self.open(id, cx);
         }
         self.state_changed(cx);
     }
