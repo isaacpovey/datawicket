@@ -9,7 +9,10 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    ConnectionError, ConnectionState, SessionKey, Step, session::OwnedSession, state::Ending,
+    ConnectionError, ConnectionState, SessionKey, Step,
+    session::OwnedSession,
+    state::Ending,
+    tabs::{Marks, Tabs},
     usage::Readiness,
 };
 
@@ -35,6 +38,7 @@ struct Slot {
     current: Option<Current>,
     open_edits: usize,
     closes: u64,
+    marks: Marks,
 }
 
 /// One attempt and the session it leads to. Whatever comes after it has another number, so an
@@ -190,6 +194,17 @@ impl Slots {
         self.table().slots.entry(key).or_default().state.subscribe()
     }
 
+    pub(super) fn marks(&self, key: SessionKey) -> Marks {
+        self.table().slots.entry(key).or_default().marks.clone()
+    }
+
+    pub(super) fn tabs(&self, id: AttemptId) -> Tabs {
+        Tabs {
+            marks: self.marks(id.key),
+            session: id.number,
+        }
+    }
+
     pub(super) fn open_edits(&self, key: SessionKey) -> usize {
         self.table()
             .slots
@@ -232,6 +247,7 @@ impl Default for Slot {
             current: None,
             open_edits: 0,
             closes: 0,
+            marks: Marks::default(),
         }
     }
 }

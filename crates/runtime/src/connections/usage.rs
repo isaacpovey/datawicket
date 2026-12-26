@@ -1,9 +1,5 @@
 use std::{
-    collections::HashMap,
-    sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
@@ -11,7 +7,11 @@ use datawicket_core::{connection::TabId, engine::EngineError};
 use time::OffsetDateTime;
 use tokio::{sync::SetOnce, time::Instant};
 
-use super::{Clock, state::Ending};
+use super::{
+    Clock,
+    state::Ending,
+    tabs::{Tab, Tabs},
+};
 
 pub(super) const IDLE_LIMIT: Duration = Duration::from_secs(15 * 60);
 /// More than a clock correction. A shorter sleep does not break a connection.
@@ -26,14 +26,10 @@ pub(super) struct Usage {
 
 struct Record {
     in_progress: usize,
-    tabs: HashMap<TabId, Arc<TabMark>>,
+    tabs: Tabs,
     last_use: Moment,
     last_answer: Moment,
 }
-
-/// Whether a tab may have a transaction open. The engines cannot say, so this errs on that side.
-#[derive(Default)]
-pub(super) struct TabMark(AtomicBool);
 
 /// `Instant` stands still while the Mac sleeps and the time of day does not, so together they
 /// tell how long it slept.
@@ -52,13 +48,13 @@ pub(super) enum Readiness {
 }
 
 impl Usage {
-    pub(super) fn new(clock: Arc<dyn Clock>) -> Self {
+    pub(super) fn new((clock, tabs): (Arc<dyn Clock>, Tabs)) -> Self {
         let now = Moment::now(clock.as_ref());
         Self {
             clock,
             record: Mutex::new(Record {
                 in_progress: 0,
-                tabs: HashMap::new(),
+                tabs,
                 last_use: now,
                 last_answer: now,
             }),
@@ -105,7 +101,20 @@ impl Usage {
         record.last_use = now;
         Ok(InUse {
             usage: Arc::clone(self),
+            tab: None,
         })
+    }
+
+    /// For what a tab asks. It is refused once if a transaction that it may have had is gone with
+    /// an earlier session, and it did not hear so.
+    pub(super) fn begin_in(self: &Arc<Self>, tab: TabId) -> Result<InUse, EngineError> {
+        let tab = self.tab(tab);
+        let mut using = self.begin().inspect_err(|_| tab.clear())?;
+        if tab.takes_mark_of_an_earlier_session() {
+            return Err(EngineError::Reconnected);
+        }
+        using.tab = Some(tab);
+        Ok(using)
     }
 
     pub(super) fn touch(&self) {
@@ -113,16 +122,14 @@ impl Usage {
         self.record().last_use = now;
     }
 
-    /// Runs keep the mark they started with, so one that was cut short by closing its tab cannot
-    /// mark the tab again.
-    pub(super) fn tab(&self, tab: TabId) -> Arc<TabMark> {
-        Arc::clone(self.record().tabs.entry(tab).or_default())
+    pub(super) fn tab(&self, tab: TabId) -> Tab {
+        self.record().tabs.get(tab)
     }
 
     pub(super) fn tab_closed(&self, tab: TabId) {
         let now = self.now();
         let mut record = self.record();
-        record.tabs.remove(&tab);
+        record.tabs.closed(tab);
         record.last_use = now;
     }
 
@@ -149,20 +156,10 @@ impl Usage {
     }
 }
 
-impl TabMark {
-    pub(super) fn set(&self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-
-    fn may_hold_a_transaction(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
-    }
-}
-
 impl Record {
     /// While something keeps it open, the whole limit is left.
     fn idle_time_left(&self, now: Moment, open_edits: usize) -> Duration {
-        let in_transaction = self.tabs.values().any(|tab| tab.may_hold_a_transaction());
+        let in_transaction = self.tabs.may_have_a_transaction();
         match (self.in_progress, open_edits, in_transaction) {
             (0, 0, false) => IDLE_LIMIT.saturating_sub(now.since(self.last_use)),
             _ => IDLE_LIMIT,
@@ -194,6 +191,8 @@ impl Moment {
 /// Keeps a session from counting as idle.
 pub(super) struct InUse {
     usage: Arc<Usage>,
+    /// Who hears how it ended.
+    tab: Option<Tab>,
 }
 
 impl InUse {
@@ -202,6 +201,9 @@ impl InUse {
             Ok(_) => self.usage.record().last_answer = self.usage.now(),
             Err(EngineError::Lost | EngineError::StopUnconfirmed(_)) => {
                 self.usage.end(Ending::Lost);
+                if let Some(tab) = &self.tab {
+                    tab.clear();
+                }
             }
             Err(_) => {}
         }

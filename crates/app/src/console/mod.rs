@@ -349,6 +349,10 @@ impl Console {
                 let changed = Problem::connection_changed();
                 // The run can have ended because of this change before it was known here
                 let was_stopped = self.work.is_some() || self.problem.as_ref() == Some(&changed);
+                let left = Problem::transaction_left();
+                let tab = (session_key(&link.connection), link.runner.tab);
+                let had_transaction = self.services.connections.may_have_a_transaction(tab)
+                    || self.problem.as_ref() == Some(&left);
                 self.clear(cx);
                 self.connect_to((id, (None, None)), cx);
                 cx.emit(ContentChanged);
@@ -356,6 +360,8 @@ impl Console {
                 let is_worth_saying = was_stopped || self.writes.may_still_happen();
                 if is_worth_saying {
                     self.say(changed);
+                } else if had_transaction {
+                    self.say(left);
                 }
             }
             None => {

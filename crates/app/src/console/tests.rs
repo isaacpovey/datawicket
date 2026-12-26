@@ -1,6 +1,7 @@
 mod access;
 mod aws;
 mod fields;
+mod left_behind;
 mod on_mongo;
 mod on_postgres;
 mod run_again;
@@ -60,6 +61,20 @@ fn open<'a>(world: &'a World, text: &str, cx: &'a mut TestAppContext) -> Open<'a
 }
 
 impl Open<'_> {
+    /// On the same connection.
+    fn another_tab(&mut self, text: &str) -> Entity<Console> {
+        let services = self
+            .console
+            .read_with(self.cx, |console, _| console.services.clone());
+        let saved = SavedTab {
+            connection: Some(self.world.connections[0].id),
+            text: text.into(),
+            ..SavedTab::new(TabKind::Console)
+        };
+        self.cx
+            .update(|window, cx| cx.new(|cx| Console::new(&saved, services, (window, cx))))
+    }
+
     fn is_working(&mut self) -> bool {
         self.console
             .read_with(self.cx, |console, _| console.work.is_some())

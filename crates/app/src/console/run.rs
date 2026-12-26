@@ -341,7 +341,8 @@ impl Console {
     }
 
     /// Gives back the run that waited if it may start. After a change it may not: it could change
-    /// the same data again, and only the person can see what the first one did.
+    /// the same data again, and only the person can see what the first one did. Nor may it after
+    /// the news that the server connection was replaced, which nobody has read by then.
     fn finish(
         &mut self,
         (ran, write, mut waiting): (&Ran, Option<Write>, Option<Asked>),
@@ -352,6 +353,8 @@ impl Console {
         let may_have_changed =
             shown.may_have_changed || matches!(ending, Ending::Failed(RunError::NoAnswer));
         let held_up = waiting.take_if(|_| may_have_changed);
+        let is_refused = matches!(&ending, Ending::Failed(error) if error.is_reconnected());
+        let waiting = waiting.filter(|_| !is_refused);
         let is_settled = match &ending {
             _ if !may_have_changed => true,
             Ending::Finished(_) => true,

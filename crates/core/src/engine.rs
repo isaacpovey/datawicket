@@ -509,7 +509,8 @@ pub enum EngineError {
     Unsupported(String),
     #[error("the connection was lost")]
     Lost,
-    /// The run was meant for [`RunRequest::on`]. Nothing of it was sent, and the session goes on.
+    /// The run was meant for [`RunRequest::on`], or for a transaction that may have been open in
+    /// the tab when an earlier session ended. Nothing of it was sent, and the session goes on.
     #[error("this tab has another server connection now")]
     Reconnected,
     /// The connection was given up, because the server did not confirm that it stopped. As with
