@@ -1,4 +1,4 @@
-use std::{env::VarError, fmt::Display, io};
+use std::{env::VarError, fmt::Display, io, path::PathBuf};
 
 use datawicket_aws::AwsError;
 use datawicket_core::APP_NAME;
@@ -20,6 +20,12 @@ pub enum AppError {
         "HOME is not your home folder, but your passwords would still be read from your Keychain. Open DataWicket from the Applications folder."
     )]
     OtherHomeFolder,
+    #[error(
+        "The path of your home folder is too long, so {APP_NAME} cannot start. macOS allows 103 bytes for the path of a file it needs there, and this one has {}: {}",
+        .0.as_os_str().len(),
+        .0.display()
+    )]
+    HomePathTooLong(PathBuf),
     #[error("Your user name could not be found.")]
     NoUserName(#[source] VarError),
     #[error("The DataWicket folder in Application Support cannot be used: {0}")]

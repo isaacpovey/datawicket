@@ -3,7 +3,7 @@ use std::{
     io,
     os::unix::{
         fs::{DirBuilderExt, PermissionsExt},
-        net::{UnixListener, UnixStream},
+        net::{SocketAddr, UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
 };
@@ -42,6 +42,10 @@ pub struct OtherCopy {
 /// Claims `folder` for this process, or finds that another copy has it.
 pub fn claim(folder: &Path) -> Result<Claim, AppError> {
     let socket = folder.join(SOCKET_FILE);
+    // Fails only for a path longer than a socket may have. The home folder is the part that varies.
+    if SocketAddr::from_pathname(&socket).is_err() {
+        return Err(AppError::HomePathTooLong(socket));
+    }
     let lock = open_lock(folder).map_err(AppError::Folder)?;
     match lock.try_lock() {
         Ok(()) => Ok(Claim::First(FirstCopy {
@@ -163,6 +167,20 @@ mod tests {
         drop(first(claim(folder.path()).unwrap()));
         assert!(folder.path().join(SOCKET_FILE).exists());
         first(claim(folder.path()).unwrap());
+    }
+
+    #[test]
+    fn a_data_folder_with_a_path_too_long_for_a_socket_is_refused_and_left_alone() {
+        let home = tempfile::tempdir().unwrap();
+        let around = home.path().join("").join(SOCKET_FILE).as_os_str().len();
+        let folder = |socket_bytes: usize| home.path().join("d".repeat(socket_bytes - around - 1));
+
+        first(claim(&folder(103)).unwrap());
+        assert!(matches!(
+            claim(&folder(104)),
+            Err(AppError::HomePathTooLong(socket)) if socket == folder(104).join(SOCKET_FILE)
+        ));
+        assert!(!folder(104).exists());
     }
 
     #[test]
