@@ -2,7 +2,8 @@ use std::ops::Range;
 
 use datawicket_runtime::{PendingApproval, QuestionId};
 use datawicket_ui::{
-    ActiveTokens, ConnectionLabel, EmptyState, ErrorState, Icon, Selection, title,
+    ActiveTokens, ConnectionFace, ConnectionLabel, EmptyState, ErrorState, Icon, Selection,
+    on_press, title,
 };
 use gpui::{
     AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels,
@@ -12,15 +13,15 @@ use gpui::{
 use time::OffsetDateTime;
 
 use super::{
-    CONTEXT, SelectNext, SelectPrevious, agent_of,
+    CONTEXT, ScrollBack, ScrollOn, SelectNext, SelectPrevious, agent_of,
     earlier::{Decided, mark, time_of},
     page::{ApprovalsPage, Decisions, Room, RowKey, Shown},
     request_view::with_keys,
     task_of,
     titles::capitalised,
-    words::time_left,
+    words::{decision_word, minutes_left, time_left},
 };
-use crate::search_list::Step;
+use crate::{agents::about, search_list::Step};
 
 const LIST_WIDTH: Pixels = px(320.);
 const LEAST_LIST_WIDTH: Pixels = px(240.);
@@ -80,17 +81,28 @@ impl ApprovalsPage {
         let tokens = cx.tokens();
         let question = self.question(id, cx)?;
         let is_waiting = self.services.waiting.read(cx).find(id).is_some();
-        let left = match is_waiting {
-            true => time_left((question.expires_at, OffsetDateTime::now_utc())),
-            false => "Not waiting".to_owned(),
+        let left = (question.expires_at, OffsetDateTime::now_utc());
+        let (left, left_in_words) = match is_waiting {
+            true => (
+                time_left(left),
+                format!("Expires in {}", minutes_left(left)),
+            ),
+            false => ("Not waiting".to_owned(), "Not waiting".to_owned()),
         };
         let known = self.services.known.read(cx);
         let known = known.find(question.request.connection.id);
-        let connection = known.map(|it| ConnectionLabel::new("connection", it.face.clone()));
-        let name = SharedString::from(capitalised(&task_of(&question, &self.services)));
+        let face = known.map(|it| &it.face);
+        let task = task_of(&question, &self.services);
+        let name = SharedString::from(capitalised(&task));
+        let connection = face.map(|face| ConnectionLabel::new("connection", face.clone()));
+        let agent = agent_of(&question);
+        let place = face.map(ConnectionFace::in_words);
+        let asks = asks_in_words((&question, &task));
+        let words = [Some(left_in_words.into()), place, Some(asks)];
+        let words = words.into_iter().flatten().collect::<Vec<SharedString>>();
         Some(
             self.row((RowKey::Question(id), key_of(&question)), cx)
-                .aria_label(name.clone())
+                .aria_label(words.join(". "))
                 .py(px(12.))
                 .px(px(20.))
                 .flex()
@@ -109,7 +121,7 @@ impl ApprovalsPage {
                             .max_w(px(120.))
                             .truncate()
                             .text_color(tokens.dim)
-                            .child(agent_of(&question)),
+                            .child(agent),
                     )
                     .text_size(px(12.)),
                 ),
@@ -123,8 +135,9 @@ impl ApprovalsPage {
             .id(id)
             .role(Role::ListBoxOption)
             .aria_selected(selection == Selection::Selected)
-            .w_full()
-            .on_click(cx.listener(move |page, _, window, cx| page.select(key, (window, cx))));
+            .w_full();
+        let select = cx.listener(move |page, _: &(), window, cx| page.select(key, (window, cx)));
+        let row = on_press(row, select);
         match selection {
             Selection::Selected => row.bg(tokens.selected),
             Selection::Unselected => row.hover(|style| style.bg(tokens.hover)),
@@ -177,7 +190,14 @@ impl ApprovalsPage {
         let approval = &decided.approval;
         let (icon, color) = mark(approval.decision, tokens);
         let id = SharedString::from(approval.id.0.to_string());
+        let words = format!(
+            "{}, {}: {}",
+            decision_word(approval.decision),
+            time_of(approval),
+            decided.title
+        );
         self.row((RowKey::Earlier(approval.id), id), cx)
+            .aria_label(words)
             .h(EARLIER_HEIGHT)
             .px(px(20.))
             .flex()
@@ -233,6 +253,15 @@ fn spread(left: Div, right: Div) -> Div {
         .gap(px(12.))
         .child(left.flex_1().min_w_0())
         .child(right.flex_none())
+}
+
+/// What the agent chose comes last, or it could pass for something else in the same label.
+fn asks_in_words((question, task): (&PendingApproval, &str)) -> SharedString {
+    let caller = &question.request.caller;
+    let asks = about((&caller.identity, &caller.name), |who| {
+        format!("{who} wants to {task}")
+    });
+    asks.in_one().into()
 }
 
 /// A click only counts where it began, so each question needs a row of its own.
@@ -302,7 +331,16 @@ impl Render for ApprovalsPage {
             .child(look_at_width(cx.weak_entity()));
         match &self.shown {
             Shown::Request(request) => with_keys(page, request),
-            Shown::Nothing | Shown::Earlier(_) => page,
+            Shown::Earlier(earlier) => {
+                let (on, back) = (earlier.clone(), earlier.clone());
+                page.on_action(move |_: &ScrollOn, _, cx| {
+                    on.update(cx, |earlier, cx| earlier.scroll_by(Step::Next, cx));
+                })
+                .on_action(move |_: &ScrollBack, _, cx| {
+                    back.update(cx, |earlier, cx| earlier.scroll_by(Step::Previous, cx));
+                })
+            }
+            Shown::Nothing => page,
         }
     }
 }

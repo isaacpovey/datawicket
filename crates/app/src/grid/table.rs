@@ -426,9 +426,13 @@ impl TableDelegate for Rows {
             return Some(self.marks.row_number(row).into());
         };
         let value = self.rows.get(row)?.get(column).unwrap_or(&Value::Null);
-        Some(match value_look(value) {
+        let text = match value_look(value) {
             Look::Null => "no value".into(),
             Look::Plain => nested_text(value, self.nested),
+        };
+        Some(match self.marks.paint(CellAt { row, column }).word() {
+            Some(word) => format!("{word}: {text}").into(),
+            None => text,
         })
     }
 

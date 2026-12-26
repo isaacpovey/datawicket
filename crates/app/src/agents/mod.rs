@@ -1,5 +1,6 @@
 //! Which programs may use the databases, and what they may do there.
 
+mod about;
 mod asking;
 mod aws_notice;
 mod guard;
@@ -34,6 +35,7 @@ use gpui::{App, KeyBinding, actions};
 use time::OffsetDateTime;
 
 pub use self::{
+    about::about,
     asking::Asking,
     guard::{Press, Presses},
     guide::{Guide, quit},

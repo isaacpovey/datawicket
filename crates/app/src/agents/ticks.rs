@@ -1,19 +1,25 @@
 use std::{collections::BTreeSet, ops::Range};
 
 use datawicket_core::connection::{ConnectionId, Environment};
-use datawicket_ui::{ActiveTokens, ConnectionFace, ConnectionLabel, Icon, IconName, Tokens};
+use datawicket_ui::{
+    ActiveTokens, ConnectionFace, ConnectionLabel, Icon, IconName, Tokens, on_press,
+};
 use gpui::{
     App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
     IntoElement, ParentElement, Pixels, Render, ScrollStrategy, Stateful,
     StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, Window,
     accesskit::{Role, Toggled},
-    div, px, transparent_black, uniform_list,
+    div,
+    prelude::FluentBuilder,
+    px, transparent_black, uniform_list,
 };
 
 use super::{Act, SelectNext, SelectPrevious, TICKS_CONTEXT, known::Sight, pointer::Pointer};
 use crate::{saved_tree::SavedTree, search_list::Step, services::KnownConnections};
 
 const ROW_HEIGHT: Pixels = px(38.);
+/// Above the list of them.
+pub const CONNECTIONS: &str = "Connections it can see";
 
 /// The person ticked this connection, or took its tick away. Whoever has the list knows which, and
 /// decides what becomes of it.
@@ -111,14 +117,16 @@ impl Ticks {
         let tokens = cx.tokens();
         let id = row.id;
         let sight = self.sight_of(id);
-        let has_keyboard = self.focus.is_focused(window) && window.last_input_was_keyboard();
-        let is_pointed_at = has_keyboard && self.pointer.selected() == Some(&id);
+        // GPUI would also point at it while something around the list has the keyboard.
+        let is_current = self.focus.is_focused(window) && self.pointer.selected() == Some(&id);
+        let is_pointed_at = is_current && window.last_input_was_keyboard();
         let label = ConnectionLabel::new("name", row.face.clone());
-        div()
+        let row = div()
             .id(id.0)
             .role(Role::CheckBox)
-            .aria_label(row.face.name.clone())
+            .aria_label(row.face.in_words())
             .aria_toggled(Toggled::from(sight == Sight::Shown))
+            .when(is_current, |row| row.aria_active_descendant())
             .size_full()
             .px(px(13.))
             .flex()
@@ -136,13 +144,27 @@ impl Ticks {
                 Sight::Hidden => tokens.muted,
             })
             .child(tick_box(sight, tokens))
-            .child(div().flex_1().min_w_0().child(label))
-            .on_click(cx.listener(move |ticks, _, window, cx| {
+            .child(div().flex_1().min_w_0().child(label));
+        on_press(
+            row,
+            cx.listener(move |ticks, _: &(), window, cx| {
                 ticks.focus.focus(window, cx);
                 if ticks.pointer.point_at(&id) {
                     cx.emit(Tick(id));
                 }
-            }))
+            }),
+        )
+    }
+}
+
+/// What a screen reader gets above the list of connections, of which only so many are in view.
+pub fn list_of((all, most_in_view): (usize, usize)) -> String {
+    match all > most_in_view {
+        true => format!(
+            "{CONNECTIONS}. There are {all}, and only those in view are read. The arrow \
+             keys go to the others."
+        ),
+        false => CONNECTIONS.to_owned(),
     }
 }
 
@@ -229,8 +251,14 @@ impl Render for Ticks {
             });
             rows.collect::<Vec<_>>()
         });
-        uniform_list("connections", self.rows.len(), rows)
+        let list = uniform_list("connections", self.rows.len(), rows)
             .track_scroll(&self.scroll)
+            .size_full();
+        // A list has no place in what a screen reader gets, so it cannot have the keyboard there.
+        div()
+            .id("ticks")
+            .role(Role::Group)
+            .aria_label(CONNECTIONS)
             .track_focus(&self.focus.clone().tab_stop(true))
             .key_context(TICKS_CONTEXT)
             .on_action(cx.listener(|ticks, _: &SelectPrevious, _, cx| {
@@ -240,6 +268,7 @@ impl Render for Ticks {
             .on_action(cx.listener(|ticks, _: &Act, _, cx| ticks.tick_selected(cx)))
             .debug_selector(|| "ticks".to_owned())
             .size_full()
+            .child(list)
     }
 }
 
@@ -276,6 +305,12 @@ staging
             names(Place::Panel),
             ["prod", "shop (Shop)", "shop (Activity)", "staging"]
         );
+    }
+
+    #[test]
+    fn connections_out_of_view_are_told() {
+        assert_eq!(list_of((5, 5)), CONNECTIONS);
+        assert!(list_of((6, 5)).contains(" 6"));
     }
 
     #[test]

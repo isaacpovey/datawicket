@@ -6,17 +6,19 @@ use datawicket_store::{Approval, ApprovalDecision, History, StoreError};
 use datawicket_ui::{ActiveTokens, ConnectionLabel, Icon, IconName, KeyValueList, Tokens, title};
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, point, px,
 };
 use time::{Duration, OffsetDateTime, Time};
 
 use super::{
-    source_view::SourceView,
+    source_view::{Scrolled, SourceView},
     words::{decision_word, risk_word},
 };
 use crate::{
-    agents::{clock, local, name_of, quoted_in_full, visible},
+    agents::{clock, in_order, local, name_of, quoted_in_full},
     console::one_line,
+    search_list::Step,
     services::Services,
 };
 
@@ -62,7 +64,7 @@ fn title_of(source: &str) -> String {
     let start: String = line.chars().take(LONGEST_TITLE).collect();
     let is_cut = start.len() < line.len();
     let rest = if is_cut { "…" } else { "" };
-    visible(&one_line(&start)) + rest
+    in_order(&one_line(&start)) + rest
 }
 
 pub fn time_of(approval: &Approval) -> String {
@@ -85,6 +87,7 @@ pub struct Earlier {
     services: Services,
     pub approval: Arc<Approval>,
     source: Entity<SourceView>,
+    pub(super) page: ScrollHandle,
 }
 
 impl Earlier {
@@ -96,7 +99,26 @@ impl Earlier {
             source: cx.new(|cx| SourceView::new((source, language), cx)),
             services,
             approval,
+            page: ScrollHandle::new(),
         }
+    }
+
+    /// First in the source, if that is a long one.
+    pub fn scroll_by(&self, step: Step, cx: &mut Context<Self>) {
+        let scrolled = self.source.update(cx, |source, cx| source.scroll(step, cx));
+        match scrolled {
+            Scrolled::Some => return,
+            Scrolled::Not => {}
+        }
+        let distance = self.page.bounds().size.height * 0.8;
+        let offset = self.page.offset();
+        let top = match step {
+            Step::Previous => offset.y + distance,
+            Step::Next => offset.y - distance,
+        };
+        let top = top.max(-self.page.max_offset().y).min(px(0.));
+        self.page.set_offset(point(offset.x, top));
+        cx.notify();
     }
 
     fn agent(&self, cx: &App) -> SharedString {
@@ -143,6 +165,7 @@ impl Render for Earlier {
             .id("earlier")
             .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.page)
             .px(px(24.))
             .py(px(20.))
             .flex()
@@ -209,6 +232,7 @@ mod tests {
             ("", String::new()),
             ("\n\n  select 1;\nselect 2", "select 1;".to_owned()),
             ("drop\u{202e}", "drop<U+202E>".to_owned()),
+            ("select 1 < 2", "select 1 < 2".to_owned()),
             (&long, "a".repeat(120) + "…"),
         ] {
             assert_eq!(title_of(source), expected);

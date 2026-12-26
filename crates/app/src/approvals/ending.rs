@@ -3,13 +3,13 @@ use std::sync::Arc;
 use datawicket_access::Reason;
 use datawicket_core::operation::Operation;
 use datawicket_runtime::{AgentResult, Change, ChangeEnding, Changes, DenyReason, Moment, Outcome};
-use datawicket_ui::{ActiveTokens, Tokens, Tone, code_text};
+use datawicket_ui::{ActiveTokens, Tokens, Tone, code_text, read_as};
 use gpui::{
     AnyElement, App, AppContext, Div, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Pixels, StatefulInteractiveElement, Styled, Window, div, px,
+    ParentElement, Pixels, Stateful, StatefulInteractiveElement, Styled, Window, div, px, text,
 };
 
-use super::words::plain;
+use super::{titles::capitalised, words::plain};
 use crate::{
     agents::{quoted_in_full, shortened, visible},
     console::{count, grouped, sentence, time_taken},
@@ -28,26 +28,43 @@ const SET_HEIGHT: Pixels = px(220.);
 pub struct Ending {
     pub words: Words,
     /// Of a script that was stopped or failed. What it changed stays.
-    changes: Vec<String>,
+    changes: Vec<Line>,
     sets: Vec<(String, Entity<Grid>)>,
     values: Vec<(String, Entity<Documents>)>,
-    lines: Vec<String>,
+    printed: Vec<Line>,
+    left_out: Vec<String>,
+}
+
+/// What an agent or a database wrote comes last for a screen reader, or it could pass for what the
+/// app says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Line {
+    shown: String,
+    read: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Words {
     pub title: String,
     pub detail: String,
+    /// The detail for a screen reader, as with a [`Line`].
+    pub read: String,
     pub tone: Tone,
 }
 
 impl Words {
     fn new((tone, title): (Tone, &str), detail: impl Into<String>) -> Self {
+        let detail = detail.into();
         Self {
             title: title.to_owned(),
-            detail: detail.into(),
+            read: detail.clone(),
+            detail,
             tone,
         }
+    }
+
+    fn read_as(self, read: String) -> Self {
+        Self { read, ..self }
     }
 
     /// `None` when the result was asked for too late.
@@ -82,11 +99,14 @@ impl Words {
                 format!("{} {}", denied(*reason), so_far(changes)),
             ),
             Some(Outcome::StoppedPartWay { needs, changes }) => {
-                Self::new(unclear("Stopped part way"), stopped((needs, changes)))
+                let Line { shown, read } = stopped((needs, changes));
+                Self::new(unclear("Stopped part way"), shown).read_as(read)
             }
             Some(Outcome::Failed { error, changes }) => {
                 let error = sentence(&plain(&error.to_string()));
-                Self::new(bad("It failed"), format!("{error} {}", so_far(changes)))
+                let so_far = so_far(changes);
+                Self::new(bad("It failed"), format!("{error} {so_far}"))
+                    .read_as(format!("{so_far} The error: {error}"))
             }
             Some(Outcome::Pending { .. } | Outcome::Running { .. }) | None => Self::new(
                 unclear("Not waiting any more"),
@@ -131,7 +151,7 @@ fn so_far(changes: &Changes) -> &'static str {
     }
 }
 
-fn stopped((needs, changes): (&Operation, &Changes)) -> String {
+fn stopped((needs, changes): (&Operation, &Changes)) -> Line {
     let endings = || changes.listed.iter().map(|change| change.ending);
     let did_change = |ending| {
         matches!(
@@ -149,11 +169,15 @@ fn stopped((needs, changes): (&Operation, &Changes)) -> String {
     } else {
         "It ran something that can change data"
     };
-    format!(
-        "{so_far} and then came to “{}”, which needs your approval too. It does not go on, \
-         because starting again would repeat what it did. The agent has to ask for the rest.",
-        plain(&needs.summary)
-    )
+    let needs = plain(&needs.summary);
+    let rest = "It does not go on, because starting again would repeat what it did. The agent has \
+                to ask for the rest.";
+    Line {
+        shown: format!(
+            "{so_far} and then came to “{needs}”, which needs your approval too. {rest}"
+        ),
+        read: format!("{so_far} and then needed your approval again. {rest} It came to: {needs}"),
+    }
 }
 
 fn changes_of(outcome: Option<&Outcome>) -> Option<&Changes> {
@@ -169,22 +193,32 @@ fn changes_of(outcome: Option<&Outcome>) -> Option<&Changes> {
     }
 }
 
-fn listed(changes: &Changes) -> Vec<String> {
+fn listed(changes: &Changes) -> Vec<Line> {
     let shown = changes.listed.iter().take(MOST_CHANGES).map(told);
     let hidden = changes.listed.len().saturating_sub(MOST_CHANGES) + changes.more;
     let hidden = u64::try_from(hidden).unwrap_or(u64::MAX);
-    let more = (hidden > 0).then(|| format!("and {} more", grouped(hidden)));
+    let more = (hidden > 0).then(|| {
+        let shown = format!("and {} more", grouped(hidden));
+        Line {
+            read: shown.clone(),
+            shown,
+        }
+    });
     shown.chain(more).collect()
 }
 
-fn told(change: &Change) -> String {
+fn told(change: &Change) -> Line {
     let what = plain(&change.operation.summary);
-    match change.ending {
-        ChangeEnding::Done { affected: None } => format!("{what}: done"),
+    let ending = match change.ending {
+        ChangeEnding::Done { affected: None } => "done".to_owned(),
         ChangeEnding::Done {
             affected: Some(number),
-        } => format!("{what}: {} changed", grouped(number)),
-        ChangeEnding::MayHaveRun => format!("{what}: may have run"),
+        } => format!("{} changed", grouped(number)),
+        ChangeEnding::MayHaveRun => "may have run".to_owned(),
+    };
+    Line {
+        shown: format!("{what}: {ending}"),
+        read: format!("{}: {what}", capitalised(&ending)),
     }
 }
 
@@ -195,7 +229,8 @@ impl Ending {
             changes: changes_of(outcome).map(listed).unwrap_or_default(),
             sets: vec![],
             values: vec![],
-            lines: vec![],
+            printed: vec![],
+            left_out: vec![],
         };
         let Some(Outcome::Done(result)) = outcome else {
             return ending;
@@ -222,15 +257,29 @@ impl Ending {
             let documents = cx.new(|cx| Documents::new((value, DocumentsAs::Tree), cx));
             (plain(&named.label), documents)
         });
-        let hidden = result.sets.len().saturating_sub(MOST_SETS)
+        let results = result.sets.len().saturating_sub(MOST_SETS)
             + result.values.len().saturating_sub(MOST_SETS);
-        let hidden = (hidden > 0).then(|| format!("{hidden} more results are not shown here."));
         let printed = result.output.iter().chain(&result.notices);
-        let printed = printed.flat_map(|text| text.lines()).take(MOST_LINES);
-        let printed = printed.map(|line| shortened(&visible(line), LONGEST_LINE));
+        let printed = printed.flat_map(|text| text.lines());
+        let lines = printed.clone().count().saturating_sub(MOST_LINES);
+        let left_out = [(results, "more result"), (lines, "more line")]
+            .into_iter()
+            .filter(|(number, _)| *number > 0)
+            .map(|(number, what)| {
+                let number = u64::try_from(number).unwrap_or(u64::MAX);
+                format!("Not shown here: {}", count(number, what))
+            });
+        let printed = printed.take(MOST_LINES).map(|line| {
+            let shown = shortened(&visible(line), LONGEST_LINE);
+            Line {
+                read: format!("It printed: {shown}"),
+                shown,
+            }
+        });
         Self {
             values: values.collect(),
-            lines: printed.chain(hidden).collect(),
+            printed: printed.collect(),
+            left_out: left_out.collect(),
             sets,
             ..self
         }
@@ -238,34 +287,54 @@ impl Ending {
 
     pub fn view(&self, cx: &App) -> AnyElement {
         let tokens = cx.tokens();
-        let sets = self
-            .sets
-            .iter()
-            .map(|(label, grid)| boxed((label, grid.clone().into_any_element()), tokens));
-        let values = self
-            .values
-            .iter()
-            .map(|(label, value)| boxed((label, value.clone().into_any_element()), tokens));
-        let printed = (!self.lines.is_empty()).then(|| {
+        let sets = self.sets.iter().enumerate();
+        let sets = sets.map(|(index, (label, grid))| {
+            let label = text!(id = ("set", index), label.clone());
+            boxed((label, grid.clone().into_any_element()), tokens)
+        });
+        let values = self.values.iter().enumerate();
+        let values = values.map(|(index, (label, value))| {
+            let words = read_as(
+                (("value", index), format!("A value: {label}")),
+                div().child(label.clone()),
+            );
+            boxed((words, value.clone().into_any_element()), tokens)
+        });
+        self.around(sets.chain(values).collect(), tokens)
+    }
+
+    /// Without the rows and values, which can have the keyboard, and that can only be in one
+    /// place.
+    pub(super) fn out_of_view(&self, cx: &App) -> AnyElement {
+        let results = self.sets.len() + self.values.len();
+        let results = u64::try_from(results).unwrap_or(u64::MAX);
+        let results = (results > 0).then(|| {
+            let results = count(results, "result");
+            div().child(text!(format!("{results} left out here, until in view.")))
+        });
+        self.around(results.into_iter().collect(), cx.tokens())
+    }
+
+    fn around(&self, results: Vec<Div>, tokens: &Tokens) -> AnyElement {
+        let left_out = self.left_out.iter().cloned().enumerate();
+        let left_out =
+            left_out.map(|(index, words)| div().child(text!(id = ("left out", index), words)));
+        let has_more = !self.printed.is_empty() || !self.left_out.is_empty();
+        let printed = has_more.then(|| {
             code_text(div())
                 .id("printed")
                 .max_h(SET_HEIGHT)
                 .overflow_y_scroll()
-                .children(self.lines.iter().cloned().map(|line| div().child(line)))
+                .children(lines(&self.printed))
+                .children(left_out)
         });
         div()
             .flex()
             .flex_col()
             .gap(px(12.))
             .child(self.headline(tokens))
-            .children(
-                self.changes
-                    .iter()
-                    .cloned()
-                    .map(|change| div().text_color(tokens.muted).child(change)),
-            )
-            .children(sets)
-            .children(values)
+            .children(lines(&self.changes).map(|line| line.text_color(tokens.muted)))
+            .children(results)
             .children(printed)
             .into_any_element()
     }
@@ -280,18 +349,29 @@ impl Ending {
                 div()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(color)
-                    .child(self.words.title.clone()),
+                    .child(text!(self.words.title.clone())),
             )
-            .child(div().child(self.words.detail.clone()))
+            .child(read_as(
+                ("detail", self.words.read.clone()),
+                div().child(self.words.detail.clone()),
+            ))
     }
 }
 
-fn boxed((label, content): (&str, AnyElement), tokens: &Tokens) -> Div {
+fn lines(lines: &[Line]) -> impl Iterator<Item = Stateful<Div>> {
+    lines
+        .iter()
+        .cloned()
+        .enumerate()
+        .map(|(index, line)| read_as((("line", index), line.read), div().child(line.shown)))
+}
+
+fn boxed((label, content): (impl IntoElement, AnyElement), tokens: &Tokens) -> Div {
     div()
         .flex()
         .flex_col()
         .gap(px(6.))
-        .child(div().text_color(tokens.muted).child(label.to_owned()))
+        .child(div().text_color(tokens.muted).child(label))
         .child(
             div()
                 .h(SET_HEIGHT)
@@ -324,12 +404,22 @@ mod tests {
                 ChangeEnding::Done {
                     affected: Some(1_284),
                 },
-                "update orders: 1,284 changed",
+                (
+                    "update orders: 1,284 changed",
+                    "1,284 changed: update orders",
+                ),
             ),
-            (ChangeEnding::Done { affected: None }, "update orders: done"),
-            (ChangeEnding::MayHaveRun, "update orders: may have run"),
+            (
+                ChangeEnding::Done { affected: None },
+                ("update orders: done", "Done: update orders"),
+            ),
+            (
+                ChangeEnding::MayHaveRun,
+                ("update orders: may have run", "May have run: update orders"),
+            ),
         ] {
-            assert_eq!(told(&change(ending)), expected);
+            let Line { shown, read } = told(&change(ending));
+            assert_eq!((shown.as_str(), read.as_str()), expected);
         }
     }
 
@@ -341,7 +431,7 @@ mod tests {
         };
         let listed = listed(&changes);
         assert_eq!(listed.len(), 11);
-        assert_eq!(listed[10], "and 1,002 more");
+        assert_eq!(listed[10].read, "and 1,002 more");
     }
 
     #[test]
@@ -398,7 +488,7 @@ mod tests {
                 more: 0,
             };
             let needs = change(may_have_run).operation;
-            assert!(stopped((&needs, &changes)).starts_with(expected));
+            assert!(stopped((&needs, &changes)).shown.starts_with(expected));
         }
     }
 }

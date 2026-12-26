@@ -77,6 +77,18 @@ impl Paint {
     }
 }
 
+impl Paint {
+    /// For a screen reader, which gets no colours.
+    pub fn word(self) -> Option<&'static str> {
+        match self {
+            Self::Plain => None,
+            Self::New => Some("new"),
+            Self::Changed => Some("changed"),
+            Self::Deleted => Some("deleted"),
+        }
+    }
+}
+
 impl Marks {
     pub fn paint(&self, cell: CellAt) -> Paint {
         let mark = self.rows.get(&cell.row);

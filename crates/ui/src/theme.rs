@@ -1,8 +1,11 @@
 use std::{borrow::Cow, rc::Rc, sync::Arc};
 
 use gpui::{
-    AnyView, App, AppContext, Div, Entity, FontFeatures, FontWeight, Global, Hsla, IntoElement,
-    ParentElement, SharedString, Styled, Window, div, px,
+    AnyView, App, AppContext, Div, ElementId, Entity, FontFeatures, FontWeight, Global, Hsla,
+    InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Window,
+    accesskit::{Action, Role},
+    div, px,
 };
 use gpui_component::{
     Colorize, Root, Theme, ThemeConfig, ThemeConfigColors, ThemeMode,
@@ -198,6 +201,28 @@ pub fn code_text(text: impl IntoElement) -> Div {
         .font_features(FontFeatures::disable_ligatures())
         .text_size(px(12.5))
         .child(text)
+}
+
+/// For text that says something with its colour or its place. A screen reader gets `words` instead.
+/// They have to come from the same value as what is shown. Other text only needs `gpui::text!`.
+pub fn read_as(
+    (id, words): (impl Into<ElementId>, impl Into<SharedString>),
+    shown: Div,
+) -> Stateful<Div> {
+    shown.id(id).role(Role::Label).aria_value(words)
+}
+
+/// For what can be scrolled out of view. When a screen reader presses something, GPUI clicks where
+/// its middle would be, and out of view that is something else, such as a button that approves.
+pub fn on_press(
+    element: Stateful<Div>,
+    act: impl Fn(&(), &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let act = Rc::new(act);
+    let press = Rc::clone(&act);
+    element
+        .on_click(move |_, window, cx| act(&(), window, cx))
+        .on_a11y_action(Action::Click, move |_, window, cx| press(&(), window, cx))
 }
 
 pub fn title(text: impl Into<SharedString>) -> Div {

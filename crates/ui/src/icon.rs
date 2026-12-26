@@ -92,6 +92,13 @@ impl TryFrom<&str> for Logo {
 }
 
 impl Logo {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::PostgreSql => "PostgreSQL",
+            Self::MongoDb => "MongoDB",
+        }
+    }
+
     fn path(self) -> &'static str {
         match self {
             Self::PostgreSql => POSTGRESQL_PATH,

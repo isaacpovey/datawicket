@@ -61,6 +61,14 @@ pub struct ConnectionFace {
     pub environment: Environment,
 }
 
+impl ConnectionFace {
+    /// What a screen reader gets for it.
+    pub fn in_words(&self) -> SharedString {
+        let environment = EnvironmentTag(self.environment).word();
+        format!("{}, {}, {environment}", self.name, self.logo.word()).into()
+    }
+}
+
 impl ConnectionLabel {
     /// Labels side by side need different ids, or only one shows its full name on hover.
     pub fn new(id: impl Into<ElementId>, connection: ConnectionFace) -> Self {

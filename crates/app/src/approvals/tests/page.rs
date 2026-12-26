@@ -2,7 +2,7 @@ use datawicket_core::{
     connection::{AgentId, Connection, RequestId},
     operation::Risk,
 };
-use datawicket_runtime::{AgentFailure, Outcome};
+use datawicket_runtime::{AgentFailure, Outcome, Verdict};
 use datawicket_store::{Approval, ApprovalDecision, History};
 use gpui::{Modifiers, MouseButton, Pixels, Point};
 use time::{Duration as Minutes, OffsetDateTime};
@@ -10,7 +10,7 @@ use time::{Duration as Minutes, OffsetDateTime};
 use super::*;
 use crate::{
     approvals::page::{Decisions, RowKey},
-    test_world::press_at_once,
+    test_world::{press_at_once, screen_reader::said},
 };
 
 const MIB: usize = 1024 * 1024;
@@ -362,4 +362,110 @@ fn long_sources_are_not_kept_as_titles(cx: &mut TestAppContext) {
     };
     wait_until(cx, |cx| !titles(cx).is_empty());
     assert_eq!(titles(cx), vec!["<U+202E>".repeat(120) + "…"; 8]);
+}
+
+/// All that a screen reader gets of the lists.
+fn rows_read(cx: &mut VisualTestContext) -> Vec<String> {
+    cx.run_until_parked();
+    let read = said(cx).into_iter();
+    let rows = read.skip_while(|words| words != "Waiting for you").skip(1);
+    rows.take_while(|words| words != "What an agent asks for")
+        .collect()
+}
+
+#[gpui::test]
+fn a_row_says_what_it_shows_with_the_name_of_the_agent_last(cx: &mut TestAppContext) {
+    let world = staging();
+    let (page, services, cx) = open_page(&world, cx);
+    let _first = world.helper_runs("update orders");
+    let request = first_question(&page, (&services, cx));
+    let _second = world.helper_runs("update carts");
+    wait_for_questions(2, (&services, cx));
+    cx.simulate_accessibility_activation();
+    let words = |table| {
+        format!(
+            "shop, PostgreSQL, staging. This agent wants to update rows in {table}. \
+             Its name, which any program can use: “helper”"
+        )
+    };
+    let rows = rows_read(cx);
+    let rows: Vec<_> = rows.iter().filter_map(|row| row.split_once(". ")).collect();
+    assert_eq!(rows.len(), 2);
+    for ((left, rest), table) in rows.into_iter().zip(["orders", "carts"]) {
+        assert!(left.starts_with("Expires in "), "{left}");
+        assert_eq!(rest, words(table));
+    }
+
+    look_at_it(cx);
+    cx.simulate_keystrokes("cmd-backspace");
+    wait_until(cx, |cx| {
+        is_ended(&request, cx) && page.read_with(cx, |page, _| page.decided().len() == 1)
+    });
+    let rows = rows_read(cx);
+    let [first, second, .., earlier] = rows.as_slice() else {
+        panic!("{rows:?}");
+    };
+    assert_eq!(*first, format!("Not waiting. {}", words("orders")));
+    assert!(second.ends_with(&words("carts")), "{second}");
+    assert!(earlier.starts_with("Rejected, "), "{earlier}");
+    assert!(earlier.ends_with(": update orders"), "{earlier}");
+}
+
+/// One with a source of so many lines.
+fn open_earlier(
+    (world, services, page): (&World, &Services, &Entity<ApprovalsPage>),
+    lines: usize,
+    cx: &mut VisualTestContext,
+) {
+    let source = format!("update orders;{}update carts", "\n".repeat(lines));
+    let _run = world.helper_runs(&source);
+    wait_for_questions(1, (services, cx));
+    let question = waiting(services, cx)[0];
+    world.answer((question, Verdict::Reject { note: None }));
+    wait_until(cx, |cx| {
+        page.read_with(cx, |page, _| page.decided().len() == 1)
+    });
+    cx.simulate_keystrokes("down");
+}
+
+#[gpui::test]
+fn the_keys_scroll_an_earlier_decision_with_a_source_shown_in_full(cx: &mut TestAppContext) {
+    let world = staging();
+    let (page, services, cx) = open_page(&world, cx);
+    open_earlier((&world, &services, &page), 59, cx);
+    let scrolled = |cx: &mut VisualTestContext| {
+        page.read_with(cx, |page, cx| match &page.shown {
+            Shown::Earlier(earlier) => -earlier.read(cx).page.offset().y,
+            Shown::Request(_) | Shown::Nothing => px(0.),
+        })
+    };
+    wait_until(cx, |cx| {
+        cx.simulate_keystrokes("pagedown");
+        scrolled(cx) > px(0.)
+    });
+    wait_until(cx, |cx| {
+        cx.simulate_keystrokes("pageup");
+        scrolled(cx) == px(0.)
+    });
+}
+
+#[gpui::test]
+fn the_keys_scroll_the_source_of_an_earlier_decision(cx: &mut TestAppContext) {
+    let world = staging();
+    let (page, services, cx) = open_page(&world, cx);
+    open_earlier((&world, &services, &page), 200, cx);
+    cx.simulate_accessibility_activation();
+    let reads = |line: &str, cx: &mut VisualTestContext| {
+        said(cx).iter().any(|words| words.starts_with(line))
+    };
+    wait_until(cx, |cx| reads("Line 1:", cx));
+    assert!(!reads("Line 201:", cx));
+    wait_until(cx, |cx| {
+        cx.simulate_keystrokes("pagedown");
+        reads("Line 201:", cx)
+    });
+    wait_until(cx, |cx| {
+        cx.simulate_keystrokes("pageup");
+        reads("Line 1:", cx)
+    });
 }

@@ -34,6 +34,17 @@ pub enum Reach {
     Failed(String),
 }
 
+impl Reach {
+    /// All of what is shown for it.
+    pub fn in_words(&self) -> String {
+        match self {
+            Self::Known(words) | Self::Failed(words) => words.clone(),
+            Self::NotKnown(words) => (*words).to_owned(),
+            Self::Old(words) => format!("{OUT_OF_DATE}: {words}"),
+        }
+    }
+}
+
 pub const OUT_OF_DATE: &str = "Out of date. Data on this connection may have changed since";
 
 pub fn reach_of(preview: &OperationPreview, returns: Returns) -> Reach {
@@ -82,11 +93,23 @@ pub fn risk_word(risk: Risk) -> &'static str {
     }
 }
 
+/// The word after "are set to".
+pub const ASK: &str = "Ask";
+
 /// What a level is about, and whether the person set it to ask.
 pub enum Why {
     /// Goes before "Ask".
     SetTo(String),
     Other(&'static str),
+}
+
+impl Why {
+    pub fn in_words(&self) -> String {
+        match self {
+            Self::SetTo(words) => format!("{words} {ASK}"),
+            Self::Other(words) => (*words).to_owned(),
+        }
+    }
 }
 
 /// `levels` are those of now, which can be others than when it asked.
@@ -155,6 +178,14 @@ pub fn time_left((until, now): (OffsetDateTime, OffsetDateTime)) -> String {
     format!("{}:{:02}", left / 60, left % 60)
 }
 
+/// For a screen reader, which would say each second if it got them.
+pub fn minutes_left((until, now): (OffsetDateTime, OffsetDateTime)) -> String {
+    match u64::try_from((until - now).whole_minutes()) {
+        Ok(0) | Err(_) => "less than a minute".to_owned(),
+        Ok(minutes) => count(minutes, "minute"),
+    }
+}
+
 pub fn decision_word(decision: ApprovalDecision) -> &'static str {
     match decision {
         ApprovalDecision::Approved => "Approved once",
@@ -212,6 +243,22 @@ mod tests {
         let now = OffsetDateTime::UNIX_EPOCH;
         for (seconds, expected) in [(552, "9:12"), (600, "10:00"), (5, "0:05"), (-3, "0:00")] {
             assert_eq!(time_left((now + Duration::seconds(seconds), now)), expected);
+        }
+    }
+
+    #[test]
+    fn a_screen_reader_does_not_get_the_seconds() {
+        let now = OffsetDateTime::UNIX_EPOCH;
+        for (seconds, expected) in [
+            (600, "10 minutes"),
+            (599, "9 minutes"),
+            (540, "9 minutes"),
+            (60, "1 minute"),
+            (59, "less than a minute"),
+            (-90, "less than a minute"),
+        ] {
+            let until = now + Duration::seconds(seconds);
+            assert_eq!(minutes_left((until, now)), expected);
         }
     }
 
