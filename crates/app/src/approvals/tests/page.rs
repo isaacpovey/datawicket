@@ -368,7 +368,7 @@ fn long_sources_are_not_kept_as_titles(cx: &mut TestAppContext) {
 fn rows_read(cx: &mut VisualTestContext) -> Vec<String> {
     cx.run_until_parked();
     let read = said(cx).into_iter();
-    let rows = read.skip_while(|words| words != "Waiting for you").skip(1);
+    let rows = read.skip_while(|words| words != "Pending requests").skip(1);
     rows.take_while(|words| words != "What an agent asks for")
         .collect()
 }
