@@ -117,7 +117,7 @@ A wrong label is a security bug. When unsure, label higher.
 |---|---|
 | `select`, `table`, `values`, `show`, plain `explain` | Read |
 | `insert`, `update` or `delete` with a filter, `merge`, `copy from stdin`, `select … for update` and the other row locks | Change |
-| `update` or `delete` without `where`, or with one that names nothing, such as `where true`. `merge` that changes every row | High, `NoFilter` |
+| `update` or `delete` without `where`, or with a condition that names no columns, except literal `where false`. `merge` that changes every row | High, `NoFilter` |
 | `create`, `alter`, `drop`, `truncate`, `grant`, `revoke`, `comment` | High, `ChangesSchema` |
 | `drop database` | High, `DropsDatabase` |
 | `begin`, `commit`, `set`, `reset`, `lock`, `notify`, `listen`, `declare`, `prepare`, `vacuum`, `copy ... to file` | High |
@@ -162,6 +162,7 @@ What a label cannot tell:
 - What a login event trigger does (Postgres 17 and later). It runs when the app connects, before there is a statement to label.
 - Which type a function with polymorphic arguments makes out of a column with a domain type.
 - What a foreign table leads to. Reading one is Read with `HiddenEffects`, but it can run a program or a query somewhere else, also in a read-only run.
+- Literal `where false` still counts as a change. Statement triggers can run even when no rows match.
 - Whether a filter limits anything. `where id = id` and `merge … on source.flag` name a column, so they are not `NoFilter`. The preview shows how many rows match, for a `merge` only as an estimate.
 - What another session changes between the label and the run. For a Read, the read-only transaction still stops writes. For a Change, nothing does. In a repeatable read or serializable transaction the label is about how things were when it began, while a function that was replaced since then runs as it is now.
 - What a read-only transaction does not stop: ending sessions, reading or writing files on the server, other connections, advisory locks, and `nextval` on a temporary sequence. Those that come with the server are High for that reason.

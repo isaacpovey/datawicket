@@ -7,7 +7,7 @@ use pg_query::{
         MergeMatchKind, MergeStmt, MergeWhenClause, OnConflictAction, OnConflictClause,
         RangeFunction, RangeSubselect, RangeTableFunc, RangeTableFuncCol, RangeTableSample,
         RangeVar, RawStmt, ResTarget, ReturningClause, SelectStmt, SortBy, UpdateStmt,
-        VariableShowStmt, WindowDef, WithClause,
+        VariableShowStmt, WindowDef, WithClause, a_const::Val,
     },
 };
 
@@ -223,10 +223,15 @@ fn verb(actions: &[Action]) -> String {
     }
 }
 
-/// A filter that mentions no column, such as `where true`, is as good as none.
+/// Only a literal FALSE rules out every row without referring to a column.
 fn walk_filter(filter: &Option<Box<Node>>, contents: &mut Contents) {
     let columns = contents.columns;
     filter.walk(contents);
+    if let Some(NodeEnum::AConst(value)) = filter.as_ref().and_then(|node| node.node.as_ref())
+        && matches!(value.val, Some(Val::Boolval(boolean)) if !boolean.boolval)
+    {
+        return;
+    }
     if contents.columns == columns {
         contents.add_high(Trait::NoFilter);
     }

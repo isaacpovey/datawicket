@@ -68,6 +68,9 @@ change | public.orders | insert into orders (id) values (1)
 change | public.orders | insert into orders select * from orders
 change | public.orders | insert into orders (id) values (1) on conflict (id) do update set total = 0
 change | public.orders | update orders set total = 0 where id = 1
+change | public.orders | update orders set id = id where false
+change | public.orders | delete from orders where (false)
+change hidden_effects | public.watched | update watched set id = id where false
 change | public.orders | update orders set (total, status) = (select 0, 'x') where id = 1 returning *
 change | public.orders | delete from orders where id = 1
 change | public.customers public.orders | delete from orders o using customers c where c.id = o.customer_id
@@ -265,6 +268,8 @@ change hidden_effects | view:public.evil_view | with x as (select 1) select * fr
 # High
 high no_filter | public.orders | update orders set total = 0
 high no_filter | public.orders | delete from orders
+high no_filter | public.orders | update orders set id = id where true
+high no_filter | public.orders | update orders set id = id where 1 = 1
 high no_filter | public.orders | delete from orders where true
 high no_filter | public.orders | delete from orders where 1 = 1
 high no_filter | public.orders | delete from orders returning *
