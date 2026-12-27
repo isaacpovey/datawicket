@@ -51,7 +51,7 @@ use self::{
     paging::{Next, Total},
     plan::Planned,
     reading::{Reach, Reading},
-    saving::{JustSaved, Saving},
+    saving::{AfterSave, Saving},
     sheet::{Sheet, row_marks},
 };
 pub use self::{
@@ -94,7 +94,7 @@ pub struct DataView {
     editing: Option<Editing>,
     planned: Planned,
     saving: Option<Saving>,
-    just_saved: Option<JustSaved>,
+    after_save: Option<AfterSave>,
     conflict: Option<Conflict>,
     notice: Option<Notice>,
     linked: LinkedRows,
@@ -189,7 +189,7 @@ impl DataView {
             changes: Changes::default(),
             editing: None,
             planned: Planned::new(grammar, (window, cx)),
-            just_saved: None,
+            after_save: None,
             saving: None,
             conflict: None,
             notice: None,
@@ -326,7 +326,7 @@ impl DataView {
             self.whereabouts = Whereabouts::Here;
             self.suggest_columns(cx);
             self.trouble = None;
-            if self.just_saved.is_some() {
+            if self.after_save.is_some() && !self.has_unsaved() {
                 self.read_shown_again((window, cx));
             }
             return;
@@ -356,7 +356,6 @@ impl DataView {
         {
             self.saving = None;
         }
-        self.just_saved = None;
         self.notice = None;
         self.conflict = None;
         self.filter

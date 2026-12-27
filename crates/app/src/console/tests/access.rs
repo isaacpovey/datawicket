@@ -305,6 +305,7 @@ fn a_saved_read_only_connection_cannot_be_unlocked_in_a_tab(cx: &mut TestAppCont
         tab.run_all();
         tab.wait_for_end();
         assert!(tab.ran().is_empty());
+        assert_eq!(tab.failure(), Some(Problem::locked_connection()));
         tab.write("select 1");
         tab.run_all();
         tab.wait_for_end();

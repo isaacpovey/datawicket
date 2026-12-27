@@ -2,7 +2,7 @@
 
 use datawicket_access::{Effect, Levels, Reason};
 use datawicket_core::{
-    connection::{Connection, ConnectionId},
+    connection::Connection,
     engine::{DatabaseChoice, Matched, Returns},
     operation::Risk,
 };
@@ -12,7 +12,7 @@ use time::{Duration, OffsetDateTime};
 
 use super::titles::unit;
 use crate::{
-    agents::{quoted, shortened, visible},
+    agents::{GrantScope, quoted, shortened, visible},
     console::{count, time_since},
 };
 
@@ -164,16 +164,15 @@ pub fn covers((risk, asked): (Risk, Moment)) -> String {
 }
 
 /// The button for more than this request. Only changes can be allowed ahead.
-pub fn for_an_hour(
-    (risk, levels, reader): (Risk, Option<Levels>, Option<ConnectionId>),
-) -> Option<&'static str> {
-    match (risk, levels?.read) {
+pub fn for_an_hour((risk, scope): (Risk, Option<GrantScope>)) -> Option<&'static str> {
+    match (risk, scope?) {
         (Risk::Read | Risk::High, _) => None,
-        (Risk::Change, Effect::Ask) if reader.is_some() => {
+        (Risk::Change, GrantScope::Changes) => Some("Allow changes for 1 hour"),
+        (Risk::Change, GrantScope::ReadsAndChanges) => Some("Allow reads and changes for 1 hour"),
+        (Risk::Change, GrantScope::WriterChanges) => Some("Allow changes on writer for 1 hour"),
+        (Risk::Change, GrantScope::WriterReadsAndChanges) => {
             Some("Allow reads and changes on writer for 1 hour")
         }
-        (Risk::Change, Effect::Ask) => Some("Allow reads and changes for 1 hour"),
-        (Risk::Change, Effect::Allow | Effect::Deny) => Some("Allow changes for 1 hour"),
     }
 }
 
@@ -269,35 +268,26 @@ mod tests {
 
     #[test]
     fn an_hour_is_only_offered_for_changes() {
-        let levels = |read| Levels {
-            read,
-            change: Effect::Ask,
-            high: Effect::Ask,
-        };
-        let changes = Some("Allow changes for 1 hour");
-        for (risk, levels, expected) in [
-            (Risk::Change, Some(levels(Effect::Allow)), changes),
-            (Risk::Change, Some(levels(Effect::Deny)), changes),
+        for (scope, label) in [
+            (GrantScope::Changes, "Allow changes for 1 hour"),
             (
-                Risk::Change,
-                Some(levels(Effect::Ask)),
-                Some("Allow reads and changes for 1 hour"),
+                GrantScope::ReadsAndChanges,
+                "Allow reads and changes for 1 hour",
             ),
-            // Nobody can say yet what it would allow.
-            (Risk::Change, None, None),
-            (Risk::Read, Some(levels(Effect::Ask)), None),
-            (Risk::High, Some(levels(Effect::Allow)), None),
+            (
+                GrantScope::WriterChanges,
+                "Allow changes on writer for 1 hour",
+            ),
+            (
+                GrantScope::WriterReadsAndChanges,
+                "Allow reads and changes on writer for 1 hour",
+            ),
         ] {
-            assert_eq!(for_an_hour((risk, levels, None)), expected);
-            let reader = Some(ConnectionId::generate());
-            let paired = match (risk, levels.map(|it| it.read)) {
-                (Risk::Change, Some(Effect::Ask)) => {
-                    Some("Allow reads and changes on writer for 1 hour")
-                }
-                _ => expected,
-            };
-            assert_eq!(for_an_hour((risk, levels, reader)), paired);
+            assert_eq!(for_an_hour((Risk::Change, Some(scope))), Some(label));
+            assert_eq!(for_an_hour((Risk::Read, Some(scope))), None);
+            assert_eq!(for_an_hour((Risk::High, Some(scope))), None);
         }
+        assert_eq!(for_an_hour((Risk::Change, None)), None);
     }
 
     #[test]

@@ -67,7 +67,7 @@ impl Open<'_> {
     }
 
     /// Of the last run, which a script shows with its results.
-    fn failure(&mut self) -> Option<Problem> {
+    pub(super) fn failure(&mut self) -> Option<Problem> {
         self.console.read_with(self.cx, |console, _| {
             let shown = console.shown.as_ref().unwrap();
             match shown.script {

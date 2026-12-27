@@ -460,3 +460,36 @@ fn crossing_a_locked_row_keeps_the_chosen_permission_column(cx: &mut TestAppCont
         }
     );
 }
+
+#[test]
+fn a_writer_grant_adds_reads_only_when_the_reader_already_allows_them() {
+    use crate::agents::GrantScope;
+    use datawicket_core::connection::{Reader, ReaderSource};
+
+    let world = World::new(&[Environment::Production, Environment::Production]);
+    let mut access = world.access();
+    let mut writer = world.connections[0].clone();
+    let reader = world.connections[1].id;
+    assert_eq!(
+        access.grant_scope(&writer),
+        Some(GrantScope::ReadsAndChanges)
+    );
+    writer.target.reader = Some(Reader {
+        source: ReaderSource::Saved(reader),
+        fallback: false,
+    });
+    for (read, expected) in [
+        (Effect::Ask, GrantScope::WriterChanges),
+        (Effect::Deny, GrantScope::WriterChanges),
+        (Effect::Allow, GrantScope::WriterReadsAndChanges),
+    ] {
+        let levels = Levels {
+            read,
+            ..Levels::for_environment(Environment::Production)
+        };
+        access.levels.insert(reader, SavedLevels::Set(levels));
+        assert_eq!(access.grant_scope(&writer), Some(expected));
+    }
+    access.levels.remove(&reader);
+    assert_eq!(access.grant_scope(&writer), None);
+}

@@ -161,6 +161,13 @@ impl Problem {
         }
     }
 
+    pub fn locked_connection() -> Self {
+        Self::needs_attention(
+            "This connection is read only",
+            "To allow writes, edit the connection’s access settings.",
+        )
+    }
+
     pub fn of_run(error: &AskError) -> Self {
         let error = match error {
             AskError::Connection(error) => error,

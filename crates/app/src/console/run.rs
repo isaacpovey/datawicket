@@ -377,7 +377,18 @@ impl Console {
             Ending::Finished(_) | Ending::Cancelled => None,
             Ending::Failed(error) => Some(error),
         };
-        let problem = error.as_ref().map(Problem::of_run);
+        let locked = self
+            .link
+            .as_ref()
+            .is_some_and(|link| link.connection.writer.read_only);
+        let problem = error.as_ref().map(|error| match error {
+            AskError::Connection(ConnectionError::Engine(EngineError::Refused(_))) if locked => {
+                Problem::locked_connection()
+            }
+            AskError::Connection(_) | AskError::Moved | AskError::NoAnswer => {
+                Problem::of_run(error)
+            }
+        });
         let may_have_changed = self.shown_run(ran, cx).may_have_changed;
         let said = problem.clone().map(|problem| match may_have_changed {
             true => problem,

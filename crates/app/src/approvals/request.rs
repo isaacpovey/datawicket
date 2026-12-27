@@ -21,7 +21,7 @@ use super::{
     words,
 };
 use crate::{
-    agents::{Presses, sheet_in},
+    agents::{GrantScope, Presses, sheet_in},
     alert::{self, Afterwards},
     error::AppError,
     search_list::Step,
@@ -75,6 +75,7 @@ struct Seen {
     source: Reading,
     connection: Option<ConnectionFace>,
     levels: Option<Levels>,
+    grant: Option<GrantScope>,
     /// Lies over it, here or in a window of its own, and can leave by itself.
     sheet: Option<ConsentId>,
 }
@@ -266,14 +267,13 @@ impl Request {
         is_open
             && match choice {
                 Choice::RunOnce => is_read,
-                Choice::AllowForAnHour => is_read && self.for_an_hour(cx).is_some(),
+                Choice::AllowForAnHour => is_read && self.for_an_hour().is_some(),
                 Choice::Reject => self.too_long_by(cx) == 0,
             }
     }
 
-    pub(super) fn for_an_hour(&self, cx: &App) -> Option<&'static str> {
-        let reader = self.question.request.connection.target.saved_reader();
-        words::for_an_hour((self.question.risk, self.levels(cx), reader))
+    pub(super) fn for_an_hour(&self) -> Option<&'static str> {
+        words::for_an_hour((self.question.risk, self.seen.grant))
     }
 
     /// For a key or a click.
@@ -423,6 +423,12 @@ impl Seen {
             source: source.read(cx).reading(),
             connection: known.map(|it| it.face.clone()),
             levels: levels_of((question, services), cx),
+            grant: services
+                .agents
+                .read(cx)
+                .read()
+                .ok()
+                .and_then(|access| access.grant_scope(&question.request.connection)),
             sheet: sheet_in((services, cx)),
         }
     }

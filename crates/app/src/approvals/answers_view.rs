@@ -55,7 +55,7 @@ impl Request {
         match self.place {
             Place::SmallWindow => buttons.child(div().flex_1()).child(run),
             Place::Page => {
-                let hour = self.for_an_hour(cx).map(|label| {
+                let hour = self.for_an_hour().map(|label| {
                     let hour = self.button((label.into(), Choice::AllowForAnHour), cx);
                     named(("allow for an hour", hour.icon(IconName::Clock)))
                 });

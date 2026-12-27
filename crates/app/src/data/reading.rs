@@ -111,8 +111,7 @@ impl DataView {
     fn route_for(&self, reach: &Reach) -> ReadRoute {
         match reach {
             Reach::More(_) => self.shown.as_ref().map_or(self.reads, |it| it.reads),
-            // A failed refresh leaves the save notice pending until a writer read succeeds.
-            Reach::Start | Reach::Again(_) if self.just_saved.is_some() => ReadRoute::Writer,
+            Reach::Start | Reach::Again(_) if self.after_save.is_some() => ReadRoute::Writer,
             Reach::Start => self.reads,
             Reach::Again(reads) => *reads,
         }
@@ -349,6 +348,9 @@ impl DataView {
         let access = crate::console::Access::for_grid(&saved.writer);
         if self.whereabouts == Whereabouts::Moved {
             self.forget_places(cx);
+            if !self.connection.is_same_place(&saved) {
+                self.after_save = None;
+            }
             (self.connection, self.access) = (saved, access);
             self.whereabouts = Whereabouts::Here;
             self.suggest_columns(cx);

@@ -13,6 +13,7 @@ use datawicket_store::Agent;
 use gpui::SharedString;
 use time::{Duration, OffsetDateTime};
 
+use super::GrantScope;
 use super::visible::{shortened, visible, visible_path, without_quotes};
 use crate::console::{count, sentence, time_since};
 
@@ -166,11 +167,15 @@ pub fn last_used((at, now): (OffsetDateTime, OffsetDateTime)) -> String {
 }
 
 /// `until` is a time on the person's clock.
-pub fn temporarily_allowed(((up_to, levels), until): ((Risk, Levels), &str)) -> String {
-    let allowed = match (up_to, levels.read) {
-        (Risk::Read, Effect::Allow | Effect::Ask | Effect::Deny) => "read data",
-        (Risk::Change | Risk::High, Effect::Ask) => "read and change data",
-        (Risk::Change | Risk::High, Effect::Allow | Effect::Deny) => "change data",
+pub fn temporarily_allowed(((up_to, scope), until): ((Risk, GrantScope), &str)) -> String {
+    let allowed = match (up_to, scope) {
+        (Risk::Read, _) => "read data",
+        (Risk::Change | Risk::High, GrantScope::Changes) => "change data",
+        (Risk::Change | Risk::High, GrantScope::ReadsAndChanges) => "read and change data",
+        (Risk::Change | Risk::High, GrantScope::WriterChanges) => "change data on the writer",
+        (Risk::Change | Risk::High, GrantScope::WriterReadsAndChanges) => {
+            "read and change data on the writer"
+        }
     };
     format!("May {allowed} until {until}")
 }
@@ -403,21 +408,34 @@ mod tests {
 
     #[test]
     fn temporary_access_is_worded_as_what_it_allows() {
-        let denied = Levels {
-            read: Effect::Deny,
-            ..PRODUCTION
-        };
-        for (up_to, levels, expected) in [
-            (Risk::Change, STAGING, "May change data until 14:30"),
+        for (up_to, scope, expected) in [
             (
                 Risk::Change,
-                PRODUCTION,
+                GrantScope::Changes,
+                "May change data until 14:30",
+            ),
+            (
+                Risk::Change,
+                GrantScope::ReadsAndChanges,
                 "May read and change data until 14:30",
             ),
-            (Risk::Change, denied, "May change data until 14:30"),
-            (Risk::Read, PRODUCTION, "May read data until 14:30"),
+            (
+                Risk::Change,
+                GrantScope::WriterChanges,
+                "May change data on the writer until 14:30",
+            ),
+            (
+                Risk::Change,
+                GrantScope::WriterReadsAndChanges,
+                "May read and change data on the writer until 14:30",
+            ),
+            (
+                Risk::Read,
+                GrantScope::ReadsAndChanges,
+                "May read data until 14:30",
+            ),
         ] {
-            assert_eq!(temporarily_allowed(((up_to, levels), "14:30")), expected);
+            assert_eq!(temporarily_allowed(((up_to, scope), "14:30")), expected);
         }
     }
 

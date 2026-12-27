@@ -47,7 +47,31 @@ impl SavedLevels {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrantScope {
+    Changes,
+    ReadsAndChanges,
+    WriterChanges,
+    WriterReadsAndChanges,
+}
+
 impl SavedAccess {
+    /// A grant replaces Ask on the writer. The reader still judges each read separately.
+    pub fn grant_scope(&self, connection: &Connection) -> Option<GrantScope> {
+        let read = self.levels_of(connection.id)?.that_apply().read;
+        let reader = match connection.target.saved_reader() {
+            Some(id) => Some(self.levels_of(id)?.that_apply().read),
+            None => None,
+        };
+        Some(match (read, reader) {
+            (Effect::Ask, None) => GrantScope::ReadsAndChanges,
+            (Effect::Allow | Effect::Deny, None) => GrantScope::Changes,
+            (Effect::Ask, Some(Effect::Allow)) => GrantScope::WriterReadsAndChanges,
+            (Effect::Ask, Some(Effect::Ask | Effect::Deny))
+            | (Effect::Allow | Effect::Deny, Some(_)) => GrantScope::WriterChanges,
+        })
+    }
+
     pub fn agent(&self, id: AgentId) -> Option<&Agent> {
         self.agents.iter().find(|agent| agent.id == id)
     }

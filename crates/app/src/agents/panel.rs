@@ -19,7 +19,7 @@ use time::OffsetDateTime;
 use super::{
     change_access, change_access_or,
     identity::{agent_tile, identity_line},
-    known::{AgentStore, SavedAccess, Sight},
+    known::{AgentStore, GrantScope, SavedAccess, Sight},
     local_time::{clock, date, local},
     ticks::{Place, Tick, Ticks},
     visible::visible_path,
@@ -163,7 +163,13 @@ impl AgentPanel {
         let now = OffsetDateTime::now_utc();
         let rows = access.grants.iter().filter_map(|grant| match grant {
             Checked::Trusted(grant) if grant.agent == agent.id && now < grant.until => {
-                Some(self.grant_row((id_of(grant), words_for((grant, access))), cx))
+                let scope = self
+                    .services
+                    .known
+                    .read(cx)
+                    .find(grant.connection)
+                    .and_then(|known| access.grant_scope(&known.saved));
+                Some(self.grant_row((id_of(grant), words_for((grant, scope))), cx))
             }
             Checked::Tampered(id) if id.agent == agent.id => {
                 let words = "Was changed outside DataWicket, so it does not count".to_owned();
@@ -292,10 +298,10 @@ fn id_of(grant: &TemporaryGrant) -> GrantId {
     }
 }
 
-fn words_for((grant, access): (&TemporaryGrant, &SavedAccess)) -> String {
+fn words_for((grant, scope): (&TemporaryGrant, Option<GrantScope>)) -> String {
     let until = clock(local(grant.until));
-    match access.levels_of(grant.connection) {
-        Some(levels) => temporarily_allowed(((grant.up_to, levels.that_apply()), &until)),
+    match scope {
+        Some(scope) => temporarily_allowed(((grant.up_to, scope), &until)),
         None => format!("Until {until}"),
     }
 }

@@ -40,7 +40,7 @@ pub use self::{
     guard::{Press, Presses},
     guide::{Guide, quit},
     installing::Setup,
-    known::{AgentStore, KnownAgents, SavedAccess},
+    known::{AgentStore, GrantScope, KnownAgents, SavedAccess},
     local_time::{clock, local},
     main_window_sheet::MainWindowSheet,
     page::AgentsPage,

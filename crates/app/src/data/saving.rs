@@ -15,7 +15,7 @@ use super::{
     plan::{Edits, Plan},
     reading::in_words,
 };
-use crate::console::count;
+use crate::{console::count, read_route::ReadRoute};
 
 /// Nothing else is changed until it ends.
 pub struct Saving {
@@ -32,10 +32,10 @@ pub enum Stage {
     Comparing,
 }
 
-/// The rows of a save, to look for in what is read afterwards.
-pub struct JustSaved {
-    count: usize,
-    keys: Vec<Key>,
+/// Only a successful replacement read from the writer settles a possible change.
+pub enum AfterSave {
+    CheckWriter,
+    Saved { count: usize, keys: Vec<Key> },
 }
 
 type Key = Vec<(String, Value)>;
@@ -226,6 +226,10 @@ impl DataView {
             return self.all_saved(ids, (window, cx));
         };
         let (saved, error) = taken_apart(error);
+        let uncertain = is_uncertain(&error);
+        if saved > 0 || uncertain {
+            self.expect_refresh(AfterSave::CheckWriter);
+        }
         let before = match saved {
             0 => String::new(),
             saved => {
@@ -236,7 +240,7 @@ impl DataView {
         if let Some(id) = conflicting(&error).and_then(|edit| ids.get(edit)) {
             return self.look_at_conflict((*id, before), (window, cx));
         }
-        let next = match is_uncertain(&error) {
+        let next = match uncertain {
             true => "Some may be saved all the same, so look before you save again.",
             false => "Correct it if you can, and save again.",
         };
@@ -250,8 +254,15 @@ impl DataView {
         self.plan((window, cx));
     }
 
+    fn expect_refresh(&mut self, outcome: AfterSave) {
+        self.after_save = Some(outcome);
+        if let Some(shown) = &mut self.shown {
+            shown.reads = ReadRoute::Writer;
+        }
+    }
+
     fn all_saved(&mut self, ids: &[RowId], (window, cx): InWindow<'_, '_>) {
-        self.just_saved = Some(JustSaved {
+        self.expect_refresh(AfterSave::Saved {
             count: ids.len(),
             keys: self.keys_of(ids, cx),
         });
@@ -279,7 +290,7 @@ impl DataView {
 
     /// A row that no longer meets the filter, or is further down now, seems to have vanished.
     pub(super) fn after_reading_again(&mut self, cx: &mut Context<Self>) {
-        let Some(JustSaved { count, keys }) = self.just_saved.take() else {
+        let Some(AfterSave::Saved { count, keys }) = self.after_save.take() else {
             return;
         };
         let missing = self.with_rows(

@@ -189,3 +189,65 @@ fn restoring_the_original_connection_finishes_a_pending_writer_refresh(cx: &mut 
     assert_eq!(replica.asked.lock().unwrap().len(), 1);
     assert_eq!(it.rows(), it.stored());
 }
+
+#[gpui::test]
+fn refresh_checks_the_writer_after_a_partial_or_uncertain_save(cx: &mut TestAppContext) {
+    use datawicket_core::engine::EngineError;
+    for error in [
+        EngineError::Lost,
+        EngineError::PartlySaved {
+            saved: 1,
+            error: Box::new(EngineError::Unsupported("unsupported edit".to_owned())),
+        },
+    ] {
+        let (mut it, _, replica) = paired(3, cx);
+        it.type_in((0, &[3]), "one");
+        it.type_in((1, &[3]), "two");
+        it.store(|rows| rows[0][3] = text("one"));
+        *it.world.database.rows.refuses_save.lock().unwrap() = Some(error);
+        it.save();
+        it.wait_until_saved();
+        assert!(it.changes() > 0);
+        it.act(DataView::refresh);
+        it.agree();
+        it.wait_until_read();
+        assert_eq!(it.rows(), it.stored());
+        assert_eq!(it.saved().len(), 2);
+        assert_eq!(replica.asked.lock().unwrap().len(), 1);
+    }
+}
+
+#[gpui::test]
+fn a_draft_after_a_failed_save_refresh_keeps_paging_on_the_writer(cx: &mut TestAppContext) {
+    let (mut it, reader, replica) = paired(410, cx);
+    it.store(|rows| {
+        rows[209][3] = text("new");
+        rows[409][3] = text("last");
+    });
+    it.type_in((0, &[3]), "saved");
+    *it.world.database.rows.refuses.lock().unwrap() =
+        Some(datawicket_core::engine::EngineError::Lost);
+    it.save();
+    it.wait_until_saved();
+    assert!(it.read(|view, _| view.trouble.is_some()));
+    it.store(|rows| rows.push(order(411)));
+    let place = it.read(|view, _| view.place());
+    assert_eq!(it.world.block_on(place.count(None)).unwrap(), 411);
+    it.type_in((1, &[3]), "draft");
+    it.act(|view, args| view.put_right(&Remedy::LoadAgain, args));
+    it.wait_until_read();
+    assert_eq!(it.rows()[1][3], text("draft"));
+    assert_eq!(it.rows()[209][3], text("new"));
+    let mut other = reader.clone();
+    other.target.hosts[0].host = "moved".to_owned();
+    it.world.save(other);
+    it.wait_for(|view| view.whereabouts == Whereabouts::Moved);
+    it.world.save(reader);
+    it.wait_for(|view| view.whereabouts == Whereabouts::Here);
+    it.act(DataView::read_more);
+    it.wait_until_read();
+    assert_eq!(it.rows()[1][3], text("draft"));
+    assert_eq!(it.rows()[409][3], text("last"));
+    assert_eq!(it.saved().len(), 1);
+    assert_eq!(replica.asked.lock().unwrap().len(), 1);
+}
