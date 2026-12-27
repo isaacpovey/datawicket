@@ -45,6 +45,11 @@ impl Sidebar {
             .collect()
     }
 
+    pub fn query_button(&self, position: usize) -> Point<Pixels> {
+        let list = self.scroll.0.borrow().base_handle.bounds();
+        point(list.right() - px(20.), self.place_in_row(position, 0.5).y)
+    }
+
     /// A place in the window: this far down the row, from 0 to 1.
     pub fn place_in_row(&self, position: usize, fraction: f32) -> Point<Pixels> {
         let list = self.scroll.0.borrow().base_handle.bounds();

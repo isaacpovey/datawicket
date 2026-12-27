@@ -10,15 +10,22 @@ use crate::tokens::ActiveTokens;
 #[derive(IntoElement)]
 pub struct EmptyState {
     title: SharedString,
-    message: SharedString,
+    message: Option<SharedString>,
     action: Option<Button>,
 }
 
 impl EmptyState {
     pub fn new(title: impl Into<SharedString>, message: impl Into<SharedString>) -> Self {
         Self {
+            message: Some(message.into()),
+            ..Self::title_only(title)
+        }
+    }
+
+    pub fn title_only(title: impl Into<SharedString>) -> Self {
+        Self {
             title: title.into(),
-            message: message.into(),
+            message: None,
             action: None,
         }
     }
@@ -46,13 +53,15 @@ impl RenderOnce for EmptyState {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.title),
             )
-            .child(
-                div()
-                    .max_w(px(360.))
-                    .text_center()
-                    .text_color(cx.tokens().muted)
-                    .child(self.message),
-            )
+            .when_some(self.message, |state, message| {
+                state.child(
+                    div()
+                        .max_w(px(360.))
+                        .text_center()
+                        .text_color(cx.tokens().muted)
+                        .child(message),
+                )
+            })
             .when_some(self.action, |state, action| {
                 state.child(div().pt(px(12.)).child(action))
             })

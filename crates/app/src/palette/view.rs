@@ -138,7 +138,7 @@ impl Palette {
         let words = match self.blank(cx) {
             Blank::TooEarly => "",
             Blank::Loading => "Loading…",
-            Blank::NoConnections => "Nothing to search yet. Add a connection first.",
+            Blank::NoConnections => "Add a connection to search.",
             Blank::NothingFound => "Nothing found",
             Blank::NoCommand => "No command has that name",
         };

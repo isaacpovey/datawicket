@@ -153,6 +153,13 @@ impl Shell {
                 };
                 self.open_found(&found, (window, cx));
             }
+            SidebarEvent::NewQuery(id) => {
+                let tab = SavedTab {
+                    connection: Some(*id),
+                    ..SavedTab::new(TabKind::Console)
+                };
+                self.open_tab(&tab, (window, cx));
+            }
             SidebarEvent::Folded => self.save(window, cx),
         }
     }

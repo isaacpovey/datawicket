@@ -1,9 +1,6 @@
 use std::iter;
 
-use datawicket_core::{
-    connection::{Environment, FolderId, SignInKind},
-    engine::IamRegion,
-};
+use datawicket_core::connection::{Environment, FolderId};
 use datawicket_ui::{
     ActiveTokens, Availability, Button, ButtonKind, ErrorState, Icon, IconName, Logo, PickerChip,
     SegmentedControl, StatusRow, title,
@@ -22,7 +19,7 @@ use super::{
     draft::Picked,
     fields::{full_width, labelled},
     steps::Moment,
-    trouble::{Remedy, Trouble, alternatives, url_advice},
+    trouble::{Remedy, Trouble, url_advice},
 };
 use crate::{
     actions::Save,
@@ -42,7 +39,7 @@ impl Render for ConnectionForm {
             .pb(px(40.))
             .flex()
             .flex_col()
-            .child(self.heading(cx))
+            .child(div().pb(px(16.)).child(title(self.name()).truncate()))
             .child(self.address(cx))
             .child(self.settings(cx))
             .child(div().mt(px(16.)).h(px(1.)).bg(cx.tokens().line))
@@ -64,24 +61,6 @@ impl Render for ConnectionForm {
 }
 
 impl ConnectionForm {
-    fn heading(&self, cx: &Context<Self>) -> Div {
-        let names: Vec<_> = self
-            .services
-            .engines
-            .engines()
-            .iter()
-            .map(|engine| engine.descriptor().name.to_owned())
-            .collect();
-        let hint = format!(
-            "Paste a {} URL, or fill in the fields.",
-            alternatives(&names)
-        );
-        div()
-            .pb(px(16.))
-            .child(title(self.name()).truncate())
-            .child(div().pt(px(2.)).text_color(cx.tokens().muted).child(hint))
-    }
-
     fn name(&self) -> SharedString {
         match self.subject {
             Subject::New(_) => "New connection".into(),
@@ -311,31 +290,9 @@ impl ConnectionForm {
             .flex()
             .items_center()
             .gap(px(8.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .pr(px(16.))
-                    .text_color(cx.tokens().dim)
-                    .child(self.note()),
-            )
+            .justify_end()
             .child(test)
             .child(save)
-    }
-
-    /// Where the secret that signs in is kept.
-    fn note(&self) -> &'static str {
-        let iam_region = self.draft.picked.engine.descriptor().iam_region;
-        match (self.draft.sign_in(), iam_region) {
-            (SignInKind::None, _) => "",
-            (SignInKind::Password, _) => "The password is kept in your Keychain.",
-            (SignInKind::AwsIam, IamRegion::Used) => {
-                "No password is stored. A new AWS token is made for each connection."
-            }
-            (SignInKind::AwsIam, IamRegion::Unused) => {
-                "No password is stored. It connects directly over TLS."
-            }
-        }
     }
 }
 

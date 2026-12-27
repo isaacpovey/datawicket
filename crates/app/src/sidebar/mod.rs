@@ -96,6 +96,7 @@ pub enum InFront {
 }
 
 pub enum SidebarEvent {
+    NewQuery(ConnectionId),
     OpenForm(Subject),
     OpenObject(ConnectionId, ObjectRef, OpenAs),
     /// Other folders are collapsed now.

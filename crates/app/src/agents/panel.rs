@@ -318,11 +318,7 @@ impl Render for AgentPanel {
         let shown = access.and_then(|access| Some((access.agent(self.agent?)?, access)));
         match shown {
             Some(shown) => self.about(shown, cx),
-            None => EmptyState::new(
-                "No agent selected",
-                "Select one to see and change its access.",
-            )
-            .into_any_element(),
+            None => EmptyState::title_only("No agent selected").into_any_element(),
         }
     }
 }

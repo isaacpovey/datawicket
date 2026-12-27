@@ -75,8 +75,8 @@ impl View for Entity<Console> {
         let console = self.read(cx);
         match console.saved_query(cx) {
             Some(query) if console.text(cx).slice(..) == query.source.as_str() => None,
-            Some(_) => Some("What you changed since you last saved it is deleted.".into()),
-            None => (!console.is_blank(cx)).then(|| "Its text is deleted.".into()),
+            Some(_) => Some("Unsaved changes will be lost.".into()),
+            None => (!console.is_blank(cx)).then(|| "The unsaved query will be lost.".into()),
         }
     }
 

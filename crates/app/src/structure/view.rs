@@ -189,11 +189,7 @@ impl Structure {
         match shown.page {
             Page::Structure | Page::Schema | Page::Indexes => self.list(shown, cx),
             Page::Definition | Page::Source if shown.content.answer.source.is_none() => {
-                EmptyState::new(
-                    "Nothing to show",
-                    "The server does not give the source of this.",
-                )
-                .into_any_element()
+                EmptyState::title_only("Source unavailable").into_any_element()
             }
             Page::Definition | Page::Source => Editor::new(&self.text)
                 .readonly(true)

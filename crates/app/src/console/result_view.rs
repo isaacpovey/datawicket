@@ -35,7 +35,7 @@ impl Console {
         });
         if !has_result && self.visible_work().is_none() {
             return pane.when(self.problem.is_none(), |pane| {
-                pane.child(nothing_yet(self.returns(cx)))
+                pane.child(EmptyState::title_only("No results yet"))
             });
         }
         pane.child(self.result_bar(cx)).child(
@@ -185,8 +185,7 @@ impl Console {
                     let returned = shown.results.statements.get(position)?.returned;
                     let is_done = shown.results.statements[position].took.is_some();
                     is_done.then(|| {
-                        EmptyState::new(returned_words(returned), "The statement returned no rows.")
-                            .into_any_element()
+                        EmptyState::title_only(returned_words(returned)).into_any_element()
                     })
                 }
             },
@@ -274,7 +273,7 @@ fn returned_words(returned: Returned) -> String {
 fn warning(shown: &Shown) -> Option<&'static str> {
     match &shown.results.ending {
         Some(Ending::Finished(summary)) if summary.truncated => {
-            Some("Stopped at the limit. Export to get everything.")
+            Some("Result limit reached. Export for full results.")
         }
         Some(Ending::Cancelled) => Some("Cancelled"),
         Some(Ending::Failed(_)) if !shown.grids.is_empty() => Some("Incomplete"),
@@ -283,12 +282,4 @@ fn warning(shown: &Shown) -> Option<&'static str> {
             .has_hidden_statements()
             .then_some("Only the first results are shown"),
     }
-}
-
-fn nothing_yet(returns: Returns) -> EmptyState {
-    let hint = match returns {
-        Returns::Rows => "Run a statement to see its rows here.",
-        Returns::Documents => "Run the script to see what it leaves here.",
-    };
-    EmptyState::new("No results yet", hint)
 }

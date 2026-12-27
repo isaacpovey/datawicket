@@ -1,7 +1,7 @@
 use datawicket_core::connection::ConnectionId;
 use datawicket_store::Item;
 use datawicket_ui::{
-    ActiveTokens, CONTROL_HEIGHT, CONTROL_RADIUS, ConnectionLabel, Icon, IconName, Tokens,
+    ActiveTokens, Button, CONTROL_HEIGHT, CONTROL_RADIUS, ConnectionLabel, Icon, IconName, Tokens,
 };
 use gpui::{
     ClickEvent, Context, Div, ElementId, InteractiveElement, MouseButton, MouseDownEvent,
@@ -11,7 +11,7 @@ use gpui::{
 use gpui_component::{input::Input, tooltip::Tooltip};
 
 use super::{
-    Sidebar,
+    Sidebar, SidebarEvent,
     drag::{Dragged, draggable},
     link::Status,
     objects::Object,
@@ -115,20 +115,12 @@ impl Sidebar {
             fold,
         } = folder;
         let tokens = cx.tokens();
-        let chevron = match fold {
-            Fold::Open => IconName::ChevronDown,
-            Fold::Collapsed => IconName::ChevronRight,
-        };
         let count =
             (*fold == Fold::Collapsed).then(|| faint(connections.to_string().into(), tokens));
         let line = line
             .pl(indent(*depth) + px(5.))
             .text_color(tokens.muted)
-            .child(
-                div()
-                    .text_color(tokens.dim)
-                    .child(Icon::from(chevron).size(px(12.))),
-            );
+            .child(chevron(*fold, tokens));
         let item = Item::Folder(*id);
         match self.rename_box(item) {
             Some(input) => line.child(input),
@@ -155,11 +147,17 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) -> Div {
         let tokens = cx.tokens();
-        let line = line.pl(indent(depth) + px(9.));
+        let line = line.pl(indent(depth) + px(5.));
         let (Some(connection), Some(link)) = (self.saved(cx).connection(id), self.links.get(&id))
         else {
             return line;
         };
+        let fold = if link.contents.is_some() {
+            Fold::Open
+        } else {
+            Fold::Collapsed
+        };
+        let line = line.child(chevron(fold, tokens));
         let face = connection.face.clone();
         let item = Item::Connection(id);
         if let Some(input) = self.rename_box(item) {
@@ -195,6 +193,18 @@ impl Sidebar {
         line.text_color(color)
             .child(draggable(label, dragged))
             .children(status_mark(&status, tokens))
+            .child(Self::new_query(id, cx))
+    }
+
+    fn new_query(id: ConnectionId, cx: &Context<Self>) -> Button {
+        Button::icon_only(IconName::Terminal, "New query")
+            .in_a_list()
+            .scrolls()
+            .size(px(22.))
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.stop_propagation();
+                cx.emit(SidebarEvent::NewQuery(id));
+            }))
     }
 
     fn rename_box(&self, item: Item) -> Option<Div> {
@@ -295,7 +305,7 @@ fn status_mark(status: &Status, tokens: &Tokens) -> Option<Stateful<Div>> {
         Status::NeedsAwsSignIn { profile } => (
             IconName::Key,
             tokens.amber,
-            format!("The AWS session for {profile} has expired. Click to sign in to AWS.").into(),
+            format!("AWS session expired for {profile}. Sign in.").into(),
         ),
         Status::WaitingForBrowser => (IconName::Clock, tokens.amber, FINISH_IN_BROWSER.into()),
         Status::Failed(reason) => (IconName::Close, tokens.red, reason.clone()),
@@ -309,6 +319,17 @@ fn status_mark(status: &Status, tokens: &Tokens) -> Option<Stateful<Div>> {
         .child(Icon::from(icon).size(px(13.)))
         .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx));
     Some(mark)
+}
+
+fn chevron(fold: Fold, tokens: &Tokens) -> Div {
+    let icon = match fold {
+        Fold::Open => IconName::ChevronDown,
+        Fold::Collapsed => IconName::ChevronRight,
+    };
+    div()
+        .flex_none()
+        .text_color(tokens.dim)
+        .child(Icon::from(icon).size(px(12.)))
 }
 
 fn faint(text: SharedString, tokens: &Tokens) -> Div {

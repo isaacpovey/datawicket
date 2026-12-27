@@ -9,8 +9,8 @@ use gpui_component::tooltip::Tooltip;
 use super::{ClickHandler, EnvironmentTag};
 use crate::{
     focus::FocusRing,
-    icon::Icon,
-    tokens::{ActiveTokens, CONTROL_HEIGHT, CONTROL_RADIUS},
+    icon::{Icon, IconName},
+    tokens::{ActiveTokens, CONTROL_HEIGHT, CONTROL_RADIUS, Tokens},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +39,7 @@ pub struct Tab {
     selection: Selection,
     focus: Option<FocusHandle>,
     on_click: Option<ClickHandler>,
+    on_close: Option<ClickHandler>,
 }
 
 impl Tab {
@@ -55,6 +56,7 @@ impl Tab {
             selection: Selection::Unselected,
             focus: None,
             on_click: None,
+            on_close: None,
         }
     }
 
@@ -77,6 +79,13 @@ impl Tab {
         }
     }
 
+    pub fn on_close(self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        Self {
+            on_close: Some(Box::new(handler)),
+            ..self
+        }
+    }
+
     pub fn on_click(self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         Self {
             on_click: Some(Box::new(handler)),
@@ -92,6 +101,7 @@ impl RenderOnce for Tab {
         let is_selected = self.selection == Selection::Selected;
         div()
             .id(self.id)
+            .group("tab")
             .role(Role::Tab)
             .aria_label(self.title.clone())
             .aria_selected(is_selected)
@@ -117,7 +127,40 @@ impl RenderOnce for Tab {
             .when_some(self.environment, |tab, environment| {
                 tab.child(EnvironmentTag(environment))
             })
+            .when_some(self.on_close, |tab, handler| {
+                tab.pr(px(6.))
+                    .child(close_button((self.selection, handler), tokens))
+            })
             .tooltip(move |window, cx| Tooltip::new(full_title.clone()).build(window, cx))
             .when_some(self.on_click, |tab, handler| tab.on_click(handler))
     }
+}
+
+fn close_button(
+    (selection, handler): (Selection, ClickHandler),
+    tokens: &'static Tokens,
+) -> impl IntoElement {
+    div()
+        .id("close")
+        .role(Role::Button)
+        .aria_label("Close tab")
+        .size(px(20.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .text_color(tokens.muted)
+        .when(selection == Selection::Unselected, |button| {
+            button
+                .invisible()
+                .group_hover("tab", |style| style.visible())
+        })
+        .hover(|style| style.bg(tokens.hover).text_color(tokens.text))
+        .child(Icon::from(IconName::Close).size(px(12.)))
+        .tooltip(|window, cx| Tooltip::new("Close tab").build(window, cx))
+        .on_click(move |event, window, cx| {
+            cx.stop_propagation();
+            handler(event, window, cx);
+        })
 }

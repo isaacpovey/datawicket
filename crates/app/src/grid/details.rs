@@ -113,7 +113,7 @@ pub fn field(column: &Column, value: &Value, tokens: &Tokens) -> Div {
             div()
                 .text_size(px(12.))
                 .text_color(tokens.dim)
-                .child("There is more. Copy the cell to get all of it.")
+                .child("Truncated. Copy the cell for the full value.")
         }))
 }
 

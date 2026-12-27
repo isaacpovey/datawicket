@@ -259,16 +259,34 @@ impl Shell {
     fn close_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.tabs.active() {
             None => self.close_window(window, cx),
-            Some(tab) => match tab.view.lost_on_close(cx) {
-                Some(lost) => ask_before_closing(lost, (window, cx)),
-                None => self.close_active_tab(window, cx),
-            },
+            Some(tab) => self.request_close(tab.id, (window, cx)),
         }
     }
 
-    fn close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.tabs.close_active();
-        self.show_active_tab(window, cx);
+    fn request_close(&mut self, id: TabId, (window, cx): (&mut Window, &mut Context<Self>)) {
+        let lost = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == id)
+            .and_then(|tab| tab.view.lost_on_close(cx));
+        match lost {
+            Some(lost) => ask_before_closing((id, lost), (window, cx)),
+            None => self.close_by_id(id, (window, cx)),
+        }
+    }
+
+    fn close_by_id(&mut self, id: TabId, (window, cx): (&mut Window, &mut Context<Self>)) {
+        let Some(position) = self.tabs.iter().position(|tab| tab.id == id) else {
+            return;
+        };
+        if position == self.tabs.active_position() {
+            self.tabs.close_active();
+            self.show_active_tab(window, cx);
+        } else {
+            self.tabs.close(position);
+            self.save(window, cx);
+            cx.notify();
+        }
     }
 
     fn toggle_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -321,10 +339,7 @@ impl Shell {
         self.tabs
             .active()
             .and_then(|tab| tab.view.details(window, cx))
-            .unwrap_or_else(|| {
-                EmptyState::new("Nothing selected", "Select a row to see its details here.")
-                    .into_any_element()
-            })
+            .unwrap_or_else(|| EmptyState::title_only("No row selected").into_any_element())
     }
 
     fn content(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -343,8 +358,10 @@ impl Shell {
     }
 }
 
-/// Nothing reaches the shell while the question is open, so the tab in front stays the same.
-fn ask_before_closing(lost: SharedString, (window, cx): (&mut Window, &mut Context<Shell>)) {
+fn ask_before_closing(
+    (id, lost): (TabId, SharedString),
+    (window, cx): (&mut Window, &mut Context<Shell>),
+) {
     let shell = cx.entity();
     window.open_alert_dialog(cx, move |alert, _, _| {
         let shell = shell.clone();
@@ -354,7 +371,7 @@ fn ask_before_closing(lost: SharedString, (window, cx): (&mut Window, &mut Conte
             .show_cancel(true)
             .ok_text("Discard and close")
             .on_ok(move |_, window, cx| {
-                shell.update(cx, |shell, cx| shell.close_active_tab(window, cx));
+                shell.update(cx, |shell, cx| shell.close_by_id(id, (window, cx)));
                 true
             })
     });
@@ -367,7 +384,7 @@ fn new_split(cx: &mut App) -> Entity<ResizableState> {
 }
 
 fn nothing_open(window: &Window) -> EmptyState {
-    EmptyState::new("Nothing open", "Start a query, or open a table.").action(button_for(
+    EmptyState::title_only("No tabs open").action(button_for(
         NewQuery,
         Button::new("New query"),
         window,
@@ -375,11 +392,7 @@ fn nothing_open(window: &Window) -> EmptyState {
 }
 
 fn no_connections(window: &Window) -> EmptyState {
-    EmptyState::new(
-        "No connections yet",
-        "Add a Postgres or MongoDB database to start.",
-    )
-    .action(button_for(
+    EmptyState::title_only("No connections").action(button_for(
         NewConnection,
         Button::new("Add a connection").kind(ButtonKind::Primary),
         window,

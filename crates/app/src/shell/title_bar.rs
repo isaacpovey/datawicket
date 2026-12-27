@@ -1,6 +1,6 @@
 use datawicket_ui::{ActiveTokens, Button, IconName, Selection, Tab};
 use gpui::{
-    App, Context, Div, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
+    Context, Div, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
@@ -64,15 +64,19 @@ pub fn tab_bar(shell: &Shell, window: &Window, cx: &Context<Shell>) -> impl Into
         ))
 }
 
-fn tabs(shell: &Shell, cx: &App) -> Vec<Tab> {
+fn tabs(shell: &Shell, cx: &Context<Shell>) -> Vec<Tab> {
     shell
         .tabs
         .iter()
         .enumerate()
         .map(|(position, open)| {
+            let id = open.id;
             let tab = Tab::new(("tab", position), open.view.title(cx), open.view.logo(cx))
                 .focus_handle(&open.focus)
                 .selection(Selection::from(position == shell.tabs.active_position()))
+                .on_close(cx.listener(move |shell, _, window, cx| {
+                    shell.request_close(id, (window, cx));
+                }))
                 .on_click(move |_, window, cx| {
                     window.dispatch_action(Box::new(GoToTab(position)), cx);
                 });

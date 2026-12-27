@@ -225,8 +225,8 @@ impl Render for Guide {
                     div()
                         .text_color(cx.tokens().muted)
                         .child(match self.is_quitting {
-                            true => "DataWicket quits when this is done.",
-                            false => "The first time it uses your databases, DataWicket asks you what it can see.",
+                            true => "DataWicket will quit after setup.",
+                            false => "Choose database access when the agent first connects.",
                         }),
                 )
                 .children(in_view(installers).map(|installer| section((installer, self), cx))),

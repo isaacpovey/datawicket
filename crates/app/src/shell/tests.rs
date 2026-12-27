@@ -366,3 +366,40 @@ fn a_new_window_starts_as_the_last_one_ended(cx: &mut TestAppContext) {
     assert_eq!(saved.sidebar, layout.sidebar.toggled());
     assert_eq!(saved.details, layout.details.toggled());
 }
+
+#[gpui::test]
+fn closing_a_background_tab_keeps_the_active_query(cx: &mut TestAppContext) {
+    let (shell, saved, cx) = open_shell(SavedLayout::default(), cx);
+    cx.update(|window, _| window.activate_window());
+    cx.simulate_keystrokes("cmd-t cmd-t cmd-t");
+    cx.run_until_parked();
+    let active = saved.borrow().tabs[2].id;
+    let scroll = shell.read_with(cx, |shell, _| shell.tab_scroll.clone());
+    let first = scroll.bounds_for_item(0).unwrap() + scroll.offset();
+    let close = point(first.right() - px(16.), first.center().y);
+    cx.simulate_mouse_move(close, None, Modifiers::none());
+    cx.simulate_click(close, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(saved.borrow().tabs.len(), 2);
+    assert_eq!(saved.borrow().tabs[saved.borrow().active_tab].id, active);
+}
+
+#[gpui::test]
+fn new_query_uses_the_sidebar_connection(cx: &mut TestAppContext) {
+    let world = World::new(&[Environment::Development, Environment::Production]);
+    let (shell, saved, cx) = open_shell_on(world, SavedLayout::default(), cx);
+    cx.simulate_keystrokes("cmd-t");
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let (chosen, button) = shell.read_with(cx, |shell, cx| {
+        let connections = shell.services.known.read(cx).tree.in_order();
+        (
+            connections[1].id,
+            shell.connections.read(cx).query_button(1),
+        )
+    });
+    cx.simulate_click(button, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(saved.borrow().tabs.len(), 2);
+    assert_eq!(saved.borrow().tabs[1].connection, Some(chosen));
+}

@@ -136,11 +136,11 @@ impl SavedQueriesPage {
 
     fn list(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.services.queries.read(cx).all.is_empty() {
-            return EmptyState::new("Nothing saved yet", "Press ⌘S in a query to keep it here.")
+            return EmptyState::new("No saved queries", "Press ⌘S to save a query.")
                 .into_any_element();
         }
         if self.listed.is_empty() {
-            return EmptyState::new("Nothing found", "Try other words.").into_any_element();
+            return EmptyState::title_only("No matches").into_any_element();
         }
         let rows = cx.processor(|page, range: Range<usize>, _, cx| {
             range
@@ -231,7 +231,7 @@ fn ask_before_deleting(
         let services = services.clone();
         alert
             .title(div().min_w_0().truncate().child(title.clone()))
-            .description("Its text is deleted. A tab it is open in keeps the text.")
+            .description("Open tabs keep a copy of the query.")
             .show_cancel(true)
             .ok_text("Delete query")
             .on_ok(move |_, _, cx| {

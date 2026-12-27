@@ -117,7 +117,7 @@ fn ask_before_deleting(
         let sidebar = sidebar.clone();
         alert
             .title(div().min_w_0().truncate().child(format!("Delete {name}?")))
-            .description("Its saved password is deleted too. The database itself stays as it is.")
+            .description("Also removes the saved password. Database unchanged.")
             .show_cancel(true)
             .ok_text("Delete connection")
             .on_ok(move |_, _, cx| {

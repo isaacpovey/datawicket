@@ -110,16 +110,13 @@ impl Structure {
 
 fn nothing(shown: &Listing) -> EmptyState {
     match (shown.is_searched(), shown.page) {
-        (true, _) => EmptyState::new("Nothing found", "Try other words."),
-        (false, Page::Schema) => EmptyState::new(
-            "No documents yet",
-            "The fields of this collection come from the documents in it.",
-        ),
+        (true, _) => EmptyState::title_only("No matches"),
+        (false, Page::Schema) => EmptyState::title_only("No documents to sample"),
         (false, _) if shown.content.indexes.is_none() => EmptyState::new(
-            "The indexes are not known",
-            "The server did not list them. Your user may not have the right to see them.",
+            "Indexes unavailable",
+            "Check your permission to list indexes.",
         ),
-        (false, _) => EmptyState::new("No indexes", "Nothing is indexed here."),
+        (false, _) => EmptyState::title_only("No indexes"),
     }
 }
 

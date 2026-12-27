@@ -112,7 +112,7 @@ impl Shown {
             Some(named) => Some(named.documents.clone().into_any_element()),
             None => self
                 .finished
-                .map(|_| EmptyState::new("Done", "The script left no values.").into_any_element()),
+                .map(|_| EmptyState::title_only("No values returned").into_any_element()),
         }
     }
 }

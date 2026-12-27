@@ -66,12 +66,12 @@ impl ApprovalsPage {
             div()
                 .px(px(20.))
                 .text_color(cx.tokens().muted)
-                .child("Nothing is waiting for you.")
+                .child("No pending requests")
         });
         div()
             .id("waiting")
             .role(Role::ListBox)
-            .aria_label("Waiting for you")
+            .aria_label("Pending requests")
             .overflow_y_scroll()
             .children(questions)
             .children(nothing)
@@ -230,16 +230,10 @@ impl ApprovalsPage {
         match &self.shown {
             Shown::Request(request) => request.clone().into_any_element(),
             Shown::Earlier(earlier) => earlier.clone().into_any_element(),
-            Shown::Nothing if self.questions.is_empty() => EmptyState::new(
-                "Nothing is waiting for you",
-                "What an agent may not do on its own is asked here first.",
-            )
-            .into_any_element(),
-            Shown::Nothing => EmptyState::new(
-                "An agent is waiting for you",
-                "Select what it asks for in the list.",
-            )
-            .into_any_element(),
+            Shown::Nothing if self.questions.is_empty() => {
+                EmptyState::title_only("No pending approvals").into_any_element()
+            }
+            Shown::Nothing => EmptyState::title_only("Select a request").into_any_element(),
         }
     }
 }

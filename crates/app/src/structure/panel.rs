@@ -42,7 +42,7 @@ impl Structure {
                 Some(index_details(shown.content.indexes().get(at)?))
             }
             Page::Definition | Page::Source => {
-                Some(EmptyState::new("No details", "All of it is on the page.").into_any_element())
+                Some(EmptyState::title_only("No additional details").into_any_element())
             }
         }
     }

@@ -210,14 +210,13 @@ impl DataView {
     }
 
     fn rows(&self, cx: &App) -> AnyElement {
-        let nothing =
-            |title: SharedString, message| EmptyState::new(title, message).into_any_element();
         match &self.shown {
             Some(shown) if shown.sheet.len(cx) == 0 => {
-                let message = match shown.question.filter {
-                    Some(_) => "Nothing meets the filter.",
-                    None => "There is nothing in it yet.",
+                let title = match shown.question.filter {
+                    Some(_) => format!("No {}s match the filter", self.thing()),
+                    None => format!("No {}s", self.thing()),
                 };
+                let empty = EmptyState::title_only(title);
                 // The names of the columns are still worth seeing.
                 match self.returns {
                     Returns::Rows => div()
@@ -225,16 +224,16 @@ impl DataView {
                         .flex()
                         .flex_col()
                         .child(div().h(px(32.)).flex_none().child(shown.sheet.element()))
-                        .child(nothing(format!("No {}s", self.thing()).into(), message))
+                        .child(empty)
                         .into_any_element(),
-                    Returns::Documents => nothing("No documents".into(), message),
+                    Returns::Documents => empty.into_any_element(),
                 }
             }
             Some(shown) => shown.sheet.element(),
             None => div()
                 .p(px(16.))
                 .text_color(cx.tokens().dim)
-                .children(self.is_waiting().then_some("Asking the server…"))
+                .children(self.is_waiting().then_some("Loading…"))
                 .into_any_element(),
         }
     }
@@ -278,13 +277,11 @@ impl DataView {
             Err(CannotEdit::NotDescribed) => match &self.described {
                 Described::Asking => String::new(),
                 Described::Known(_) | Described::NotKnown => {
-                    format!("Cannot be changed. The server does not say what a {thing} is made of.")
+                    "Read only · Schema unavailable".into()
                 }
             },
-            Err(CannotEdit::NoKey) => "Cannot be changed. The table has no primary key.".into(),
-            Err(CannotEdit::NotATable) => {
-                "Cannot be changed. The rows come from other tables.".into()
-            }
+            Err(CannotEdit::NoKey) => "Read only · No primary key".into(),
+            Err(CannotEdit::NotATable) => "Read only · Not a table".into(),
         };
         Some(
             div()

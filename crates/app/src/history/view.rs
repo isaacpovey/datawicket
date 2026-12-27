@@ -28,11 +28,11 @@ impl HistoryPage {
                 ErrorState::new("History could not be read", reason.clone()).into_any_element()
             }
             Runs::Listed(runs) if runs.is_empty() => {
-                let (title, message) = match self.has_filter(cx) {
-                    true => ("Nothing found", "Try other words or fewer filters."),
-                    false => ("Nothing yet", "Every query that runs is listed here."),
+                let title = match self.has_filter(cx) {
+                    true => "No matching queries",
+                    false => "No query history",
                 };
-                EmptyState::new(title, message).into_any_element()
+                EmptyState::title_only(title).into_any_element()
             }
             Runs::Listed(runs) => {
                 let rows = cx.processor(|page, range: Range<usize>, _, cx| {
