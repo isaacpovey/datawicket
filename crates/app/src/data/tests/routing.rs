@@ -160,3 +160,32 @@ fn pages_after_a_save_stay_on_the_writer_until_a_new_query(cx: &mut TestAppConte
     it.wait_until_read();
     assert_eq!(it.rows(), vec![order(210)]);
 }
+
+#[gpui::test]
+fn restoring_the_original_connection_finishes_a_pending_writer_refresh(cx: &mut TestAppContext) {
+    let (mut it, _, replica) = paired(210, cx);
+    let writer = it.read(|view, _| view.connection.writer.clone());
+    it.store(|rows| rows[209][3] = text("updated on writer"));
+    it.type_in((0, &[3]), "mine");
+    it.world.database.rows.holds_saves.send_replace(true);
+    it.save();
+    let rows = &it.world.database.rows;
+    wait_until(it.cx, |_| !rows.saved.lock().unwrap().is_empty());
+    it.world.save(Connection {
+        environment: Environment::Staging,
+        ..writer.clone()
+    });
+    it.wait_for(|view| view.whereabouts == Whereabouts::Moved);
+    it.world.database.rows.holds_saves.send_replace(false);
+    it.wait_until_saved();
+    assert_eq!(it.asks(), 0);
+
+    it.world.save(writer);
+    it.wait_for(|view| view.whereabouts == Whereabouts::Here);
+    it.wait_until_read();
+    it.act(DataView::read_more);
+    it.wait_until_read();
+    assert_eq!(it.saved().len(), 1);
+    assert_eq!(replica.asked.lock().unwrap().len(), 1);
+    assert_eq!(it.rows(), it.stored());
+}

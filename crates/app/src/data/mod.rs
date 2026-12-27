@@ -307,8 +307,8 @@ impl DataView {
         shown.sheet.clone().mark(marks, cx);
     }
 
-    /// Nothing is asked again on its own. What came from the settings before is no longer true,
-    /// but what somebody typed is kept until they give it up.
+    /// Preserve drafts while the connection points elsewhere. A save already sent can
+    /// finish in the meantime, but its refresh must wait for the original endpoints.
     fn follow_connection(&mut self, (window, cx): InWindow<'_, '_>) {
         cx.notify();
         let now = self
@@ -320,10 +320,14 @@ impl DataView {
             .as_ref()
             .is_some_and(|settings| self.connection.is_same_place(settings))
         {
-            if self.whereabouts == Whereabouts::Moved && self.shown.is_some() {
-                self.whereabouts = Whereabouts::Here;
-                self.suggest_columns(cx);
-                self.trouble = None;
+            if self.whereabouts == Whereabouts::Here || self.shown.is_none() {
+                return;
+            }
+            self.whereabouts = Whereabouts::Here;
+            self.suggest_columns(cx);
+            self.trouble = None;
+            if self.just_saved.is_some() {
+                self.read_shown_again((window, cx));
             }
             return;
         }
