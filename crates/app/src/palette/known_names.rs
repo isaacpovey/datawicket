@@ -169,7 +169,7 @@ impl KnownNames {
         for KnownConnection { id, saved, .. } in known {
             let connection = tree.settings(saved);
             let in_store = match self.follows.get(id) {
-                Some(followed) if followed.connection.is_same_place(&connection) => continue,
+                Some(followed) if followed.connection.has_same_catalog(&connection) => continue,
                 Some(_) => SavedNames::OfAnother,
                 None => SavedNames::ItsOwn,
             };

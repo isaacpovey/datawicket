@@ -126,13 +126,7 @@ impl Connections {
                     };
                     place(scope, to)?;
                 }
-                let mut rows = load_connections(scope)?;
-                if rows.iter().any(|row| {
-                    matches!(row, Checked::Trusted(writer) if writer.loses_reader(&connection))
-                }) {
-                    return Err(StoreError::ChangedMeanwhile);
-                }
-                end_grants_unless_same(scope, &connection, &mut rows)?;
+                prepare_update(scope, &connection)?;
                 update_connection(scope, &connection)
             })
             .await
@@ -278,19 +272,28 @@ fn folder_of(scope: &Scope<'_>, id: ConnectionId) -> Result<Option<FolderId>, St
     Ok(folder.map(|Text(id)| id))
 }
 
-/// A person who allowed changes for an hour did so for what the connection was then.
-fn end_grants_unless_same(
-    scope: &Scope<'_>,
-    connection: &Connection,
-    rows: &mut Vec<Checked<Connection, ConnectionId>>,
-) -> Result<(), StoreError> {
-    match take_connection(rows, connection.id) {
-        Ok(saved) if saved.is_same_apart_from_its_place(connection) => return Ok(()),
-        // Nobody can tell what it was.
-        Ok(_) | Err(StoreError::Tampered) => {}
+fn prepare_update(scope: &Scope<'_>, edited: &Connection) -> Result<(), StoreError> {
+    let mut rows = load_connections(scope)?;
+    let before = match take_connection(&mut rows, edited.id) {
+        Ok(saved) => saved,
+        // Nobody can tell what was allowed when the old seal is broken.
+        Err(StoreError::Tampered) => return end_grants_on(scope, edited.id),
         Err(error) => return Err(error),
+    };
+    if before.is_same_apart_from_its_place(edited) {
+        return Ok(());
     }
-    end_grants_on(scope, connection.id)
+    let writers: Vec<_> = rows
+        .into_iter()
+        .filter_map(|row| match row {
+            Checked::Trusted(writer) if writer.loses_reader((&before, edited)) => Some(writer.name),
+            Checked::Trusted(_) | Checked::Tampered(_) => None,
+        })
+        .collect();
+    if !writers.is_empty() {
+        return Err(StoreError::ReaderConflict { writers });
+    }
+    end_grants_on(scope, edited.id)
 }
 
 fn update_connection(scope: &Scope<'_>, connection: &Connection) -> Result<(), StoreError> {

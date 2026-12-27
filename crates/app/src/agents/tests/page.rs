@@ -428,3 +428,35 @@ fn a_locked_connection_only_offers_read_permissions(cx: &mut TestAppContext) {
         }
     );
 }
+
+#[gpui::test]
+fn crossing_a_locked_row_keeps_the_chosen_permission_column(cx: &mut TestAppContext) {
+    use crate::test_world::connection;
+    let world = World::of(vec![
+        connection(Environment::Development),
+        Connection {
+            position: 1,
+            read_only: true,
+            ..connection(Environment::Staging)
+        },
+        Connection {
+            position: 2,
+            ..connection(Environment::Production)
+        },
+    ]);
+    let (page, services, cx) = open_page(&world, cx);
+    let before = levels_of(&world, 2);
+    go_to(&page, RowKey::Levels(world.connections[0].id), cx);
+    cx.simulate_keystrokes("right right right right right");
+    go_to(&page, RowKey::Levels(world.connections[1].id), cx);
+    go_to(&page, RowKey::Levels(world.connections[2].id), cx);
+    cx.simulate_keystrokes("space");
+    settle(&world, (&services, cx));
+    assert_eq!(
+        levels_of(&world, 2),
+        Levels {
+            change: Effect::Deny,
+            ..before
+        }
+    );
+}

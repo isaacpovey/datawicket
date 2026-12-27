@@ -4,33 +4,17 @@ use datawicket_core::{
     browse::{BrowseRequest, Condition, CountRequest, FilterRequest, PageContent, PageKey, Sort},
     catalog::{ObjectDetail, ObjectRef},
     edit::RowEdit,
-    engine::{Column, EditRequest, EngineError, Session},
+    engine::{Column, EditRequest, Session},
     value::Value,
 };
-use datawicket_runtime::{ConnectionError, ConnectionSettings, Connections};
+use datawicket_runtime::{ConnectionSettings, Connections};
 
 use super::paging::Next;
+pub use crate::read_route::AskError;
 use crate::{console::Access, read_route::ReadRoute, services::Services};
 
 /// As many rows as one question brings.
 pub const PAGE_ROWS: NonZeroU32 = NonZeroU32::new(200).unwrap();
-
-#[derive(Debug, Clone, thiserror::Error)]
-pub enum AskError {
-    #[error(transparent)]
-    Connection(#[from] ConnectionError),
-    /// What is on screen came from another server or environment.
-    #[error("the connection was changed")]
-    Moved,
-    #[error("the work stopped without an answer")]
-    NoAnswer,
-}
-
-impl From<EngineError> for AskError {
-    fn from(error: EngineError) -> Self {
-        Self::Connection(error.into())
-    }
-}
 
 /// Which rows are asked for, and in which order.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -93,8 +77,7 @@ impl Place {
     async fn session(&self) -> Answer<Arc<dyn Session>> {
         self.reads
             .open_at(&self.connections, &self.connection)
-            .await?
-            .ok_or(AskError::Moved)
+            .await
     }
 
     fn request(&self, question: Question) -> BrowseRequest {

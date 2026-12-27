@@ -9,6 +9,8 @@ pub enum StoreError {
     /// So what the person decided was about something else.
     #[error("a connection was changed after it was shown")]
     ChangedMeanwhile,
+    #[error("this change would make the reader incompatible with its writers")]
+    ReaderConflict { writers: Vec<String> },
     #[error("this was changed outside the app")]
     Tampered,
     /// Its indexes were changed too, so what it said before would still count.

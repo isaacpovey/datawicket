@@ -160,3 +160,76 @@ fn read_only_is_saved_for_both_engines_and_survives_url_changes() {
         assert!(reopened.import(&spec(RDS)).connection().read_only);
     }
 }
+
+#[gpui::test]
+fn a_reader_already_incompatible_with_a_writer_can_be_renamed(cx: &mut TestAppContext) {
+    let reader = pasted(LOCAL).connection();
+    let mut writer = pasted(LOCAL);
+    writer.picked.read_from = ReadFrom::Saved(reader.id);
+    writer.picked.environment = Some(Environment::Production);
+    let world = world(vec![reader.clone(), writer.connection()]);
+    let store = world.saved().store;
+    let mut it = open(world, Subject::Saved(reader.id), cx);
+    it.form.update_in(it.cx, |form, window, cx| {
+        form.boxes
+            .texts
+            .name
+            .update(cx, |input, cx| input.focus(window, cx));
+    });
+    it.cx.simulate_keystrokes("cmd-a");
+    it.cx.simulate_input("Shop reader");
+    assert_eq!(
+        it.read(|form, _| form.draft.connection().name),
+        "Shop reader"
+    );
+    it.cx.simulate_keystrokes("cmd-enter");
+    let form = it.form.clone();
+    wait_until(it.cx, |cx| form.read_with(cx, |form, _| !form.is_saving));
+    let saved = Runtime::new()
+        .unwrap()
+        .block_on(store.load(reader.id))
+        .unwrap();
+    assert_eq!(saved.name, "Shop reader");
+}
+
+#[gpui::test]
+fn a_writer_linked_while_editing_blocks_the_save_and_keeps_the_old_password(
+    cx: &mut TestAppContext,
+) {
+    use secrecy::ExposeSecret;
+
+    let reader = pasted("postgres://reports@reader.example.com/shop").connection();
+    let world = world(vec![reader.clone()]);
+    let saved = world.saved();
+    world
+        .block_on(saved.secrets.set(SavedPassword {
+            connection: reader.id,
+            password: "original".into(),
+        }))
+        .unwrap();
+    let mut it = open(world, Subject::Saved(reader.id), cx);
+    it.retype(Field::Database, "orders");
+    it.retype(Field::Password, "edited");
+    let mut writer = pasted(LOCAL);
+    writer.picked.read_from = ReadFrom::Saved(reader.id);
+    let runtime = Runtime::new().unwrap();
+    // Save before the sidebar can notify the form of the new writer.
+    it.form.update_in(it.cx, |form, window, cx| {
+        runtime
+            .block_on(saved.store.create(writer.connection()))
+            .unwrap();
+        form.save(window, cx);
+        assert!(form.is_saving);
+    });
+    let form = it.form.clone();
+    wait_until(it.cx, |cx| form.read_with(cx, |form, _| !form.is_saving));
+    assert!(it.read(|form, _| form.trouble.is_some()));
+    assert_eq!(it.password(), "edited");
+    let old = runtime
+        .block_on(saved.secrets.get(reader.id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(old.expose_secret(), "original");
+    let current = runtime.block_on(saved.store.load(reader.id)).unwrap();
+    assert_eq!(current.target, reader.target);
+}

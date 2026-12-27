@@ -9,6 +9,7 @@ use gpui::{
 use crate::{
     actions::{CancelRun, with_shortcut},
     console::sentence,
+    read_route::AskError,
 };
 
 /// Why there is nothing newer to show, and what to do about it.
@@ -112,7 +113,12 @@ impl Trouble {
     }
 
     /// `title` is for when the server itself gave the reason.
-    pub fn of(title: &'static str, error: &ConnectionError) -> Self {
+    pub fn of(title: &'static str, error: &AskError) -> Self {
+        let error = match error {
+            AskError::Connection(error) => error,
+            AskError::Moved => return Self::connection_changed(),
+            AskError::NoAnswer => return Self::failed(title, &error.to_string()),
+        };
         if let Some(profile) = error.expired_profile() {
             return Self {
                 title: "Your AWS session has expired".into(),

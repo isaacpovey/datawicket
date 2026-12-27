@@ -4,7 +4,7 @@ use datawicket_core::engine::{EngineError, Stop};
 use datawicket_runtime::ConnectionError;
 
 use super::{
-    super::{database::Place, problem::Problem, run_error::RunError},
+    super::{AskError, database::Place, problem::Problem},
     *,
 };
 use crate::test_world::{connection, script_connection};
@@ -33,7 +33,7 @@ impl Open<'_> {
             let shown = console.shown.as_ref().unwrap();
             matches!(
                 shown.results.ending,
-                Some(Ending::Failed(RunError::Connection(
+                Some(Ending::Failed(AskError::Connection(
                     ConnectionError::Engine(EngineError::StopUnconfirmed(Stop::Cancelled))
                 )))
             )

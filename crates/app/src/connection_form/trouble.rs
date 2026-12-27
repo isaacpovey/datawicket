@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use datawicket_aws::{AwsError, ProfileFault};
 use datawicket_core::engine::{EngineDescriptor, EngineError, SpecError};
 use datawicket_runtime::ConnectionError;
+use datawicket_store::StoreError;
 use datawicket_tunnel::{HostKey, TunnelError};
 use datawicket_ui::Severity;
 use gpui::SharedString;
@@ -49,7 +50,7 @@ impl Trouble {
         }
     }
 
-    pub fn in_use_as_reader(writers: &[&str]) -> Self {
+    pub fn in_use_as_reader(writers: &[String]) -> Self {
         Self::failed(
             "This change would break a reader connection",
             format!(
@@ -60,6 +61,9 @@ impl Trouble {
     }
 
     pub fn not_saved(error: &AppError) -> Self {
+        if let AppError::ConnectionsNotChanged(StoreError::ReaderConflict { writers }) = error {
+            return Self::in_use_as_reader(writers);
+        }
         let reason = sentence(&error.to_string());
         Self::failed("The connection was not saved", reason)
     }

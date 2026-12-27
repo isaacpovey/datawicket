@@ -2,7 +2,7 @@ use std::{cell::RefCell, path::PathBuf, pin::Pin, rc::Rc, sync::Arc};
 
 use datawicket_aws::{AwsError, AwsProfiles};
 use datawicket_core::connection::{Connection, ConnectionId};
-use datawicket_runtime::{Broker, Connections, EngineRegistry};
+use datawicket_runtime::{Broker, ConnectionSettings, Connections, EngineRegistry};
 use datawicket_store::{Area, Checked, Connections as ConnectionStore, Store, StoreError};
 use datawicket_tunnel::Tunnels;
 use datawicket_ui::{ConnectionFace, Logo};
@@ -194,6 +194,10 @@ impl KnownConnections {
 
     pub fn find(&self, id: ConnectionId) -> Option<&KnownConnection> {
         self.tree.connection(id)
+    }
+
+    pub fn settings(&self, id: ConnectionId) -> Option<ConnectionSettings> {
+        self.find(id).map(|known| self.tree.settings(&known.saved))
     }
 
     pub fn all(&self) -> &[KnownConnection] {

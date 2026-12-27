@@ -23,7 +23,7 @@ use datawicket_core::{
     browse::Condition,
     catalog::{ObjectKind, ObjectRef},
 };
-use datawicket_runtime::{ConnectionError, ConnectionSettings};
+use datawicket_runtime::ConnectionSettings;
 use gpui::{
     App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, ListAlignment,
     ListState, ScrollStrategy, SharedString, Subscription, Task, UniformListScrollHandle, Window,
@@ -46,6 +46,7 @@ pub use self::{
 use crate::{
     console::SHOWN_AFTER,
     palette::{OpenAs, OpenFound, Target},
+    read_route::AskError,
     search_list::Step,
     services::{KnownConnection, Services},
 };
@@ -183,10 +184,15 @@ impl Structure {
 
     /// Asks again. What is there stays until the answer comes.
     fn load(&mut self, (window, cx): (&mut Window, &mut Context<Self>)) {
-        let Some(known) = self.known(cx) else {
+        let Some(settings) = self
+            .services
+            .known
+            .read(cx)
+            .settings(self.connection.writer.id)
+        else {
             return;
         };
-        self.connection = self.services.known.read(cx).tree.settings(&known.saved);
+        self.connection = settings;
         let loading = self.services.bridge.run(self.asked().content());
         let work = cx.spawn_in(window, async move |view, cx| {
             let loaded = loading.await;
@@ -209,7 +215,7 @@ impl Structure {
 
     fn finish_loading(
         &mut self,
-        loaded: Result<Result<Content, ConnectionError>, JoinError>,
+        loaded: Result<Result<Content, AskError>, JoinError>,
         (window, cx): (&mut Window, &mut Context<Self>),
     ) {
         self.loading = None;
@@ -260,14 +266,13 @@ impl Structure {
     /// Nothing is asked again on its own. What came from the settings before is no longer true.
     fn follow_connection(&mut self, cx: &mut Context<Self>) {
         cx.notify();
-        self.trouble = match self.known(cx) {
-            Some(now)
-                if self
-                    .connection
-                    .is_same_place(&self.services.known.read(cx).tree.settings(&now.saved)) =>
-            {
-                return;
-            }
+        self.trouble = match self
+            .services
+            .known
+            .read(cx)
+            .settings(self.connection.writer.id)
+        {
+            Some(now) if self.connection.is_same_place(&now) => return,
             Some(_) => Some(Trouble::connection_changed()),
             None => Some(Trouble::connection_deleted()),
         };

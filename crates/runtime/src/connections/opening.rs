@@ -50,9 +50,19 @@ impl Settings {
     /// The destination and environment a tab was opened for. Inline readers are part of
     /// the writer's target, but a saved reader can change without the writer changing.
     pub fn is_same_place(&self, other: &Self) -> bool {
-        let same = |one: &Connection, two: &Connection| {
+        self.same_endpoints(other, |one, two| {
             one.id == two.id && one.environment == two.environment && is_same_session(one, two)
-        };
+        })
+    }
+
+    /// Access policies and credentials can change without moving the catalog.
+    pub fn has_same_catalog(&self, other: &Self) -> bool {
+        self.same_endpoints(other, |one, two| {
+            one.engine == two.engine && one.target == two.target && one.route == two.route
+        })
+    }
+
+    fn same_endpoints(&self, other: &Self, same: fn(&Connection, &Connection) -> bool) -> bool {
         same(&self.writer, &other.writer)
             && match (self.saved_reader(), other.saved_reader()) {
                 (None, None) => true,

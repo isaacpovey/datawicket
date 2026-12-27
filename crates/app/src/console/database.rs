@@ -1,7 +1,7 @@
 use std::ops::Not;
 
 use datawicket_core::catalog::ObjectKind;
-use datawicket_runtime::{ConnectionError, ConnectionSettings, Connections};
+use datawicket_runtime::{ConnectionSettings, Connections};
 use datawicket_ui::PickerChip;
 use gpui::{
     App, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
@@ -13,7 +13,7 @@ use gpui_component::{
 };
 
 use super::{
-    Console, ContentChanged,
+    AskError, Console, ContentChanged,
     problem::{Problem, sentence},
     schema::DEFAULT_SCHEMA,
     work::Work,
@@ -188,13 +188,9 @@ fn refresh((choice, shown): (Choice, Offer), (window, cx): (&mut Window, &mut Co
 async fn names(
     connections: Connections,
     (settings, place, reads): (ConnectionSettings, Place, ReadRoute),
-) -> Result<Vec<String>, ConnectionError> {
-    let session = reads
-        .open_at(&connections, &settings)
-        .await?
-        .ok_or(ConnectionError::ClosedWhileOpening)?;
-    let catalog = session.catalog().await;
-    let found = catalog.map_err(ConnectionError::from)?;
+) -> Result<Vec<String>, AskError> {
+    let session = reads.open_at(&connections, &settings).await?;
+    let found = session.catalog().await?;
     let found = found.iter().filter(|it| it.object.kind == place.kind());
     Ok(found
         .filter_map(|it| it.object.path.last().cloned())

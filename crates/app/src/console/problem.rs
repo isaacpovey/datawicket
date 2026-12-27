@@ -3,9 +3,7 @@ use datawicket_runtime::ConnectionError;
 use datawicket_ui::Severity;
 use gpui::SharedString;
 
-use super::{
-    database::Place, export::ExportError, results::Ending, run_error::RunError, words::time_taken,
-};
+use super::{AskError, database::Place, export::ExportError, results::Ending, words::time_taken};
 
 /// The server writes some of this text, and laying out a lot of it would hold up the window.
 const MESSAGE_CHARACTERS: usize = 2_000;
@@ -163,11 +161,11 @@ impl Problem {
         }
     }
 
-    pub fn of_run(error: &RunError) -> Self {
+    pub fn of_run(error: &AskError) -> Self {
         let error = match error {
-            RunError::Connection(error) => error,
-            RunError::ConnectionChanged => return Self::connection_changed(),
-            RunError::NoAnswer => return Self::no_answer(),
+            AskError::Connection(error) => error,
+            AskError::Moved => return Self::connection_changed(),
+            AskError::NoAnswer => return Self::no_answer(),
         };
         if let Some(profile) = error.expired_profile() {
             return Self::session_expired(profile);
@@ -189,10 +187,10 @@ impl Problem {
 
     pub fn of_export(error: &ExportError) -> Self {
         let message = match error {
-            ExportError::Run(RunError::Connection(ConnectionError::Engine(
+            ExportError::Run(AskError::Connection(ConnectionError::Engine(
                 EngineError::Refused(_),
             ))) => "An export runs this again, and it may change data.".to_owned(),
-            ExportError::Run(RunError::Connection(ConnectionError::Engine(
+            ExportError::Run(AskError::Connection(ConnectionError::Engine(
                 EngineError::Reconnected,
             ))) => return Self::rows_left_behind(),
             ExportError::Run(error) => return Self::of_run(error).titled("Export failed"),
@@ -378,7 +376,7 @@ mod tests {
 
     #[test]
     fn a_long_message_from_the_server_is_cut() {
-        let problem = Problem::of_run(&RunError::from(EngineError::Query {
+        let problem = Problem::of_run(&AskError::from(EngineError::Query {
             message: "é".repeat(100_000),
             code: None,
             position: None,

@@ -229,7 +229,7 @@ impl Sidebar {
         let mut to_list = vec![];
         for (id, connection) in known {
             let before = self.links.get(&id);
-            if before.is_some_and(|link| link.connection.is_same_place(&connection)) {
+            if before.is_some_and(|link| link.connection.has_same_catalog(&connection)) {
                 continue;
             }
             // What was listed is in another database.

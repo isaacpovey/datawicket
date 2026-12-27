@@ -17,7 +17,7 @@ use super::{
     keys::{CopyRow, DeleteRows, EditAsText, FilterByValue, LeaveOutValue, OpenLinkedRow, SetNull},
     linked::link_at,
     paging::Total,
-    reading::{in_words, trouble},
+    reading::in_words,
     sort::{can_be_named, slow_to_sort, turned},
     spot::{names, value_in},
 };
@@ -25,6 +25,7 @@ use crate::{
     actions::EditCell,
     console::short_count,
     grid::{MoreInMenu, is_no_value, one_line},
+    structure::Trouble,
     tree::is_understood_in_path,
 };
 
@@ -110,7 +111,7 @@ impl DataView {
                     view.look_at(question, (window, cx));
                 }
                 Err(error) => {
-                    view.trouble = Some(trouble("No filter could be made of this", &error));
+                    view.trouble = Some(Trouble::of("No filter could be made of this", &error));
                     cx.notify();
                 }
             })
@@ -255,7 +256,7 @@ impl DataView {
             view.update(cx, |view, cx| match source {
                 Ok(source) => cx.emit(DataEvent::OpenQuery(source)),
                 Err(error) => {
-                    view.trouble = Some(trouble("No query could be made of this", &error));
+                    view.trouble = Some(Trouble::of("No query could be made of this", &error));
                     cx.notify();
                 }
             })

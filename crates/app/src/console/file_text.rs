@@ -5,8 +5,8 @@ use datawicket_core::{
 use tokio::{fs::File, io::AsyncWriteExt};
 
 use super::{
+    AskError,
     export::{ExportError, Subject},
-    run_error::RunError,
 };
 use crate::{
     grid::{RowFormat, RowOf},
@@ -83,7 +83,7 @@ impl FileText {
             }
             RunEvent::MoreItems(items) => self.add_items(items).await?,
             RunEvent::Finished(finished) => {
-                return Ok(Some(finished.map_err(RunError::from)?));
+                return Ok(Some(finished.map_err(AskError::from)?));
             }
             RunEvent::Started { .. }
             | RunEvent::Print(_)

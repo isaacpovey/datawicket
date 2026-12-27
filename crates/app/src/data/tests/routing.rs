@@ -67,16 +67,30 @@ fn changing_a_saved_reader_invalidates_the_page_and_its_continuation(cx: &mut Te
 }
 
 #[gpui::test]
-fn changing_a_saved_reader_preserves_the_draft_and_blocks_saving(cx: &mut TestAppContext) {
-    let (mut it, mut reader, _) = paired(3, cx);
+fn a_draft_can_only_resume_paging_on_its_original_reader(cx: &mut TestAppContext) {
+    let (mut it, reader, replica) = paired(450, cx);
     it.type_in((0, &[3]), "mine");
-    reader.target.hosts[0].host = "other".to_owned();
-    it.world.save(reader);
+    let mut other = reader.clone();
+    other.target.hosts[0].host = "other".to_owned();
+    it.world.save(other);
     it.wait_for(|view| view.whereabouts == Whereabouts::Moved);
+    it.act(DataView::read_more);
     it.save();
     it.let_answers_come();
     assert_eq!(it.rows()[0][3], text("mine"));
     assert!(it.saved().is_empty());
+    assert_eq!(it.asks(), 0);
+    assert_eq!(replica.asked.lock().unwrap().len(), 1);
+
+    it.world.save(reader);
+    it.wait_for(|view| view.whereabouts == Whereabouts::Here);
+    for count in [400, 450] {
+        it.act(DataView::read_more);
+        it.wait_until_read();
+        assert_eq!(it.ids(), (1..=count).map(Value::Int32).collect::<Vec<_>>());
+    }
+    assert_eq!(it.rows()[0][3], text("mine"));
+    assert_eq!(it.changes(), 1);
 }
 
 #[gpui::test]

@@ -18,12 +18,11 @@ use gpui_component::input::Rope;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    Console, FORMATS, Page, Shown,
+    AskError, Console, FORMATS, Page, Shown,
     access::{Access, Run, Write},
     problem::Problem,
     question::Question,
     results::{Ending, Results},
-    run_error::RunError,
     runner::{Prepare, Prepared, Runner, Update},
     statement::{NoSource, Source, Wanted, find_source, line_at, word_at},
     underline::Failed,
@@ -101,8 +100,8 @@ impl From<Problem> for NotRun {
     }
 }
 
-impl From<RunError> for NotRun {
-    fn from(error: RunError) -> Self {
+impl From<AskError> for NotRun {
+    fn from(error: AskError) -> Self {
         match Ending::from(error) {
             Ending::Failed(error) => Self::Problem(Problem::of_run(&error)),
             Ending::Cancelled | Ending::Finished(_) => Self::Declined,
@@ -353,7 +352,7 @@ impl Console {
         let shown = self.shown_run(ran, cx);
         let ending = shown.results.end();
         let may_have_changed =
-            shown.may_have_changed || matches!(ending, Ending::Failed(RunError::NoAnswer));
+            shown.may_have_changed || matches!(ending, Ending::Failed(AskError::NoAnswer));
         let held_up = waiting.take_if(|_| may_have_changed);
         let is_settled = match &ending {
             _ if !may_have_changed => true,
@@ -416,10 +415,10 @@ impl Console {
 
     fn underline_failed(
         &mut self,
-        (error, ran, message): (&RunError, &Ran, &SharedString),
+        (error, ran, message): (&AskError, &Ran, &SharedString),
         cx: &mut Context<Self>,
     ) {
-        let RunError::Connection(ConnectionError::Engine(EngineError::Query {
+        let AskError::Connection(ConnectionError::Engine(EngineError::Query {
             position: Some(position),
             ..
         })) = error
@@ -573,7 +572,7 @@ async fn ask(
 ) -> Result<Option<ServerConnectionId>, NotRun> {
     let Prepared { dangers, on } = with_runner(console, cx, |runner| runner.prepare(prepare))?
         .await
-        .or(Err(RunError::NoAnswer))??;
+        .or(Err(AskError::NoAnswer))??;
     let Some(dangers) = dangers else {
         return Ok(on);
     };

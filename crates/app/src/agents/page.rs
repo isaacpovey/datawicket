@@ -40,7 +40,7 @@ pub struct AgentsPage {
     pub(super) sideways: ScrollHandle,
     pub(super) pointer: Pointer<RowKey>,
     /// Which of [`CELLS`] the keyboard is at, in every row that has them.
-    pub(super) column: usize,
+    column: usize,
     collapsed: BTreeSet<FolderId>,
     blocked: Fold,
     pub(super) panel: Entity<AgentPanel>,
@@ -123,7 +123,6 @@ impl AgentsPage {
         self.pointer
             .list(rows.iter().filter_map(Row::key).collect());
         self.rows = rows;
-        self.limit_column(cx);
         cx.notify();
     }
 
@@ -150,12 +149,11 @@ impl AgentsPage {
 
     pub(super) fn step(&mut self, step: Step, cx: &mut Context<Self>) {
         self.pointer.step(step);
-        self.limit_column(cx);
-        self.reveal_selected();
+        self.reveal_selected(cx);
         cx.notify();
     }
 
-    fn limit_column(&mut self, cx: &App) {
+    fn last_column(&self, cx: &App) -> usize {
         if let Some(RowKey::Levels(id)) = self.pointer.selected()
             && self
                 .services
@@ -164,27 +162,32 @@ impl AgentsPage {
                 .find(*id)
                 .is_some_and(|it| it.saved.read_only)
         {
-            let reads = CELLS.iter().take_while(|it| it.risk == Risk::Read).count();
-            self.column = self.column.min(reads - 1);
+            CELLS.partition_point(|cell| cell.risk == Risk::Read) - 1
+        } else {
+            CELLS.len() - 1
         }
     }
 
-    fn reveal_selected(&self) {
+    pub(super) fn selected_column(&self, cx: &App) -> usize {
+        self.column.min(self.last_column(cx))
+    }
+
+    fn reveal_selected(&self, cx: &App) {
         let selected = self.pointer.selected().copied();
         let position = self.rows.iter().position(|row| row.key() == selected);
         if let (Some(_), Some(position)) = (selected, position) {
             self.list.scroll_to_reveal_item(position);
         }
         if let Some(RowKey::Levels(_)) = selected {
-            self.reveal_column();
+            self.reveal_column(cx);
         }
     }
 
-    fn reveal_column(&self) {
+    fn reveal_column(&self, cx: &App) {
         let table = &self.sideways;
         let width = table.bounds().size.width;
         let mut offset = table.offset();
-        let shown = column_place((self.column, width + table.max_offset().x));
+        let shown = column_place((self.selected_column(cx), width + table.max_offset().x));
         offset.x = revealed(offset.x, (shown, width));
         table.set_offset(offset);
     }
@@ -197,11 +200,10 @@ impl AgentsPage {
         match self.pointer.selected().copied() {
             Some(RowKey::Levels(_)) => {
                 self.column = match step {
-                    Step::Previous => self.column.saturating_sub(1),
-                    Step::Next => (self.column + 1).min(CELLS.len() - 1),
+                    Step::Previous => self.selected_column(cx).saturating_sub(1),
+                    Step::Next => (self.column + 1).min(self.last_column(cx)),
                 };
-                self.limit_column(cx);
-                self.reveal_column();
+                self.reveal_column(cx);
                 cx.notify();
             }
             Some(RowKey::Folder(folder)) => self.fold_folder((folder, fold), cx),
@@ -219,7 +221,7 @@ impl AgentsPage {
                 self.fold_folder((folder, self.fold_of(folder).other()), cx);
             }
             Some(RowKey::Levels(connection)) => {
-                if let Some(cell) = CELLS.get(self.column) {
+                if let Some(cell) = CELLS.get(self.selected_column(cx)) {
                     self.choose((connection, *cell), (window, cx));
                 }
             }

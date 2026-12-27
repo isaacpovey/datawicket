@@ -802,7 +802,7 @@ async fn reader_edits_must_remain_compatible_until_the_writer_is_unlinked() {
     for edited in changes {
         assert!(matches!(
             connections.update(edited).await,
-            Err(StoreError::ChangedMeanwhile)
+            Err(StoreError::ReaderConflict { writers }) if writers == [writer.name.as_str()]
         ));
     }
     assert_eq!(
@@ -818,4 +818,39 @@ async fn reader_edits_must_remain_compatible_until_the_writer_is_unlinked() {
         })
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn an_already_incompatible_writer_does_not_block_reader_credentials() {
+    use datawicket_core::connection::{Reader, ReaderSource};
+    let (_test, connections, _agents) = sample().await;
+    let mut reader = connection(2);
+    let mut writer = connection(1);
+    writer.environment = Environment::Production;
+    writer.target.reader = Some(Reader {
+        source: ReaderSource::Saved(reader.id),
+        fallback: false,
+    });
+    connections.update(writer).await.unwrap();
+    reader.target.user = Some("reports".into());
+    connections.update(reader.clone()).await.unwrap();
+    assert_eq!(
+        connections.load(reader.id).await.unwrap().target,
+        reader.target
+    );
+
+    for id in [3, 4] {
+        let mut writer = connection(id);
+        writer.target.reader = Some(Reader {
+            source: ReaderSource::Saved(reader.id),
+            fallback: false,
+        });
+        connections.create(writer).await.unwrap();
+    }
+    reader.target.database = Some("other".into());
+    let Err(StoreError::ReaderConflict { mut writers }) = connections.update(reader).await else {
+        panic!("expected a reader conflict");
+    };
+    writers.sort();
+    assert_eq!(writers, ["shop-3", "shop-4"]);
 }

@@ -212,8 +212,9 @@ impl AgentsPage {
                 .pl(indent(depth))
                 .children(label.map(|label| div().min_w_0().child(label))),
         );
-        let at = CELLS.get(self.column).copied();
-        let at = at.filter(|_| self.has_keyboard(RowKey::Levels(id), window));
+        let at = self
+            .has_keyboard(RowKey::Levels(id), window)
+            .then(|| CELLS[self.selected_column(cx)]);
         let controls = [Risk::Read, Risk::Change, Risk::High].into_iter();
         match levels {
             None => line,

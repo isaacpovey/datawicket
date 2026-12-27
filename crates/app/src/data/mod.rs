@@ -311,11 +311,15 @@ impl DataView {
     /// but what somebody typed is kept until they give it up.
     fn follow_connection(&mut self, (window, cx): InWindow<'_, '_>) {
         cx.notify();
-        let now = self.known(cx).map(|it| {
-            self.connection
-                .is_same_place(&self.services.known.read(cx).tree.settings(&it.saved))
-        });
-        if now == Some(true) {
+        let now = self
+            .services
+            .known
+            .read(cx)
+            .settings(self.connection.writer.id);
+        if now
+            .as_ref()
+            .is_some_and(|settings| self.connection.is_same_place(settings))
+        {
             if self.whereabouts == Whereabouts::Moved && self.shown.is_some() {
                 self.whereabouts = Whereabouts::Here;
                 self.suggest_columns(cx);
@@ -323,7 +327,10 @@ impl DataView {
             }
             return;
         }
-        if self.known(cx).is_some_and(|known| known.saved.read_only) {
+        if now
+            .as_ref()
+            .is_some_and(|settings| settings.writer.read_only)
+        {
             self.access = Access::ReadOnly;
         }
         self.drop_question((window, cx));
@@ -353,9 +360,6 @@ impl DataView {
             .update(cx, |completion, cx| completion.suggest_from(None, cx));
         if let Some(shown) = &mut self.shown {
             shown.counting = None;
-            if matches!(shown.next, Next::After(_)) {
-                shown.next = Next::OnlyFirst;
-            }
         }
         self.asking = None;
         self.signing_in = None;

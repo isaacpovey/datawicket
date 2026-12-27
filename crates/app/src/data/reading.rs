@@ -53,17 +53,9 @@ impl Reading {
     }
 }
 
-pub fn trouble(title: &'static str, error: &AskError) -> Trouble {
-    match error {
-        AskError::Connection(error) => Trouble::of(title, error),
-        AskError::Moved => Trouble::connection_changed(),
-        AskError::NoAnswer => Trouble::failed(title, &error.to_string()),
-    }
-}
-
 /// Where there is no room for a button, so that `next` says what to do.
 pub fn in_words(title: &'static str, (error, next): (&AskError, &str)) -> String {
-    let trouble = trouble(title, error);
+    let trouble = Trouble::of(title, error);
     format!("{}. {} {next}", trouble.title, trouble.message)
 }
 
@@ -153,7 +145,7 @@ impl DataView {
                     Some(_) => "This could not be read. The rows below are from before",
                     None => "The rows could not be read",
                 };
-                self.trouble = Some(trouble(title, &error));
+                self.trouble = Some(Trouble::of(title, &error));
                 return;
             }
         };
@@ -346,13 +338,15 @@ impl DataView {
 
     /// Follows the connection to where it leads now.
     fn reconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(known) = self.known(cx) else {
+        let Some(saved) = self
+            .services
+            .known
+            .read(cx)
+            .settings(self.connection.writer.id)
+        else {
             return;
         };
-        let (saved, access) = (
-            self.services.known.read(cx).tree.settings(&known.saved),
-            crate::console::Access::for_grid(&known.saved),
-        );
+        let access = crate::console::Access::for_grid(&saved.writer);
         if self.whereabouts == Whereabouts::Moved {
             self.forget_places(cx);
             (self.connection, self.access) = (saved, access);

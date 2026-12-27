@@ -12,7 +12,6 @@ mod question;
 mod result_view;
 mod results;
 mod run;
-mod run_error;
 mod runner;
 mod save_rows;
 mod schema;
@@ -75,6 +74,7 @@ use crate::{
     grid::{Csv, Formats, Grid, Json, Layout, TabSeparated},
     palette::{OpenAs, OpenFound, Target},
     playground::{Layout as DocumentsAs, Script},
+    read_route::AskError,
     saved::{KnownQueries, Reason, ask_for_name},
     services::{KnownConnection, KnownConnections, Services},
     shell::SavedTab,
@@ -349,12 +349,8 @@ impl Console {
             return;
         };
         let id = link.connection.writer.id;
-        let known = known.read(cx);
-        match known.find(id) {
-            Some(now)
-                if link
-                    .connection
-                    .is_same_place(&known.tree.settings(&now.saved)) => {}
+        match known.read(cx).settings(id) {
+            Some(now) if link.connection.is_same_place(&now) => {}
             Some(_) => {
                 let changed = Problem::connection_changed();
                 // The run can have ended because of this change before it was known here

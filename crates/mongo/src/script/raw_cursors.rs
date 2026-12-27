@@ -113,14 +113,16 @@ impl RawCursors {
         };
         let open = self.open();
         let address = |id: i64| open.get(&id).map(|cursor| &cursor.namespace.address);
-        let mut addresses = ids.iter().map(|id| id.as_i64().and_then(address));
-        let first = addresses.next().flatten();
+        let mut addresses = ids.iter().filter_map(|id| id.as_i64().and_then(address));
+        let Some(first) = addresses.next() else {
+            return Ok(None);
+        };
         if addresses.any(|next| next != first) {
             return Err(
                 On("killCursors").wrong("needs cursors from one server. Close them separately")
             );
         }
-        Ok(first.cloned().map(only))
+        Ok(Some(only(first.clone())))
     }
 
     /// Keeps count from the reply to a command. `false` when it opened a cursor too many.

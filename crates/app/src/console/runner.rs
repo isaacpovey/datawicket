@@ -9,10 +9,10 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use super::{
+    AskError,
     access::{Access, Run, Write, Writes},
     export::{ExportError, Target},
     question::{Dangers, dangers},
-    run_error::RunError,
 };
 use crate::{read_route::ReadRoute, services::Services};
 
@@ -36,7 +36,7 @@ pub struct Runner {
 pub enum Update {
     Event(RunEvent),
     /// The run did not start. The last update.
-    Failed(RunError),
+    Failed(AskError),
     /// The last update of a run that could write, for whoever reads how it ended.
     Ended(Write),
 }
@@ -64,7 +64,7 @@ pub struct Prepared {
 type Answer<T> = oneshot::Sender<T>;
 
 enum Job {
-    Prepare(Prepare, Answer<Result<Prepared, RunError>>),
+    Prepare(Prepare, Answer<Result<Prepared, AskError>>),
     Run(Access, Run, mpsc::Sender<Update>),
     Export(Export, Answer<Result<u64, ExportError>>),
 }
@@ -106,7 +106,7 @@ impl Runner {
     }
 
     /// What a person should know before this runs. The answer is an error when the worker is gone.
-    pub fn prepare(&self, prepare: Prepare) -> oneshot::Receiver<Result<Prepared, RunError>> {
+    pub fn prepare(&self, prepare: Prepare) -> oneshot::Receiver<Result<Prepared, AskError>> {
         let (answer, prepared) = oneshot::channel();
         self.queue(Job::Prepare(prepare, answer));
         prepared
@@ -180,7 +180,7 @@ impl Worker {
         self.session.as_ref()?.upgrade()
     }
 
-    async fn session(&mut self, cancel: &CancellationToken) -> Result<Arc<dyn Session>, RunError> {
+    async fn session(&mut self, cancel: &CancellationToken) -> Result<Arc<dyn Session>, AskError> {
         let session = cancel
             .run_until_cancelled(self.open())
             .await
@@ -191,14 +191,13 @@ impl Worker {
 
     /// `Connections` follows changed settings to wherever they lead, but what was allowed in the
     /// tab does not.
-    async fn open(&self) -> Result<Arc<dyn Session>, RunError> {
+    async fn open(&self) -> Result<Arc<dyn Session>, AskError> {
         self.reads
             .open_at(&self.connections, &self.connection)
-            .await?
-            .ok_or(RunError::ConnectionChanged)
+            .await
     }
 
-    async fn prepare(&mut self, prepare: &Prepare) -> Result<Prepared, RunError> {
+    async fn prepare(&mut self, prepare: &Prepare) -> Result<Prepared, AskError> {
         let session = self.session(&prepare.cancel).await?;
         let request = PrepareRequest {
             source: &prepare.source,
@@ -221,7 +220,7 @@ impl Worker {
     async fn start(
         &mut self,
         (access, run): (Access, Run),
-    ) -> Result<(Option<Write>, mpsc::Receiver<RunEvent>), RunError> {
+    ) -> Result<(Option<Write>, mpsc::Receiver<RunEvent>), AskError> {
         let session = self.session(&run.cancel).await?;
         // Counted before the engine looks at `cancel`. Whoever cancels and then finds nothing
         // counted knows that nothing will be sent.

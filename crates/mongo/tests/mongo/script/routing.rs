@@ -84,13 +84,16 @@ impl ReplicaSet {
     }
 }
 
+const CURSOR: i64 = 1_i64 << 60;
+
 fn answer(command: &RawDocument, session: &Mutex<Option<RawDocumentBuf>>) -> Document {
     match name_of(command) {
         "find" if command.get_str("find").ok() == Some("batches") => {
+            let id = CURSOR + i64::from(command.get_document("filter").is_ok());
             *session.lock().unwrap() = Some(command.get_document("lsid").unwrap().to_owned());
             doc! {
                 "ok": 1, "cursor": {
-                    "id": 1_i64 << 60, "ns": "test.batches", "firstBatch": [{ "a": 1 }]
+                    "id": id, "ns": "test.batches", "firstBatch": [{ "a": 1 }]
                 }
             }
         }
@@ -106,7 +109,15 @@ fn answer(command: &RawDocument, session: &Mutex<Option<RawDocumentBuf>>) -> Doc
                 }
             }
         }
-        "killCursors" => doc! { "ok": 1, "cursorsKilled": [1_i64 << 60] },
+        "killCursors" => {
+            let ids = command.get_array("cursors").unwrap();
+            let first = ids.get(0).unwrap().unwrap().as_i64().unwrap();
+            if let Some(second) = ids.get(1).unwrap() {
+                doc! { "ok": 1, "cursorsNotFound": [first], "cursorsKilled": [second.as_i64().unwrap()] }
+            } else {
+                doc! { "ok": 1, "cursorsKilled": [first] }
+            }
+        }
         "insert" => doc! { "ok": 1, "n": 1 },
         "listDatabases" => doc! { "ok": 1, "databases": [] },
         _ => documents(vec![]),
@@ -190,6 +201,56 @@ async fn cursor_batches_and_early_close_return_to_the_issuing_member() {
             [(issuer, "find".to_owned()), (issuer, expected.to_owned())],
             "{source}"
         );
+    }
+    session.close().await;
+}
+
+#[tokio::test]
+async fn a_finished_cursor_does_not_change_where_a_live_cursor_closes() {
+    use Member::{Primary, Secondary};
+    let servers = ReplicaSet::default();
+    let session = servers.open("secondary", &[Primary, Secondary]).await;
+    let source = "
+        const finished = db.runCommand({find: 'batches'}).cursor.id;
+        db.runCommand({getMore: finished, collection: 'batches'});
+        const live = db.runCommand({find: 'batches', filter: {a: 1}}).cursor.id;
+        const reply = db.runCommand({killCursors: 'batches', cursors: [finished, live]});
+        if (reply.cursorsKilled.length !== 1 || reply.cursorsNotFound.length !== 1) throw new Error()";
+    run(&*session, source).await;
+    assert_eq!(
+        *servers.sent.lock().unwrap(),
+        [
+            (Secondary, "find".to_owned()),
+            (Secondary, "getMore".to_owned()),
+            (Secondary, "find".to_owned()),
+            (Secondary, "killCursors".to_owned()),
+        ]
+    );
+    session.close().await;
+}
+
+#[tokio::test]
+async fn live_cursors_from_two_servers_cannot_be_closed_in_one_command() {
+    use Member::{Primary, Secondary};
+    let servers = ReplicaSet::default();
+    let session = servers.open("secondary", &[Primary, Secondary]).await;
+    let source = "
+        const a = db.runCommand({find: 'batches'}).cursor.id;
+        const b = db.runCommand({find: 'batches', filter: {$where: 'true'}}).cursor.id;
+        let refused = false;
+        try { db.runCommand({killCursors: 'batches', cursors: [a, b]}) }
+        catch { refused = true }
+        if (!refused) throw new Error()";
+    run(&*session, source).await;
+    let sent = std::mem::take(&mut *servers.sent.lock().unwrap());
+    assert_eq!(
+        sent[..2],
+        [(Secondary, "find".to_owned()), (Primary, "find".to_owned())]
+    );
+    // Automatic cleanup still closes each cursor at its issuer.
+    assert_eq!(sent.len(), 4);
+    for role in [Primary, Secondary] {
+        assert!(sent[2..].contains(&(role, "killCursors".to_owned())));
     }
     session.close().await;
 }

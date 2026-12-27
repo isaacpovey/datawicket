@@ -5,10 +5,11 @@ use datawicket_core::{
 };
 use mongodb::bson::doc;
 
-use super::{super::on_each_version, Playground, UpTo, request};
+use super::{super::on_each_version, Access, Playground, Server, UpTo, request};
 
 on_each_version!(
     reads_change_nothing,
+    closes_a_live_cursor_alongside_an_exhausted_one,
     no_write_passes_as_a_read,
     every_operator_of_the_server_is_known,
 );
@@ -105,6 +106,22 @@ const READS: &[(&str, &str)] = &[
     ),
     ("await db.carts.countDocuments()", "3"),
 ];
+
+async fn closes_a_live_cursor_alongside_an_exhausted_one(version: &str) {
+    let server = Server::start(version, Access::ReplicaSet).await;
+    let playground = Playground::on(server).await;
+    let source = "
+        db.carts.insertMany([{a: 1}, {a: 2}]);
+        const open = () => db.runCommand({find: 'carts', batchSize: 1}).cursor.id;
+        const finished = open();
+        const live = open();
+        const more = db.runCommand({getMore: finished, collection: 'carts'});
+        const closed = db.runCommand({killCursors: 'carts', cursors: [finished, live]});
+        more.cursor.nextBatch.length === 1 &&
+            closed.cursorsKilled.length === 1 && closed.cursorsNotFound.length === 1";
+    assert_eq!(playground.value(source).await, Value::Bool(true));
+    assert_eq!(playground.busy().await, 0);
+}
 
 async fn reads_change_nothing(version: &str) {
     let playground = Playground::start(version).await;

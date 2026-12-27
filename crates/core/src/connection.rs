@@ -72,8 +72,10 @@ impl Connection {
             && reader.target.reader.is_none()
     }
 
-    pub fn loses_reader(&self, edited: &Self) -> bool {
-        self.target.saved_reader() == Some(edited.id) && !self.can_pair_with(edited)
+    pub fn loses_reader(&self, (before, edited): (&Self, &Self)) -> bool {
+        self.target.saved_reader() == Some(before.id)
+            && self.can_pair_with(before)
+            && !self.can_pair_with(edited)
     }
 
     pub fn at_reader(&self, address: &HostPort) -> Self {

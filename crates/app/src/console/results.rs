@@ -6,7 +6,7 @@ use datawicket_core::{
 };
 use datawicket_runtime::ConnectionError;
 
-use super::run_error::RunError;
+use super::AskError;
 
 /// Statements after these still run, but have no tab of their own.
 pub const MOST_TABS: usize = 50;
@@ -46,7 +46,7 @@ pub enum Returned {
 pub enum Ending {
     Finished(RunSummary),
     Cancelled,
-    Failed(RunError),
+    Failed(AskError),
 }
 
 #[derive(Debug, PartialEq)]
@@ -88,7 +88,7 @@ impl Results {
             RunEvent::Finished(finished) => {
                 self.ending = Some(match finished {
                     Ok(summary) => Ending::Finished(summary),
-                    Err(error) => Ending::from(RunError::from(error)),
+                    Err(error) => Ending::from(AskError::from(error)),
                 });
                 None
             }
@@ -105,7 +105,7 @@ impl Results {
     /// To call when nothing more comes. Without a last event nobody knows whether every row did.
     pub fn end(&mut self) -> Ending {
         self.ending
-            .get_or_insert(Ending::Failed(RunError::NoAnswer))
+            .get_or_insert(Ending::Failed(AskError::NoAnswer))
             .clone()
     }
 
@@ -164,11 +164,11 @@ impl Results {
     }
 }
 
-impl From<RunError> for Ending {
-    fn from(error: RunError) -> Self {
+impl From<AskError> for Ending {
+    fn from(error: AskError) -> Self {
         if matches!(
             error,
-            RunError::Connection(ConnectionError::Engine(EngineError::Cancelled))
+            AskError::Connection(ConnectionError::Engine(EngineError::Cancelled))
         ) {
             Self::Cancelled
         } else {
@@ -327,7 +327,7 @@ mod tests {
         results.end();
         assert!(matches!(
             results.ending,
-            Some(Ending::Failed(RunError::NoAnswer))
+            Some(Ending::Failed(AskError::NoAnswer))
         ));
     }
 
@@ -338,7 +338,7 @@ mod tests {
         let lost = after([RunEvent::Finished(Err(EngineError::Lost))]);
         assert!(matches!(
             lost.ending,
-            Some(Ending::Failed(RunError::Connection(
+            Some(Ending::Failed(AskError::Connection(
                 ConnectionError::Engine(EngineError::Lost)
             )))
         ));

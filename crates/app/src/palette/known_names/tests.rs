@@ -208,6 +208,7 @@ fn moving_a_saved_reader_forgets_the_writers_catalog(cx: &mut TestAppContext) {
     services.names.update(cx, |names, cx| names.load(cx));
     wait_for(cx, |cx| is_known((&services, id), cx));
     reader.name = "new name".to_owned();
+    reader.read_only = true;
     world.save(reader.clone());
     wait_for(cx, |cx| {
         services.known.read_with(cx, |known, _| {
@@ -220,4 +221,40 @@ fn moving_a_saved_reader_forgets_the_writers_catalog(cx: &mut TestAppContext) {
     wait_for(cx, |cx| !is_known((&services, id), cx));
     let catalogs = Catalogs::new(world.store.clone());
     wait_for(cx, |_| world.block_on(catalogs.load(id)).unwrap().is_none());
+}
+
+#[gpui::test]
+fn access_and_transport_settings_preserve_the_offline_catalog(cx: &mut TestAppContext) {
+    use datawicket_core::connection::{Connection, SignIn, Tls};
+
+    let (world, services, shop) = in_background(cx);
+    services.names.update(cx, |names, cx| names.load(cx));
+    wait_for(cx, |cx| is_known((&services, shop), cx));
+    let mut saved = world.connections[0].clone();
+    let catalogs = Catalogs::new(world.store.clone());
+    let changes: [fn(&mut Connection); 4] = [
+        |it| it.read_only = true,
+        |it| it.environment = Environment::Staging,
+        |it| it.sign_in = SignIn::Password,
+        |it| {
+            it.tls = Tls::Verified {
+                root_certificate: None,
+            }
+        },
+    ];
+    for change in changes {
+        change(&mut saved);
+        world.save(saved.clone());
+        wait_for(cx, |cx| {
+            services.known.read_with(cx, |known, _| {
+                known
+                    .find(shop)
+                    .unwrap()
+                    .saved
+                    .is_same_apart_from_its_place(&saved)
+            })
+        });
+        assert!(is_known((&services, shop), cx));
+        assert!(world.block_on(catalogs.load(shop)).unwrap().is_some());
+    }
 }

@@ -148,6 +148,7 @@ impl ConnectionForm {
     }
 
     pub(super) fn reader_conflict(&self, edited: &Connection, cx: &App) -> Option<Trouble> {
+        let before = self.draft.origin.saved.as_deref()?;
         let affected: Vec<_> = self
             .services
             .known
@@ -155,8 +156,8 @@ impl ConnectionForm {
             .all()
             .iter()
             .map(|writer| &writer.saved)
-            .filter(|writer| writer.loses_reader(edited))
-            .map(|writer| writer.name.as_str())
+            .filter(|writer| writer.loses_reader((before, edited)))
+            .map(|writer| writer.name.clone())
             .collect();
         (!affected.is_empty()).then(|| Trouble::in_use_as_reader(&affected))
     }

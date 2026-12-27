@@ -11,8 +11,8 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::{
+    AskError,
     file_text::{FileText, MIB_FOR_COLUMNS},
-    run_error::RunError,
 };
 use crate::{grid::RowFormat, playground::Name};
 
@@ -22,7 +22,7 @@ const OWNER_ONLY: u32 = 0o600;
 #[derive(Debug, thiserror::Error)]
 pub enum ExportError {
     #[error(transparent)]
-    Run(#[from] RunError),
+    Run(#[from] AskError),
     #[error("the file could not be written: {0}")]
     File(#[from] io::Error),
     #[error("the statement returned no rows")]
@@ -101,7 +101,7 @@ impl Target {
         let written = cancel
             .run_until_cancelled(self.write_rows(file, source))
             .await
-            .unwrap_or_else(|| Err(RunError::from(EngineError::Cancelled).into()));
+            .unwrap_or_else(|| Err(AskError::from(EngineError::Cancelled).into()));
         let placed = match written {
             Ok((rows, file)) => take_place((&partial, &self.path), &file)
                 .await
