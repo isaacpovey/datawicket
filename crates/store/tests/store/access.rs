@@ -74,6 +74,7 @@ async fn a_connection_changed_with_plain_sql_cannot_be_opened() {
         "engine = 'mongodb'",
         "environment = 'development'",
         "environment = 'anything'",
+        "spec = replace(spec, '\"read_only\":false', '\"read_only\":true')",
         "spec = replace(spec, 'db.example.com', 'db.example.net')",
         "spec = replace(spec, '5432', '5433')",
         "spec = replace(spec, '\"profile\":\"shop\"', '\"profile\":\"other\"')",
@@ -772,4 +773,49 @@ async fn a_trigger_in_the_file_does_not_give_access_back() {
         }
         assert_eq!(agents.load_agents().await.unwrap(), expected);
     }
+}
+
+#[tokio::test]
+async fn reader_edits_must_remain_compatible_until_the_writer_is_unlinked() {
+    use datawicket_core::connection::{Reader, ReaderSource};
+
+    let (_test, connections, _agents) = sample().await;
+    let mut writer = connection(1);
+    let reader = connection(2);
+    writer.target.reader = Some(Reader {
+        source: ReaderSource::Saved(reader.id),
+        fallback: false,
+    });
+    connections.update(writer.clone()).await.unwrap();
+    let mut changes: [_; 5] = std::array::from_fn(|_| reader.clone());
+    changes[0].environment = Environment::Production;
+    changes[1].target.database = Some("other".into());
+    changes[2].target.reader = Some(Reader {
+        source: ReaderSource::Address(connection(3).target.hosts.remove(0)),
+        fallback: false,
+    });
+    changes[3].target.reader = Some(Reader {
+        source: ReaderSource::Saved(connection_id(3)),
+        fallback: false,
+    });
+    changes[4].engine.0 = "mongo".into();
+    for edited in changes {
+        assert!(matches!(
+            connections.update(edited).await,
+            Err(StoreError::ChangedMeanwhile)
+        ));
+    }
+    assert_eq!(
+        connections.load(reader.id).await.unwrap().environment,
+        reader.environment
+    );
+    writer.target.reader = None;
+    connections.update(writer).await.unwrap();
+    connections
+        .update(Connection {
+            environment: Environment::Production,
+            ..reader
+        })
+        .await
+        .unwrap();
 }

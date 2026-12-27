@@ -27,9 +27,11 @@ pub struct Run {
 }
 
 impl Access {
-    /// Until somebody chooses.
-    pub fn at_first(environment: Environment) -> Self {
-        match environment {
+    pub fn for_grid(connection: &Connection) -> Self {
+        if connection.read_only {
+            return Self::ReadOnly;
+        }
+        match connection.environment {
             Environment::Production => Self::ReadOnly,
             Environment::Staging | Environment::Development => Self::Writable,
         }
@@ -62,30 +64,6 @@ impl Access {
             cancel: run.cancel,
         }
     }
-}
-
-/// Whether what a person allowed or answered on one connection still holds on the other.
-pub fn is_same_place(one: &Connection, other: &Connection) -> bool {
-    // Every field by name, so that a new one has to be sorted into one of the two groups.
-    let Connection {
-        folder: _,
-        position: _,
-        name: _,
-        id,
-        engine,
-        environment,
-        target,
-        sign_in,
-        route,
-        tls,
-    } = one;
-    *id == other.id
-        && *engine == other.engine
-        && *environment == other.environment
-        && *target == other.target
-        && *sign_in == other.sign_in
-        && *route == other.route
-        && *tls == other.tls
 }
 
 /// Counts the runs of one tab that may change data and have not ended on the server.
@@ -155,13 +133,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_production_starts_read_only() {
+    fn grid_defaults_for_an_unlocked_connection() {
         for (environment, expected) in [
             (Environment::Production, Access::ReadOnly),
             (Environment::Staging, Access::Writable),
             (Environment::Development, Access::Writable),
         ] {
-            assert_eq!(Access::at_first(environment), expected);
+            assert_eq!(
+                Access::for_grid(&crate::test_world::connection(environment)),
+                expected
+            );
         }
     }
 }

@@ -5,7 +5,7 @@ use gpui_component::input::{EditorState, InputEvent};
 use super::{InWindow, ask::Question, reading::Reach};
 use crate::{
     complete::{Completion, mongo::filter_lead, sql::condition_lead},
-    services::{KnownConnection, Services},
+    services::KnownConnection,
 };
 
 /// Where a condition is typed. It runs with Return.
@@ -20,7 +20,6 @@ pub struct FilterBox {
 impl FilterBox {
     pub fn new(
         (known, object): (&KnownConnection, &ObjectRef),
-        services: &Services,
         (window, cx): InWindow<'_, '_>,
     ) -> Self {
         let language = known.engine.descriptor().language;
@@ -50,12 +49,9 @@ impl FilterBox {
                 .placeholder(example)
         });
         let completion = cx.new(|cx| Completion::new(editor.clone(), cx));
-        let suggested = &services.suggested;
-        let names = suggested.update(cx, |all, cx| all.on((&known.saved, language, None), cx));
         completion.update(cx, |completion, cx| {
             completion.complete_after(start);
             completion.set_database(object.path.first().cloned().unwrap_or_default(), cx);
-            completion.suggest_from(Some(names), cx);
         });
         let typing = cx.subscribe_in(&editor, window, |view, _, event, window, cx| match event {
             InputEvent::PressEnter { .. } => view.apply_filter((window, cx)),
@@ -85,6 +81,18 @@ impl FilterBox {
 }
 
 impl super::DataView {
+    pub(super) fn suggest_columns(&self, cx: &mut gpui::Context<Self>) {
+        let Some(known) = self.known(cx) else { return };
+        let language = known.engine.descriptor().language;
+        let names = self
+            .services
+            .suggested
+            .update(cx, |all, cx| all.on((&self.connection, language, None), cx));
+        self.filter.completion.update(cx, |completion, cx| {
+            completion.suggest_from(Some(names), cx)
+        });
+    }
+
     pub(super) fn apply_filter(&mut self, (window, cx): InWindow<'_, '_>) {
         let filter = self.filter.typed(cx);
         self.look_at(

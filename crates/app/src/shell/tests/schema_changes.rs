@@ -30,6 +30,7 @@ impl Opened<'_> {
         self.shell.update_in(self.cx, |shell, window, cx| {
             shell.open_text((connection, source), (window, cx));
         });
+        enable_console_writes(self.cx);
         let ran = self.database.sources().len();
         self.cx.simulate_keystrokes("cmd-enter");
         self.wait_for(|it| it.database.sources().len(), &(ran + 1));

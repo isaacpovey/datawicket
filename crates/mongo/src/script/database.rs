@@ -215,7 +215,7 @@ impl Database {
         let mut request = self.request(&call, vec![command]);
         database.clone_into(&mut request.database);
         let answer = self.run.ask(request, move |reply| {
-            let has_place = run.raw_cursors.follow(reads_on, reply);
+            let has_place = run.raw_cursors.follow(reads_on, reply)?;
             Ok(Answer {
                 affected: writes.count(reply)?,
                 failure: (!has_place).then(|| TOO_MANY_CURSORS.to_owned()),

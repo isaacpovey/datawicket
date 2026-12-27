@@ -77,6 +77,8 @@ The app has a second socket, `open-window.sock`, on which a second launch asks t
 
 ## Access levels
 
+A saved **Read only** connection denies Change and High risk operations for every agent, including those with temporary grants. It preserves the saved read policy. The session rejects writable runs and grid edits, and checks each operation even in a script. Choosing the writer for fresh reads keeps the same restrictions. Changing this setting ends the session and clears temporary grants.
+
 Two questions, both answered on the Agents page:
 
 1. Which connections can this agent see?
@@ -92,7 +94,7 @@ Each cell is a setting the user can change at any time, on any connection, inclu
 
 - **High risk**: schema changes, drops, truncate, permission changes, an update or delete with no filter, and anything we could not understand.
 - **Always denied**: dropping a database.
-- **Allow changes for 1 hour**: one agent, one connection, never High risk, and never past a Deny. It covers everything up to Change data, so also reads where Read is set to Ask. The button then says "Allow reads and changes". Ends when the app quits, when anything about the connection but its place in the sidebar changes, when its levels change, when the agent is blocked or loses the connection, and when all agents are paused. It does not come back after a pause.
+- **Allow changes for 1 hour**: one agent, one connection, never High risk, and never past a Deny. It covers everything up to Change data, so also reads where Read is set to Ask. The button then says "Allow reads and changes". For a separately saved reader, it specifies that the grant applies to the writer only. The reader keeps its own access rules. Ends when the app quits, when anything about the connection but its place in the sidebar changes, when its levels change, when the agent is blocked or loses the connection, and when all agents are paused. It does not come back after a pause.
 - With several operations in one request, the strictest result applies to all of it.
 
 The code is [`crates/access`](../../crates/access): a list of small rules, first answer wins, then the connection's level. The UI stays a table of three choices however many rules are added.

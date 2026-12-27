@@ -117,6 +117,7 @@ pub fn connection(number: u128) -> Connection {
         name: format!("shop-{number}"),
         engine: EngineId("postgres".into()),
         environment: Environment::Staging,
+        read_only: false,
         target: Target {
             hosts: vec![HostPort {
                 host: "db.example.com".into(),

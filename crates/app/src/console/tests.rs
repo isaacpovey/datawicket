@@ -60,6 +60,13 @@ fn open<'a>(world: &'a World, text: &str, cx: &'a mut TestAppContext) -> Open<'a
     }
 }
 
+fn open_writable<'a>(world: &'a World, text: &str, cx: &'a mut TestAppContext) -> Open<'a> {
+    let mut tab = open(world, text, cx);
+    tab.toggle_access();
+    assert_eq!(tab.access(), Some(Access::Writable));
+    tab
+}
+
 impl Open<'_> {
     /// On the same connection.
     fn another_tab(&mut self, text: &str) -> Entity<Console> {

@@ -119,3 +119,44 @@ fn routing_only_the_selected_reader_can_suggest_production() {
     draft.picked.environment = Some(Environment::Staging);
     assert_eq!(draft.environment(), Environment::Staging);
 }
+
+#[gpui::test]
+fn a_shared_reader_cannot_break_its_writers_but_can_change_password(cx: &mut TestAppContext) {
+    let reader = pasted("postgres://reports@reader.example.com/shop").connection();
+    let mut writer = pasted(LOCAL);
+    writer.picked.read_from = ReadFrom::Saved(reader.id);
+    let mut other = writer.connection();
+    other.id = ConnectionId::generate();
+    other.name = "Other writer".into();
+    let world = world(vec![reader.clone(), writer.connection(), other]);
+    let secrets = Arc::clone(&world.secrets);
+    let mut it = open(world, Subject::Saved(reader.id), cx);
+    it.retype(Field::Database, "orders");
+    it.retype(Field::Password, "updated");
+    it.cx.simulate_keystrokes("cmd-enter");
+    assert!(it.read(|form, _| form.trouble.is_some() && !form.is_saving));
+    it.retype(Field::Database, "shop");
+    it.cx.simulate_keystrokes("cmd-enter");
+    let form = it.form.clone();
+    wait_until(it.cx, |cx| form.read_with(cx, |form, _| !form.is_saving));
+    assert!(it.read(|form, _| form.trouble.is_none()));
+    let password = Runtime::new()
+        .unwrap()
+        .block_on(secrets.get(reader.id))
+        .unwrap();
+    assert!(password.is_some());
+}
+
+#[test]
+fn read_only_is_saved_for_both_engines_and_survives_url_changes() {
+    for url in [LOCAL, ATLAS] {
+        let mut draft = pasted(url);
+        assert!(!draft.connection().read_only);
+        draft.picked.access = crate::console::Access::ReadOnly;
+        let saved = draft.connection();
+        assert!(saved.read_only);
+        let reopened = Draft::of((&saved, draft.picked.engine), PathBuf::new());
+        assert!(reopened.connection().read_only);
+        assert!(reopened.import(&spec(RDS)).connection().read_only);
+    }
+}

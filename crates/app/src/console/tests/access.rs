@@ -21,7 +21,7 @@ fn production_starts_read_only_and_allows_writes_only_after_a_click(cx: &mut Tes
 }
 
 #[gpui::test]
-fn writes_on_production_are_allowed_anew_after_every_switch(cx: &mut TestAppContext) {
+fn switching_connections_always_resets_write_access(cx: &mut TestAppContext) {
     let world = World::new(&[Environment::Development, Environment::Production]);
     let mut open = open(&world, "", cx);
     let [development, production] = [0, 1].map(|index| world.connections[index].id);
@@ -30,7 +30,7 @@ fn writes_on_production_are_allowed_anew_after_every_switch(cx: &mut TestAppCont
     open.toggle_access();
     assert_eq!(open.access(), Some(Access::Writable));
     open.switch_to(development);
-    assert_eq!(open.access(), Some(Access::Writable));
+    assert_eq!(open.access(), Some(Access::ReadOnly));
     open.switch_to(production);
     assert_eq!(open.access(), Some(Access::ReadOnly));
 }
@@ -53,7 +53,7 @@ fn a_run_that_waits_for_its_connection_is_not_sent_once_writes_are_taken_away(
     cx: &mut TestAppContext,
 ) {
     let world = World::new(&[Environment::Development]);
-    let mut open = open(&world, "select 1; update orders", cx);
+    let mut open = open_writable(&world, "select 1; update orders", cx);
     world.database.is_slow.send_replace(true);
     open.run_all();
     open.cx.run_until_parked();
@@ -66,7 +66,7 @@ fn a_run_that_waits_for_its_connection_is_not_sent_once_writes_are_taken_away(
 #[gpui::test]
 fn the_tab_is_not_called_read_only_while_a_write_is_stopping(cx: &mut TestAppContext) {
     let world = World::new(&[Environment::Development]);
-    let mut open = open(&world, "linger", cx);
+    let mut open = open_writable(&world, "linger", cx);
     open.run_all();
     open.wait_until_sent("linger");
     world.database.is_slow.send_replace(true);
@@ -95,7 +95,7 @@ fn taking_writes_away_closes_the_question_without_a_yes(cx: &mut TestAppContext)
 #[gpui::test]
 fn a_run_planned_before_its_connection_changed_is_not_sent(cx: &mut TestAppContext) {
     let world = World::new(&[Environment::Development]);
-    let mut open = open(&world, "update orders", cx);
+    let mut open = open_writable(&world, "update orders", cx);
     world.database.is_slow.send_replace(true);
     open.run_all();
     open.cx.run_until_parked();
@@ -109,7 +109,7 @@ fn a_run_planned_before_its_connection_changed_is_not_sent(cx: &mut TestAppConte
 #[gpui::test]
 fn a_run_is_not_sent_after_a_change_that_the_window_has_not_seen(cx: &mut TestAppContext) {
     let world = World::new(&[Environment::Development]);
-    let mut open = open(&world, "update orders", cx);
+    let mut open = open_writable(&world, "update orders", cx);
     world.database.is_slow.send_replace(true);
     open.run_all();
     open.cx.run_until_parked();
@@ -273,4 +273,66 @@ fn routing_the_writer_override_is_local_to_one_tab_and_keeps_read_only(cx: &mut 
     it.console.update(it.cx, Console::toggle_reads);
     assert!(!it.shows_results());
     assert_eq!(it.console.read_with(it.cx, mode), ReadRoute::Automatic);
+}
+
+#[gpui::test]
+fn sql_and_script_consoles_start_read_only_in_every_environment(cx: &mut TestAppContext) {
+    for connection in [connection, script_connection] {
+        for environment in [
+            Environment::Development,
+            Environment::Staging,
+            Environment::Production,
+        ] {
+            let world = World::of(vec![connection(environment)]);
+            let mut tab = open(&world, "update orders", cx);
+            assert_eq!(tab.access(), Some(Access::ReadOnly));
+            tab.run_all();
+            tab.wait_for_end();
+            assert!(tab.ran().is_empty());
+        }
+    }
+}
+
+#[gpui::test]
+fn a_saved_read_only_connection_cannot_be_unlocked_in_a_tab(cx: &mut TestAppContext) {
+    for connection in [connection, script_connection] {
+        let mut saved = connection(Environment::Development);
+        saved.read_only = true;
+        let world = World::of(vec![saved]);
+        let mut tab = open(&world, "update orders", cx);
+        tab.toggle_access();
+        assert_eq!(tab.access(), Some(Access::ReadOnly));
+        tab.run_all();
+        tab.wait_for_end();
+        assert!(tab.ran().is_empty());
+        tab.write("select 1");
+        tab.run_all();
+        tab.wait_for_end();
+        assert_eq!(tab.ran(), ["select 1"]);
+    }
+}
+
+#[gpui::test]
+fn moving_the_reader_drops_results_and_write_access(cx: &mut TestAppContext) {
+    use datawicket_core::connection::{Reader, ReaderSource};
+
+    let world = World::new(&[Environment::Development, Environment::Development]);
+    let mut writer = world.connections[0].clone();
+    let mut reader = world.connections[1].clone();
+    writer.target.reader = Some(Reader {
+        source: ReaderSource::Saved(reader.id),
+        fallback: false,
+    });
+    world.save(writer);
+    let mut tab = open_writable(&world, "select 1", cx);
+    tab.run_all();
+    tab.wait_for_end();
+    assert!(tab.shows_results());
+    reader.target.hosts[0].host = "moved.shop.example".to_owned();
+    world.save(reader);
+    let console = tab.console.clone();
+    wait_until(tab.cx, |cx| {
+        console.read_with(cx, |it, _| it.shown.is_none())
+    });
+    assert_eq!(tab.access(), Some(Access::ReadOnly));
 }

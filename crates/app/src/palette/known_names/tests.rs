@@ -129,7 +129,7 @@ fn names_of_the_place_before_are_not_read_while_they_are_being_forgotten(cx: &mu
     let (world, services, shop) = in_background(cx);
     services.names.update(cx, |names, cx| {
         let followed = names.follows.get_mut(&shop).unwrap();
-        followed.connection.target.database = Some("archive".to_owned());
+        followed.connection.writer.target.database = Some("archive".to_owned());
         names.follow(&services.known, cx);
         names.load(cx);
         assert!(!names.is_reading());
@@ -189,4 +189,35 @@ fn names_from_the_store_do_not_replace_newer_ones(cx: &mut TestAppContext) {
         names.finish_reading((shop, Some(Names::default())), cx);
         assert!(Arc::ptr_eq(&names.of(shop).unwrap(), &newer));
     });
+}
+
+#[gpui::test]
+fn moving_a_saved_reader_forgets_the_writers_catalog(cx: &mut TestAppContext) {
+    use datawicket_core::connection::{Reader, ReaderSource};
+
+    let mut writer = crate::test_world::connection(Environment::Development);
+    let mut reader = crate::test_world::connection(Environment::Development);
+    let id = writer.id;
+    writer.target.reader = Some(Reader {
+        source: ReaderSource::Saved(reader.id),
+        fallback: false,
+    });
+    let world = World::of(vec![writer, reader.clone()]);
+    world.block_on(save(&world, (id, "orders")));
+    let services = world.services(cx);
+    services.names.update(cx, |names, cx| names.load(cx));
+    wait_for(cx, |cx| is_known((&services, id), cx));
+    reader.name = "new name".to_owned();
+    world.save(reader.clone());
+    wait_for(cx, |cx| {
+        services.known.read_with(cx, |known, _| {
+            known.find(reader.id).unwrap().saved.name == reader.name
+        })
+    });
+    assert!(is_known((&services, id), cx));
+    reader.target.hosts[0].host = "other".to_owned();
+    world.save(reader);
+    wait_for(cx, |cx| !is_known((&services, id), cx));
+    let catalogs = Catalogs::new(world.store.clone());
+    wait_for(cx, |_| world.block_on(catalogs.load(id)).unwrap().is_none());
 }

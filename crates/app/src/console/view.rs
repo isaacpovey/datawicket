@@ -264,7 +264,9 @@ impl Console {
                 console.toggle_reads(cx);
             })
         });
-        link.runner.reads.pill(&link.connection.target, toggle)
+        link.runner
+            .reads
+            .pill(&link.connection.writer.target, toggle)
     }
 
     fn can_switch_reads(&self) -> bool {
@@ -290,6 +292,9 @@ impl Console {
         let toggle = cx.listener(|console, _, _, cx| console.toggle_access(cx));
         if self.is_stopping_writes() {
             return Some(Pill::new("Stopping writes").tone(Tone::Warning));
+        }
+        if self.link.as_ref()?.connection.writer.read_only {
+            return Some(Pill::new("Read only").icon(IconName::Lock));
         }
         Some(match self.access()? {
             Access::ReadOnly => Pill::new("Read only")

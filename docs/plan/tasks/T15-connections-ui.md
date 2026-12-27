@@ -16,13 +16,14 @@
 - Panel sizes, window position and the tab in front are saved in the store and restored at launch. The shell already sends every change to a `watch` channel, and T16 saves the open tabs from it.
 
 **Form**
+- Access defaults to **Read and write**. Saving **Read only** locks consoles, grid edits and agent operations on the connection. Enabling writes again requires editing the connection.
 - Pasting a URL fills in the fields and picks the engine. A pasted password goes to its own field and disappears from the URL.
 - Fields come from `EngineDescriptor`: sign-in methods and routes the engine does not offer are not shown. Combinations that `validate` refuses are disabled with the reason.
 - AWS IAM: pick from the profiles in `~/.aws`. The region is filled in from the host and says so.
 - SSM: bastion instance id, using the same AWS profile unless changed.
 - Production is preselected when the host or name contains `prod`.
 - "Test" shows the steps from T14. An expired session shows "Sign in to AWS" and carries on by itself after signing in. An unknown SSH host shows its fingerprint and asks. A missing tool shows the install command.
-- Editing a connection uses the same form.
+- Editing a connection uses the same form. If an edit would make a saved reader incompatible with its writers, the form lists the affected writers. Select **Use writer** under **Reader** on each to unlink it first.
 - A form that was opened before another change to the settings is not saved over them. A new name or folder from the sidebar stays, unless the form changed it too.
 - A password only goes to the host, port, user and engine it was given for. When one of them changes, the form asks for it again.
 - Quitting waits for a change to a connection, up to five seconds, so that a new password is not left with the old settings.

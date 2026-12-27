@@ -30,10 +30,10 @@ use std::{collections::HashMap, sync::Arc, time::Instant};
 
 use datawicket_core::{
     catalog::ObjectRef,
-    connection::{Connection, ConnectionId, ServerConnectionId, TabId},
+    connection::{ConnectionId, ServerConnectionId, TabId},
     engine::{Language, Returns},
 };
-use datawicket_runtime::{ConnectionState, SessionKey};
+use datawicket_runtime::{ConnectionSettings, ConnectionState, SessionKey};
 use datawicket_store::{EditedQuery, QueryName, SavedQueries, SavedQuery, SavedQueryId};
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, ListState,
@@ -48,6 +48,16 @@ use tokio::sync::watch;
 
 #[cfg(test)]
 pub use self::run::Scope;
+pub use self::{
+    access::Access,
+    problem::{sentence, with_capital},
+    question::danger_of,
+    statement::SEARCHED_BYTES,
+    view::line_numbers,
+    words::{count, grouped, one_line, short_count, size, time_since, time_taken},
+    work::SHOWN_AFTER,
+    workers::Workers,
+};
 use self::{
     access::Writes,
     database::Place,
@@ -58,16 +68,6 @@ use self::{
     runner::{Runner, session_key},
     underline::Failed,
     work::Work,
-};
-pub use self::{
-    access::{Access, is_same_place},
-    problem::{sentence, with_capital},
-    question::danger_of,
-    statement::SEARCHED_BYTES,
-    view::line_numbers,
-    words::{count, grouped, one_line, short_count, size, time_since, time_taken},
-    work::SHOWN_AFTER,
-    workers::Workers,
 };
 use crate::{
     complete::{Completion, HintsChanged, Names, OpenTable, Stale},
@@ -119,7 +119,7 @@ pub struct Console {
 /// What the console holds of the connection it is on.
 struct Link {
     /// As it was when the tab came to it. Another place gets another link.
-    connection: Connection,
+    connection: ConnectionSettings,
     /// Where a run starts out. `None` leaves it to the connection.
     database: Option<String>,
     /// Where a name without a schema is looked for. `None` leaves it to the server.
@@ -135,14 +135,14 @@ struct Link {
 
 impl Link {
     fn tab(&self) -> (SessionKey, TabId) {
-        (session_key(&self.connection), self.runner.tab)
+        (session_key(&self.connection.writer), self.runner.tab)
     }
 }
 
 /// The results of the last run that got an answer.
 struct Shown {
     /// Where they came from.
-    connection: Option<Connection>,
+    connection: Option<ConnectionSettings>,
     database: Option<String>,
     schema: Option<String>,
     on: Option<ServerConnectionId>,
@@ -244,7 +244,7 @@ impl Console {
     fn open_table(&self, table: &ObjectRef, cx: &mut Context<Self>) {
         if let Some(link) = &self.link {
             cx.emit(OpenFound {
-                target: Target::Object(link.connection.id, table.clone()),
+                target: Target::Object(link.connection.writer.id, table.clone()),
                 open_as: OpenAs::Usual,
             });
         }
@@ -256,7 +256,7 @@ impl Console {
 
     pub fn connection<'a>(&self, cx: &'a App) -> Option<&'a KnownConnection> {
         let link = self.link.as_ref()?;
-        self.services.known.read(cx).find(link.connection.id)
+        self.services.known.read(cx).find(link.connection.writer.id)
     }
 
     fn saved_query<'a>(&self, cx: &'a App) -> Option<&'a SavedQuery> {
@@ -348,9 +348,13 @@ impl Console {
         let Some(link) = &self.link else {
             return;
         };
-        let id = link.connection.id;
-        match known.read(cx).find(id) {
-            Some(now) if is_same_place(&link.connection, &now.saved) => {}
+        let id = link.connection.writer.id;
+        let known = known.read(cx);
+        match known.find(id) {
+            Some(now)
+                if link
+                    .connection
+                    .is_same_place(&known.tree.settings(&now.saved)) => {}
             Some(_) => {
                 let changed = Problem::connection_changed();
                 // The run can have ended because of this change before it was known here
@@ -391,7 +395,7 @@ impl Console {
         if self
             .link
             .as_ref()
-            .is_some_and(|link| link.connection.id == connection)
+            .is_some_and(|link| link.connection.writer.id == connection)
         {
             return;
         }
@@ -424,17 +428,20 @@ impl Console {
         let Some(known) = self.services.known.read(cx).find(connection) else {
             return;
         };
-        let connection = known.saved.clone();
+        let connection = self.services.known.read(cx).tree.settings(&known.saved);
         let language = known.engine.descriptor().language;
         self.editor.update(cx, |editor, cx| {
             editor.set_highlighter(highlighter(language), cx)
         });
         let runner = Runner::start(&self.services, connection.clone(), self.writes.clone());
-        let state = self.services.connections.state(session_key(&connection));
+        let state = self
+            .services
+            .connections
+            .state(session_key(&connection.writer));
         let names = self.suggest_on((&connection, language, schema.clone()), cx);
         self.stale = Stale::Usage;
         self.link = Some(Link {
-            access: Access::at_first(connection.environment),
+            access: Access::ReadOnly,
             connection,
             database,
             schema,
@@ -496,6 +503,9 @@ impl Console {
         let Some(link) = &mut self.link else {
             return;
         };
+        if link.connection.writer.read_only {
+            return;
+        }
         link.access = link.access.toggled();
         self.unstarted = None;
         if link.access == Access::ReadOnly

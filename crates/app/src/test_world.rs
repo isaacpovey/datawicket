@@ -380,6 +380,7 @@ pub fn connection(environment: Environment) -> Connection {
         name: "shop".to_owned(),
         engine: EngineId("fake".to_owned()),
         environment,
+        read_only: false,
         target: Target {
             hosts: vec![HostPort {
                 host: "localhost".to_owned(),

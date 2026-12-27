@@ -293,3 +293,28 @@ fn a_collection_has_its_schema_and_its_indexes_a_click_away(cx: &mut TestAppCont
     let pages = [Page::Schema, Page::Indexes].map(DataEvent::TurnTo);
     assert_eq!(turned, pages);
 }
+
+#[gpui::test]
+fn a_document_save_and_conflict_use_the_primary(cx: &mut TestAppContext) {
+    let world = with_carts();
+    let mut saved = world.connections[0].clone();
+    saved.target.options.push((
+        datawicket_core::connection::READ_PREFERENCE.to_owned(),
+        "secondary".to_owned(),
+    ));
+    world.save(saved);
+    let replica = routing::freeze_replica(&world);
+    let mut it = open_ready(world, carts(), cx);
+    it.open_price(1);
+    it.type_in((1, &[0, 1, 0]), "250");
+    it.store(|rows| rows[1] = vec![cart(2, 300)]);
+    it.save();
+    it.wait_until_saved();
+    assert!(it.read(|view, _| view.conflict.is_some()));
+    it.act(|view, args| view.resolve(Resolution::Mine, args));
+    it.save();
+    it.wait_until_saved();
+    assert_eq!(it.rows()[1], [cart(2, 250)]);
+    assert_eq!(it.rows(), it.stored());
+    assert_eq!(replica.rows.lock().unwrap()[1], [cart(2, 200)]);
+}

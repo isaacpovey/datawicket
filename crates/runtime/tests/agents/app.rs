@@ -94,6 +94,7 @@ pub struct App {
     client: AgentClient,
     caller: Caller,
     connections: Connections,
+    saved: SavedConnections,
     agents: Agents,
     agent: AgentId,
     connection: ConnectionId,
@@ -154,6 +155,7 @@ impl App {
             mcp: McpServer { broker, engines },
             caller: caller(&agent),
             connections,
+            saved,
             agents,
             agent: agent.id,
             connection: id,
@@ -227,6 +229,12 @@ impl App {
     }
 
     /// The person's own session on the same connection.
+    pub async fn lock_writes(&self) {
+        let mut connection = self.saved.load(self.connection).await.unwrap();
+        connection.read_only = true;
+        self.saved.update(connection).await.unwrap();
+    }
+
     pub async fn person(&self) -> Arc<dyn Session> {
         let key = SessionKey {
             connection: self.connection,
@@ -322,6 +330,7 @@ fn connection(
         name: "shop".to_owned(),
         engine: engine.descriptor().id.clone(),
         environment,
+        read_only: false,
         target: Target {
             hosts: vec![server.address()],
             reader: reader.map(|reader| Reader {

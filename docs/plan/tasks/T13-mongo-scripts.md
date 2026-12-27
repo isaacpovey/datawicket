@@ -27,6 +27,7 @@ mongosh-style JavaScript that runs real operations, each one labelled and checke
 - `Limits::time` sets `maxTimeMS`, with a second to spare. Cancel stops the script and kills the operation on the server by its comment, which is a unique run id. `Finished` comes after that.
 - `Limits::rows` is for each result, and `Limits::bytes` for all results and printed text together. What operations returned has its own limit of 64 MiB for the run. Without `Limits::bytes` it is only counted, because the run is for a file.
 - A script has at most 20 cursors open, with those that its own commands opened, and those are closed before `Finished`. Cursors that nobody read yet hold no more than 64 MiB together, where each counts as its arguments, its source and 4 KiB for the rest. Names longer than the server takes (64 bytes for a database, 255 for a full collection name) are refused.
+- For a cursor opened with `db.runCommand` or `db.adminCommand`, send `getMore` and `killCursors` to the server that opened it. Both raw commands still require High approval. Close cursors from different servers separately. Automatic cleanup also targets the issuing server.
 - The scripts of a session use at most 3 of its 6 connections.
 - An operation that failed or was stopped has no `OperationDone`, and may have written. The exception is one that is known to have written something, such as the first of an `insertMany`'s commands: it has one, with that number. A cursor that was still open has one before `Finished`, with what was read.
 - A slow reader holds the script back, but not its end. Once a run is cancelled, events that do not fit in the channel are dropped, and `Finished` says `Cancelled`.
@@ -44,10 +45,6 @@ mongosh-style JavaScript that runs real operations, each one labelled and checke
 - `Replace` refuses another `_id` before anything is sent, comparing its bytes. The old document goes along with the new one, so the server may refuse two large ones as too large for one command. Nothing is changed then.
 - A field named like an operator that we do not know, such as `$a`, makes the label `High`.
 - A conflict says which edit it was. One transaction on a replica set. Without one, apply in order and stop at the first conflict, saying how many were saved.
-
-## Known limits
-
-- A cursor that `db.runCommand` left open is closed before `Finished`, but when the read preference allows several secondaries, that request may reach another server than the one with the cursor. The cursor then ends with that server's own timeout. With `noCursorTimeout` it stays until its session expires, which is after 30 minutes without use.
 
 ## Done when
 

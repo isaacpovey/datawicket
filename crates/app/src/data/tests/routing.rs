@@ -1,0 +1,148 @@
+use datawicket_core::connection::{Reader, ReaderSource};
+
+use super::*;
+use crate::{
+    data::resolving::Resolution,
+    structure::Remedy,
+    test_world::{connection, fake_rows::FakeRows},
+};
+
+pub(super) fn freeze_replica(world: &World) -> Arc<FakeRows> {
+    let rows = &world.database.rows;
+    let replica = Arc::new(FakeRows::default());
+    *replica.rows.lock().unwrap() = rows.rows.lock().unwrap().clone();
+    *replica.columns.lock().unwrap() = rows.columns.lock().unwrap().clone();
+    *world.database.replica.lock().unwrap() = Some(Arc::clone(&replica));
+    replica
+}
+
+fn paired(rows: i32, cx: &mut TestAppContext) -> (Opened<'_>, Connection, Arc<FakeRows>) {
+    let world = world(Environment::Development, rows);
+    let mut reader = connection(Environment::Development);
+    reader.name = "shop reader".to_owned();
+    reader.target.hosts[0].host = "replica".to_owned();
+    world
+        .block_on(world.saved().store.create(reader.clone()))
+        .unwrap();
+    let mut writer = world.connections[0].clone();
+    writer.target.reader = Some(Reader {
+        source: ReaderSource::Saved(reader.id),
+        fallback: false,
+    });
+    world.save(writer);
+    let replica = freeze_replica(&world);
+    (open_ready(world, table("orders"), cx), reader, replica)
+}
+
+#[gpui::test]
+fn changing_a_saved_reader_invalidates_the_page_and_its_continuation(cx: &mut TestAppContext) {
+    let (mut it, mut reader, replica) = paired(450, cx);
+    assert_eq!(it.ids().len(), 200);
+    let old = it.read(|view, _| view.place());
+    reader.name = "renamed".to_owned();
+    it.world.save(reader.clone());
+    it.let_answers_come();
+    replica.holds.send_replace(true);
+    it.go_to_end();
+    wait_until(it.cx, |_| replica.asked.lock().unwrap().len() == 2);
+    reader.target.hosts[0].host = "other".to_owned();
+    it.world.save(reader);
+    it.wait_for(|view| view.whereabouts == Whereabouts::Moved);
+    replica.holds.send_replace(false);
+    it.let_answers_come();
+    assert!(it.read(|view, _| view.shown.is_none() && view.detail().is_none()));
+    assert!(matches!(
+        it.world.block_on(old.detail()),
+        Err(ask::AskError::Moved)
+    ));
+    it.store(|rows| *rows = vec![order(501)]);
+    it.act(|view, args| view.put_right(&Remedy::Reconnect, args));
+    it.wait_until_read();
+    assert_eq!(it.ids(), [Value::Int32(501)]);
+    assert!(
+        it.world.database.rows.asked.lock().unwrap()[0]
+            .after
+            .is_none()
+    );
+}
+
+#[gpui::test]
+fn changing_a_saved_reader_preserves_the_draft_and_blocks_saving(cx: &mut TestAppContext) {
+    let (mut it, mut reader, _) = paired(3, cx);
+    it.type_in((0, &[3]), "mine");
+    reader.target.hosts[0].host = "other".to_owned();
+    it.world.save(reader);
+    it.wait_for(|view| view.whereabouts == Whereabouts::Moved);
+    it.save();
+    it.let_answers_come();
+    assert_eq!(it.rows()[0][3], text("mine"));
+    assert!(it.saved().is_empty());
+}
+
+#[gpui::test]
+fn conflicts_and_saved_values_come_from_the_writer(cx: &mut TestAppContext) {
+    let (mut it, _, replica) = paired(3, cx);
+    it.type_in((0, &[3]), "mine");
+    it.store(|rows| rows[0][3] = text("theirs"));
+    it.save();
+    it.wait_until_saved();
+    let conflict = it.read(|view, _| view.conflict.clone()).unwrap();
+    let clash = &conflict.found.clashes()[0];
+    assert_eq!(clash.now, Some(text("theirs")));
+    assert_eq!(clash.mine, Some(text("mine")));
+    it.act(|view, args| view.resolve(Resolution::Mine, args));
+    it.save();
+    it.wait_until_saved();
+    assert_eq!(it.rows()[0][3], text("mine"));
+    assert_eq!(it.rows(), it.stored());
+    assert_eq!(replica.rows.lock().unwrap()[0][3], Value::Null);
+}
+
+#[gpui::test]
+fn a_deleted_row_stays_gone_when_the_replica_is_behind(cx: &mut TestAppContext) {
+    let (mut it, _, _) = paired(3, cx);
+    it.type_in((0, &[3]), "mine");
+    it.store(|rows| {
+        rows.remove(0);
+    });
+    it.save();
+    it.wait_until_saved();
+    assert_eq!(
+        it.read(|view, _| view.conflict.clone().unwrap().found),
+        conflict::Found::Gone
+    );
+    it.act(|view, args| view.resolve(Resolution::Theirs, args));
+    it.wait_until_read();
+    assert_eq!(it.rows(), it.stored());
+}
+
+#[gpui::test]
+fn retrying_a_failed_save_refresh_cannot_show_replica_values(cx: &mut TestAppContext) {
+    let (mut it, _, _) = paired(3, cx);
+    it.type_in((0, &[3]), "mine");
+    *it.world.database.rows.refuses.lock().unwrap() =
+        Some(datawicket_core::engine::EngineError::Lost);
+    it.save();
+    it.wait_until_saved();
+    assert!(it.read(|view, _| view.trouble.is_some()));
+    it.act(|view, args| view.put_right(&Remedy::LoadAgain, args));
+    it.wait_until_read();
+    assert_eq!(it.rows(), it.stored());
+    assert_eq!(it.saved().len(), 1);
+}
+
+#[gpui::test]
+fn pages_after_a_save_stay_on_the_writer_until_a_new_query(cx: &mut TestAppContext) {
+    let (mut it, _, replica) = paired(210, cx);
+    it.store(|rows| rows[209][3] = text("updated on writer"));
+    it.type_in((0, &[3]), "mine");
+    it.save();
+    it.wait_until_saved();
+    it.go_to_end();
+    it.wait_until_read();
+    assert_eq!(it.rows(), it.stored());
+    assert_eq!(replica.asked.lock().unwrap().len(), 1);
+    it.filter("id is Int32(210)");
+    it.wait_until_read();
+    assert_eq!(it.rows(), vec![order(210)]);
+}

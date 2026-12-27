@@ -3,6 +3,7 @@ use std::sync::Arc;
 use super::{
     SessionKey,
     data_change::DataChange,
+    gate::ReadOnly,
     run::{Run, RunLog},
     state::Ending,
     usage::Usage,
@@ -14,14 +15,15 @@ use datawicket_core::{
     connection::TabId,
     edit::{PlannedEdit, RowEdit},
     engine::{
-        EditRequest, EngineError, PrepareRequest, Prepared, Preview, PreviewRequest, RunHandle,
-        RunRequest, ServerInfo, Session,
+        EditRequest, EngineError, PrepareRequest, Prepared, Preview, PreviewRequest, Refusal,
+        RunHandle, RunRequest, ServerInfo, Session,
     },
 };
 
 /// An engine's session with an owner, a history and an end.
 pub(super) struct OwnedSession {
     pub key: SessionKey,
+    pub read_only: bool,
     pub writer: std::sync::OnceLock<Arc<Self>>,
     pub session: Arc<dyn Session>,
     /// Where a run that names no database starts. `None` when no run can name one.
@@ -41,6 +43,7 @@ impl OwnedSession {
         Arc::clone(self.writer.get_or_init(|| {
             Arc::new(Self {
                 key: self.key,
+                read_only: self.read_only,
                 writer: std::sync::OnceLock::new(),
                 session,
                 default_database: self.default_database.clone(),
@@ -119,8 +122,13 @@ impl Session for OwnedSession {
         outcome
     }
 
-    /// Every failure arrives as `Finished`, so that it is in the history by then.
-    async fn run(&self, request: RunRequest) -> Result<RunHandle, EngineError> {
+    async fn run(&self, mut request: RunRequest) -> Result<RunHandle, EngineError> {
+        if self.read_only {
+            if !request.read_only {
+                return Err(Refusal::Denied.into());
+            }
+            request.gate = Arc::new(ReadOnly(request.gate));
+        }
         let run = Run {
             key: self.key,
             session: Arc::clone(&self.session),
@@ -136,10 +144,16 @@ impl Session for OwnedSession {
     }
 
     fn plan_edits(&self, edits: &[RowEdit]) -> Result<Vec<PlannedEdit>, EngineError> {
+        if self.read_only {
+            return Err(Refusal::Denied.into());
+        }
         self.session.plan_edits(edits)
     }
 
     async fn apply_edits(&self, request: EditRequest) -> Result<(), EngineError> {
+        if self.read_only {
+            return Err(Refusal::Denied.into());
+        }
         let _change = DataChange::begin((self.key.connection, self.log.data_changes.clone()));
         self.using(self.session.apply_edits(request)).await
     }

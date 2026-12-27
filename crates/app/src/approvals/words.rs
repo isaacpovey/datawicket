@@ -2,7 +2,7 @@
 
 use datawicket_access::{Effect, Levels, Reason};
 use datawicket_core::{
-    connection::Connection,
+    connection::{Connection, ConnectionId},
     engine::{DatabaseChoice, Matched, Returns},
     operation::Risk,
 };
@@ -164,9 +164,14 @@ pub fn covers((risk, asked): (Risk, Moment)) -> String {
 }
 
 /// The button for more than this request. Only changes can be allowed ahead.
-pub fn for_an_hour((risk, levels): (Risk, Option<Levels>)) -> Option<&'static str> {
+pub fn for_an_hour(
+    (risk, levels, reader): (Risk, Option<Levels>, Option<ConnectionId>),
+) -> Option<&'static str> {
     match (risk, levels?.read) {
         (Risk::Read | Risk::High, _) => None,
+        (Risk::Change, Effect::Ask) if reader.is_some() => {
+            Some("Allow reads and changes on writer for 1 hour")
+        }
         (Risk::Change, Effect::Ask) => Some("Allow reads and changes for 1 hour"),
         (Risk::Change, Effect::Allow | Effect::Deny) => Some("Allow changes for 1 hour"),
     }
@@ -283,7 +288,15 @@ mod tests {
             (Risk::Read, Some(levels(Effect::Ask)), None),
             (Risk::High, Some(levels(Effect::Allow)), None),
         ] {
-            assert_eq!(for_an_hour((risk, levels)), expected);
+            assert_eq!(for_an_hour((risk, levels, None)), expected);
+            let reader = Some(ConnectionId::generate());
+            let paired = match (risk, levels.map(|it| it.read)) {
+                (Risk::Change, Some(Effect::Ask)) => {
+                    Some("Allow reads and changes on writer for 1 hour")
+                }
+                _ => expected,
+            };
+            assert_eq!(for_an_hour((risk, levels, reader)), paired);
         }
     }
 

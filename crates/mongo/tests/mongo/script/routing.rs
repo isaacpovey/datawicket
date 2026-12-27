@@ -1,4 +1,4 @@
-//! Two MongoDB wire listeners expose which replica the driver actually chose.
+//! MongoDB wire listeners expose which replica the driver actually chose.
 
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -7,7 +7,7 @@ use datawicket_core::{
     engine::{Engine, RunEvent, Session},
 };
 use datawicket_mongo::MongoEngine;
-use mongodb::bson::doc;
+use mongodb::bson::{Document, RawDocument, RawDocumentBuf, doc};
 
 use super::{Allowing, request};
 use crate::{
@@ -19,6 +19,7 @@ use crate::{
 enum Member {
     Primary,
     Secondary,
+    AnotherSecondary,
 }
 
 #[derive(Default, Clone)]
@@ -36,22 +37,23 @@ impl ReplicaSet {
             description.extend(doc! {
                 "isWritablePrimary": role == Member::Primary,
                 "ismaster": role == Member::Primary,
-                "secondary": role == Member::Secondary,
+                "secondary": role != Member::Primary,
+                "logicalSessionTimeoutMinutes": 30,
                 "setName": "activity",
                 "hosts": hosts.get().unwrap().clone()
             });
             description
         };
+        let session = Mutex::new(None);
         listening_as(greeting, move |command| {
             let name = name_of(command);
-            if matches!(name, "find" | "insert" | "listDatabases") {
+            if matches!(
+                name,
+                "find" | "insert" | "listDatabases" | "getMore" | "killCursors"
+            ) {
                 sent.lock().unwrap().push((role, name.to_owned()));
             }
-            match name {
-                "insert" => doc! { "ok": 1, "n": 1 },
-                "listDatabases" => doc! { "ok": 1, "databases": [] },
-                _ => documents(vec![]),
-            }
+            answer(command, &session)
         })
         .await
     }
@@ -79,6 +81,35 @@ impl ReplicaSet {
             .connect(connect(direct(settings)))
             .await
             .unwrap()
+    }
+}
+
+fn answer(command: &RawDocument, session: &Mutex<Option<RawDocumentBuf>>) -> Document {
+    match name_of(command) {
+        "find" if command.get_str("find").ok() == Some("batches") => {
+            *session.lock().unwrap() = Some(command.get_document("lsid").unwrap().to_owned());
+            doc! {
+                "ok": 1, "cursor": {
+                    "id": 1_i64 << 60, "ns": "test.batches", "firstBatch": [{ "a": 1 }]
+                }
+            }
+        }
+        "getMore" => {
+            assert_eq!(
+                command.get_document("lsid").ok(),
+                session.lock().unwrap().as_deref()
+            );
+            assert!(command.get("maxTimeMS").unwrap().is_none());
+            doc! {
+                "ok": 1, "cursor": {
+                    "id": 0_i64, "ns": "test.batches", "nextBatch": [{ "a": 2 }]
+                }
+            }
+        }
+        "killCursors" => doc! { "ok": 1, "cursorsKilled": [1_i64 << 60] },
+        "insert" => doc! { "ok": 1, "n": 1 },
+        "listDatabases" => doc! { "ok": 1, "databases": [] },
+        _ => documents(vec![]),
     }
 }
 
@@ -128,4 +159,37 @@ async fn only_secondary_preferred_falls_back_to_a_lone_primary() {
         assert_eq!(servers.sent.lock().unwrap().len(), usize::from(fallback));
         session.close().await;
     }
+}
+
+#[tokio::test]
+async fn cursor_batches_and_early_close_return_to_the_issuing_member() {
+    use Member::{AnotherSecondary, Primary, Secondary};
+    let servers = ReplicaSet::default();
+    let session = servers
+        .open("secondary", &[Primary, Secondary, AnotherSecondary])
+        .await;
+    let open = "const id = db.runCommand({ find: 'batches', batchSize: 1 }).cursor.id; db.runCommand({ ping: 1 });";
+    let more = "const reply = db.runCommand({ getMore: id, collection: 'batches', batchSize: 1 });
+                if (reply.cursor.nextBatch[0].a !== 2) throw new Error()";
+    let close = "db.runCommand({ killCursors: 'batches', cursors: [id] })";
+    for (source, expected) in [
+        (
+            "db.batches.find().batchSize(1).toArray()".to_owned(),
+            "getMore",
+        ),
+        (format!("{open} {more}"), "getMore"),
+        (format!("{open} {close}"), "killCursors"),
+        (open.to_owned(), "killCursors"),
+    ] {
+        run(&*session, &source).await;
+        let sent = std::mem::take(&mut *servers.sent.lock().unwrap());
+        let issuer = sent[0].0;
+        assert_ne!(issuer, Primary);
+        assert_eq!(
+            sent,
+            [(issuer, "find".to_owned()), (issuer, expected.to_owned())],
+            "{source}"
+        );
+    }
+    session.close().await;
 }

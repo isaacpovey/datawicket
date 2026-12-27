@@ -11,7 +11,7 @@ const URL: &str = "postgres://app:hunter2@localhost/shop";
 const PASSWORD: &str = "hunter2";
 
 /// How often Tab goes from the URL to the button that tests, past each choice.
-const TO_TEST: usize = 17;
+const TO_TEST: usize = 19;
 
 impl Opened<'_> {
     fn paste(&mut self, text: &str) {
@@ -103,6 +103,7 @@ fn open_with_run<'a>((text, is_slow): (&str, bool), cx: &'a mut TestAppContext) 
     let it = open_on(World::with_urls(vec![shop]), "", cx);
     it.database.is_slow.send_replace(is_slow);
     it.cx.simulate_keystrokes("cmd-t");
+    enable_console_writes(it.cx);
     it.cx.simulate_input(text);
     it.cx.simulate_keystrokes("shift-cmd-enter cmd-0 down");
     it
@@ -116,7 +117,9 @@ fn a_run_that_waits_is_not_sent_to_a_host_from_the_form(cx: &mut TestAppContext)
     it.wait_for_rows(&["shop*", "(Empty)"]);
     assert_eq!(it.database.sources(), [""; 0]);
 
-    it.cx.simulate_keystrokes("cmd-1 shift-cmd-enter");
+    it.cx.simulate_keystrokes("cmd-1");
+    enable_console_writes(it.cx);
+    it.cx.simulate_keystrokes("shift-cmd-enter");
     it.wait_for(
         |it| it.database.sources(),
         &vec!["update orders".to_owned()],

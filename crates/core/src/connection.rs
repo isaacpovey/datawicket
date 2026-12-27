@@ -55,6 +55,8 @@ pub struct Connection {
     pub name: String,
     pub engine: EngineId,
     pub environment: Environment,
+    #[serde(default)]
+    pub read_only: bool,
     pub target: Target,
     pub sign_in: SignIn,
     pub route: Route,
@@ -68,6 +70,10 @@ impl Connection {
             && self.environment == reader.environment
             && self.target.database == reader.target.database
             && reader.target.reader.is_none()
+    }
+
+    pub fn loses_reader(&self, edited: &Self) -> bool {
+        self.target.saved_reader() == Some(edited.id) && !self.can_pair_with(edited)
     }
 
     pub fn at_reader(&self, address: &HostPort) -> Self {

@@ -36,7 +36,7 @@ pub(super) struct SessionManager {
 }
 
 #[derive(Clone)]
-pub(crate) struct Settings {
+pub struct Settings {
     pub writer: Connection,
     pub reader: Option<Arc<Connection>>,
 }
@@ -45,6 +45,20 @@ impl Settings {
     pub(crate) fn saved_reader(&self) -> Option<&Connection> {
         self.writer.target.saved_reader()?;
         self.reader.as_deref()
+    }
+
+    /// The destination and environment a tab was opened for. Inline readers are part of
+    /// the writer's target, but a saved reader can change without the writer changing.
+    pub fn is_same_place(&self, other: &Self) -> bool {
+        let same = |one: &Connection, two: &Connection| {
+            one.id == two.id && one.environment == two.environment && is_same_session(one, two)
+        };
+        same(&self.writer, &other.writer)
+            && match (self.saved_reader(), other.saved_reader()) {
+                (None, None) => true,
+                (Some(one), Some(two)) => same(one, two),
+                _ => false,
+            }
     }
 
     pub(super) fn matches(&self, other: &Self) -> bool {
@@ -108,7 +122,8 @@ impl Opening {
             return Err(error);
         }
         // A settings change may still be on its way to the listener.
-        if !self.manager.is_current(&self.settings).await {
+        let saved = self.manager.load_settings(self.settings.writer.id).await;
+        if !saved.is_ok_and(|it| it.is_same_place(&self.settings)) {
             opened.session.close().await;
             return Err(ConnectionError::ClosedWhileOpening);
         }
@@ -181,6 +196,7 @@ impl Opening {
         let session = Arc::new(OwnedSession {
             key: self.id.key,
             session: opened.session,
+            read_only: self.settings.writer.read_only,
             writer: std::sync::OnceLock::new(),
             default_database: opened.default_database,
             usage: Arc::new(Usage::new((clock, self.manager.slots.tabs(self.id)))),
@@ -266,7 +282,7 @@ impl SessionManager {
         &self,
         id: ConnectionId,
     ) -> Result<Settings, ConnectionError> {
-        let writer = self.saved.load(id).await?;
+        let (writer, saved_reader) = self.saved.load_pair(id).await?;
         let Some(reader) = &writer.target.reader else {
             return Ok(Settings {
                 writer,
@@ -279,13 +295,9 @@ impl SessionManager {
         }
         let connection = match &reader.source {
             ReaderSource::Address(address) => writer.at_reader(address),
-            ReaderSource::Saved(id) => {
-                let paired = self.saved.load(*id).await?;
-                if !writer.can_pair_with(&paired) {
-                    return Err(SpecError::ConflictingOption("reader".to_owned()).into());
-                }
-                paired
-            }
+            ReaderSource::Saved(_) => saved_reader
+                .filter(|reader| writer.can_pair_with(reader))
+                .ok_or_else(|| SpecError::ConflictingOption("reader".to_owned()))?,
         };
         Ok(Settings {
             writer,

@@ -272,7 +272,8 @@ impl Request {
     }
 
     pub(super) fn for_an_hour(&self, cx: &App) -> Option<&'static str> {
-        words::for_an_hour((self.question.risk, self.levels(cx)))
+        let reader = self.question.request.connection.target.saved_reader();
+        words::for_an_hour((self.question.risk, self.levels(cx), reader))
     }
 
     /// For a key or a click.

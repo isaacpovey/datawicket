@@ -52,7 +52,7 @@ fn nothing_follows_a_change_that_failed_midway(version: &str, cx: &mut TestAppCo
     let fake = Arc::new(FakeDatabase::default());
     let world = World::with_engine(vec![server.connection()], (fake, engine));
     let elsewhere = session(&world);
-    let mut open = open(&world, CARTS, cx);
+    let mut open = open_writable(&world, CARTS, cx);
     open.run_all();
     open.wait_for_end();
     assert_eq!(world.block_on(untouched(elsewhere.as_ref())), 1);

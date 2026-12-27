@@ -121,7 +121,7 @@ fn signing_in_to_aws_runs_nothing_that_was_decided_differently_since(cx: &mut Te
 #[gpui::test]
 fn signing_in_to_aws_repeats_nothing_that_had_started(cx: &mut TestAppContext) {
     let world = World::new(&[Environment::Development]);
-    let mut open = open(&world, "update orders; fail here", cx);
+    let mut open = open_writable(&world, "update orders; fail here", cx);
     open.run_all();
     open.wait_for_end();
     let ran = open.ran();
@@ -170,7 +170,7 @@ fn a_sign_in_to_aws_that_is_cancelled_or_fails_runs_nothing(cx: &mut TestAppCont
 fn a_sign_in_to_aws_that_ends_as_it_is_cancelled_runs_nothing(cx: &mut TestAppContext) {
     let world = World::new(&[Environment::Development]);
     expired(&world);
-    let mut open = open(&world, "update orders", cx);
+    let mut open = open_writable(&world, "update orders", cx);
     open.run_all();
     open.wait_for_end();
 

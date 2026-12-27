@@ -90,6 +90,20 @@ async fn tab_routes(app: &App) {
         execute(&auto, query(tab, READ)).await.unwrap(),
         [[Value::Int64(1)]]
     );
+    execute(&auto, query(tab, "insert into orders values (4)"))
+        .await
+        .unwrap();
+    assert_eq!(prepare(&auto, tab).await, primary);
+    assert_eq!(
+        execute(&auto, query(tab, READ)).await.unwrap(),
+        [[Value::Int64(2)]]
+    );
+    let other = TabId::generate();
+    assert_eq!(
+        execute(&auto, query(other, READ)).await.unwrap(),
+        [[Value::Int64(3)]]
+    );
+    auto.close_tab(other).await;
     execute(&auto, query(tab, "rollback")).await.unwrap();
     assert_eq!(prepare(&auto, tab).await, replica);
 
@@ -135,7 +149,40 @@ async fn paired(version: &str) {
     assert_eq!(result.sets.last().unwrap().rows, [[Value::Int64(2)]]);
     assert_eq!(app.done(READ).await.sets[0].rows, [[Value::Int64(3)]]);
     assert_eq!(app.writer().await.count(&count).await.unwrap(), 2);
+    locked(&app).await;
     app.shut_down().await;
+}
+
+async fn locked(app: &App) {
+    app.lock_writes().await;
+    for session in [app.person().await, app.writer().await] {
+        let tab = TabId::generate();
+        let read = |source| RunRequest {
+            read_only: true,
+            gate: Arc::new(ConsoleGate::ReadOnly),
+            ..query(tab, source)
+        };
+        assert_eq!(
+            execute(&session, read("begin read write")).await,
+            Err(EngineError::Refused(Refusal::Denied))
+        );
+        assert_eq!(
+            execute(
+                &session,
+                read("select current_setting('transaction_read_only')")
+            )
+            .await
+            .unwrap(),
+            [[Value::Text("on".to_owned())]]
+        );
+        session.close_tab(tab).await;
+    }
+    let write = "insert into orders values (8)";
+    assert!(matches!(
+        app.submit(write).await,
+        datawicket_runtime::Outcome::Denied { .. }
+    ));
+    assert_eq!(app.done(READ).await.sets[0].rows, [[Value::Int64(3)]]);
 }
 
 #[tokio::test]

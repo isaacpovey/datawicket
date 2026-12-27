@@ -22,9 +22,8 @@ use std::time::{Duration, Instant};
 use datawicket_core::{
     browse::Condition,
     catalog::{ObjectKind, ObjectRef},
-    connection::Connection,
 };
-use datawicket_runtime::ConnectionError;
+use datawicket_runtime::{ConnectionError, ConnectionSettings};
 use gpui::{
     App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, ListAlignment,
     ListState, ScrollStrategy, SharedString, Subscription, Task, UniformListScrollHandle, Window,
@@ -45,7 +44,7 @@ pub use self::{
     trouble::{Remedy, SigningIn, Trouble, trouble_view},
 };
 use crate::{
-    console::{SHOWN_AFTER, is_same_place},
+    console::SHOWN_AFTER,
     palette::{OpenAs, OpenFound, Target},
     search_list::Step,
     services::{KnownConnection, Services},
@@ -57,7 +56,7 @@ const NOTE_TIME: Duration = Duration::from_secs(2);
 pub struct Structure {
     services: Services,
     /// As it was when the tab last asked it something. What is shown came from there.
-    connection: Connection,
+    connection: ConnectionSettings,
     object: ObjectRef,
     shown: Option<Listing>,
     /// The page to start on, when there is one like that.
@@ -144,7 +143,7 @@ impl Structure {
         });
         let changes = cx.observe(&services.known, |view, _, cx| view.follow_connection(cx));
         let mut view = Self {
-            connection: known.saved.clone(),
+            connection: services.known.read(cx).tree.settings(&known.saved),
             services,
             object,
             shown: None,
@@ -167,7 +166,7 @@ impl Structure {
     }
 
     fn known<'a>(&self, cx: &'a App) -> Option<&'a KnownConnection> {
-        self.services.known.read(cx).find(self.connection.id)
+        self.services.known.read(cx).find(self.connection.writer.id)
     }
 
     fn name(&self) -> SharedString {
@@ -177,7 +176,7 @@ impl Structure {
     fn asked(&self) -> Asked {
         Asked {
             connections: self.services.connections.clone(),
-            connection: self.connection.id,
+            connection: self.connection.clone(),
             object: self.object.clone(),
         }
     }
@@ -187,7 +186,7 @@ impl Structure {
         let Some(known) = self.known(cx) else {
             return;
         };
-        self.connection = known.saved.clone();
+        self.connection = self.services.known.read(cx).tree.settings(&known.saved);
         let loading = self.services.bridge.run(self.asked().content());
         let work = cx.spawn_in(window, async move |view, cx| {
             let loaded = loading.await;
@@ -262,7 +261,13 @@ impl Structure {
     fn follow_connection(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         self.trouble = match self.known(cx) {
-            Some(now) if is_same_place(&self.connection, &now.saved) => return,
+            Some(now)
+                if self
+                    .connection
+                    .is_same_place(&self.services.known.read(cx).tree.settings(&now.saved)) =>
+            {
+                return;
+            }
             Some(_) => Some(Trouble::connection_changed()),
             None => Some(Trouble::connection_deleted()),
         };
@@ -452,7 +457,7 @@ impl Structure {
 
     fn open(&self, object: ObjectRef, cx: &mut Context<Self>) {
         cx.emit(OpenFound {
-            target: Target::Object(self.connection.id, object),
+            target: Target::Object(self.connection.writer.id, object),
             open_as: OpenAs::Structure,
         });
     }

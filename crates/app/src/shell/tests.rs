@@ -26,6 +26,16 @@ use crate::{
     test_world::{World, press_and_release, wait_until},
 };
 
+fn enable_console_writes(cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        window.activate_window();
+        // Back past Run to the read-only switch.
+        window.focus_prev(cx);
+        window.focus_prev(cx);
+    });
+    press_and_release(cx, "enter");
+}
+
 fn open_shell(
     layout: SavedLayout,
     cx: &mut TestAppContext,
@@ -340,13 +350,7 @@ fn the_editor_gets_the_focus_of_a_control_that_goes_away(cx: &mut TestAppContext
         ..SavedLayout::default()
     };
     let (_, saved, cx) = open_shell_on(world, layout, cx);
-    cx.update(|window, cx| {
-        window.activate_window();
-        // Over the run button to "Read only", which becomes "Writes allowed".
-        window.focus_prev(cx);
-        window.focus_prev(cx);
-    });
-    press_and_release(cx, "enter");
+    enable_console_writes(cx);
     cx.simulate_input("select 1");
     assert_eq!(saved.borrow().tabs[0].text.to_string(), "select 1");
 }

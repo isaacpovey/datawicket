@@ -56,6 +56,7 @@ use events::{EVENT_BUFFER, Events};
 use kill::OnServer;
 use operations::Operations;
 use raw_cursors::RawCursors;
+pub(crate) use raw_cursors::checked_out;
 use results::Results;
 use run::{Run, open_cursors, run_id, waiting_bytes};
 use types::Types;

@@ -1,6 +1,9 @@
 use std::{collections::BTreeSet, ops::Range, time::Duration};
 
-use datawicket_core::connection::{AgentId, ConnectionId, FolderId};
+use datawicket_core::{
+    connection::{AgentId, ConnectionId, FolderId},
+    operation::Risk,
+};
 use datawicket_runtime::AgentAccess;
 use datawicket_store::StoreError;
 use gpui::{
@@ -120,6 +123,7 @@ impl AgentsPage {
         self.pointer
             .list(rows.iter().filter_map(Row::key).collect());
         self.rows = rows;
+        self.limit_column(cx);
         cx.notify();
     }
 
@@ -146,8 +150,23 @@ impl AgentsPage {
 
     pub(super) fn step(&mut self, step: Step, cx: &mut Context<Self>) {
         self.pointer.step(step);
+        self.limit_column(cx);
         self.reveal_selected();
         cx.notify();
+    }
+
+    fn limit_column(&mut self, cx: &App) {
+        if let Some(RowKey::Levels(id)) = self.pointer.selected()
+            && self
+                .services
+                .known
+                .read(cx)
+                .find(*id)
+                .is_some_and(|it| it.saved.read_only)
+        {
+            let reads = CELLS.iter().take_while(|it| it.risk == Risk::Read).count();
+            self.column = self.column.min(reads - 1);
+        }
     }
 
     fn reveal_selected(&self) {
@@ -181,6 +200,7 @@ impl AgentsPage {
                     Step::Previous => self.column.saturating_sub(1),
                     Step::Next => (self.column + 1).min(CELLS.len() - 1),
                 };
+                self.limit_column(cx);
                 self.reveal_column();
                 cx.notify();
             }
@@ -286,6 +306,9 @@ impl AgentsPage {
         let (Some(levels), Some(known)) = (levels, known) else {
             return;
         };
+        if known.saved.read_only && cell.risk != Risk::Read {
+            return;
+        }
         let new = NewLevel {
             connection,
             environment: known.environment,

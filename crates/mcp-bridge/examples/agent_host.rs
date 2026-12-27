@@ -206,6 +206,7 @@ fn connection((name, engine, port): (&str, &dyn Engine, u16)) -> Connection {
         name: name.to_owned(),
         engine: engine.descriptor().id.clone(),
         environment: Environment::Staging,
+        read_only: false,
         target: Target {
             hosts: vec![HostPort {
                 host: "127.0.0.1".to_owned(),

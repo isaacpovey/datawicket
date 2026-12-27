@@ -32,9 +32,9 @@ use std::sync::Arc;
 use datawicket_core::{
     browse::{Condition, Sort},
     catalog::{ObjectDetail, ObjectRef},
-    connection::Connection,
     engine::Returns,
 };
+use datawicket_runtime::ConnectionSettings;
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, Pixels, SharedString, Subscription, Task,
     Window,
@@ -62,7 +62,7 @@ pub use self::{
     tab::{ObjectTab, TabEvent},
 };
 use crate::{
-    console::{Access, is_same_place},
+    console::Access,
     grid::{Direction, Marks, Sorted},
     read_route::ReadRoute,
     services::{KnownConnection, Services},
@@ -74,7 +74,7 @@ type InWindow<'a, 'b> = (&'a mut Window, &'a mut Context<'b, DataView>);
 pub struct DataView {
     services: Services,
     /// As it was when the rows were first asked for. What is shown came from there.
-    connection: Connection,
+    connection: ConnectionSettings,
     whereabouts: Whereabouts,
     object: ObjectRef,
     returns: Returns,
@@ -121,6 +121,7 @@ enum Described {
 }
 
 struct Shown {
+    reads: ReadRoute,
     question: Question,
     /// Of these rows when nobody sorts them.
     order_at_first: Option<Sort>,
@@ -165,13 +166,13 @@ impl DataView {
         services: Services,
         (window, cx): InWindow<'_, '_>,
     ) -> Self {
-        let filter = FilterBox::new((known, &object), &services, (window, cx));
+        let filter = FilterBox::new((known, &object), (window, cx));
         let changes = cx.observe_in(&services.known, window, |view, _, window, cx| {
             view.follow_connection((window, cx));
         });
         let grammar = highlighting(known.engine.descriptor().language);
         let mut view = Self {
-            connection: known.saved.clone(),
+            connection: services.known.read(cx).tree.settings(&known.saved),
             whereabouts: Whereabouts::Here,
             object,
             returns: known.engine.descriptor().returns,
@@ -183,7 +184,7 @@ impl DataView {
             signing_in: None,
             wanted: Question::default(),
             filter,
-            access: Access::at_first(known.environment),
+            access: Access::for_grid(&known.saved),
             reads: ReadRoute::Automatic,
             changes: Changes::default(),
             editing: None,
@@ -199,6 +200,7 @@ impl DataView {
             services,
             _changes: vec![changes],
         };
+        view.suggest_columns(cx);
         view.describe(cx);
         match conditions.is_empty() {
             true => view.read((Question::default(), Reach::Start), (window, cx)),
@@ -208,11 +210,15 @@ impl DataView {
     }
 
     fn known<'a>(&self, cx: &'a App) -> Option<&'a KnownConnection> {
-        self.services.known.read(cx).find(self.connection.id)
+        self.services.known.read(cx).find(self.connection.writer.id)
     }
 
     fn place(&self) -> Place {
-        Place::new(&self.services, (&self.connection, &self.object, self.reads))
+        self.place_on(self.shown.as_ref().map_or(self.reads, |shown| shown.reads))
+    }
+
+    fn place_on(&self, reads: ReadRoute) -> Place {
+        Place::new(&self.services, (&self.connection, &self.object, reads))
     }
 
     /// What one of them is called.
@@ -305,15 +311,20 @@ impl DataView {
     /// but what somebody typed is kept until they give it up.
     fn follow_connection(&mut self, (window, cx): InWindow<'_, '_>) {
         cx.notify();
-        let now = self
-            .known(cx)
-            .map(|it| is_same_place(&self.connection, &it.saved));
+        let now = self.known(cx).map(|it| {
+            self.connection
+                .is_same_place(&self.services.known.read(cx).tree.settings(&it.saved))
+        });
         if now == Some(true) {
             if self.whereabouts == Whereabouts::Moved && self.shown.is_some() {
                 self.whereabouts = Whereabouts::Here;
+                self.suggest_columns(cx);
                 self.trouble = None;
             }
             return;
+        }
+        if self.known(cx).is_some_and(|known| known.saved.read_only) {
+            self.access = Access::ReadOnly;
         }
         self.drop_question((window, cx));
         self.whereabouts = Whereabouts::Moved;
@@ -321,10 +332,30 @@ impl DataView {
             Some(_) => Trouble::connection_changed(),
             None => Trouble::connection_deleted(),
         });
+        self.invalidate_rows(cx);
+    }
+
+    fn invalidate_rows(&mut self, cx: &mut Context<Self>) {
         self.reading = None;
         self.describing = None;
+        if self
+            .saving
+            .as_ref()
+            .is_some_and(|save| save.stage == saving::Stage::Comparing)
+        {
+            self.saving = None;
+        }
+        self.just_saved = None;
+        self.notice = None;
+        self.conflict = None;
+        self.filter
+            .completion
+            .update(cx, |completion, cx| completion.suggest_from(None, cx));
         if let Some(shown) = &mut self.shown {
             shown.counting = None;
+            if matches!(shown.next, Next::After(_)) {
+                shown.next = Next::OnlyFirst;
+            }
         }
         self.asking = None;
         self.signing_in = None;

@@ -1,7 +1,5 @@
-use datawicket_core::{
-    connection::Connection,
-    engine::{Language, SchemaChoice},
-};
+use datawicket_core::engine::{Language, SchemaChoice};
+use datawicket_runtime::ConnectionSettings;
 use gpui::{App, Context, Entity, IntoElement};
 
 use super::{
@@ -62,7 +60,10 @@ impl Console {
         let Some(known) = self.connection(cx) else {
             return;
         };
-        let (connection, language) = (known.saved.clone(), known.engine.descriptor().language);
+        let (connection, language) = (
+            self.services.known.read(cx).tree.settings(&known.saved),
+            known.engine.descriptor().language,
+        );
         self.leave(Place::Schema, cx);
         let names = self.suggest_on((&connection, language, name.clone()), cx);
         if let Some(link) = &mut self.link {
@@ -75,7 +76,7 @@ impl Console {
 
     pub(super) fn suggest_on(
         &self,
-        place: (&Connection, Language, Option<String>),
+        place: (&ConnectionSettings, Language, Option<String>),
         cx: &mut Context<Self>,
     ) -> Entity<Names> {
         let suggested = &self.services.suggested;

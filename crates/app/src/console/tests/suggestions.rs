@@ -189,7 +189,7 @@ fn what_was_found_for_older_text_is_never_offered(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_schema_change_in_the_app_changes_the_suggestions(cx: &mut TestAppContext) {
     let world = with_shop(Environment::Development);
-    let mut open = open(&world, "", cx);
+    let mut open = open_writable(&world, "", cx);
     open.connect();
     for (source, name) in [
         ("drop everything else", "gift_cards"),
@@ -357,7 +357,7 @@ fn suggestions_follow_the_server(version: &str, cx: &mut TestAppContext) {
             Arc::new(PostgresEngine::default()),
         ),
     );
-    let mut open = open(&world, "", cx);
+    let mut open = open_writable(&world, "", cx);
     open.write(GIFT_CARDS);
     open.run_all();
     open.wait_for_end();

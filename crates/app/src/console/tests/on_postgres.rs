@@ -266,7 +266,7 @@ fn a_commit_does_not_seem_to_work_after_the_rollback(version: &str, cx: &mut Tes
         vec![server.connection()],
         (Arc::new(FakeDatabase::default()), engine),
     );
-    let mut open = open(&world, "begin; delete from orders", cx);
+    let mut open = open_writable(&world, "begin; delete from orders", cx);
     let mut other = open.another_tab("select pg_terminate_backend(pg_backend_pid())");
     let run = |open: &mut Open| {
         open.console.update_in(open.cx, |console, window, cx| {
@@ -277,6 +277,7 @@ fn a_commit_does_not_seem_to_work_after_the_rollback(version: &str, cx: &mut Tes
     };
     assert!(!run(&mut open));
     std::mem::swap(&mut open.console, &mut other);
+    open.toggle_access();
     assert!(run(&mut open), "its own connection was lost");
     open.write("select 1");
     assert!(!run(&mut open), "the loss was on screen");

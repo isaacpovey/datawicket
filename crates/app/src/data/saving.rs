@@ -91,7 +91,7 @@ impl DataView {
             Plan::Shown(edits) => {
                 let edits = edits.clone();
                 self.conflict = None;
-                match self.connection.environment {
+                match self.connection.writer.environment {
                     Environment::Production => self.ask_before_saving(edits, (window, cx)),
                     Environment::Staging | Environment::Development => {
                         self.send(edits, (window, cx));

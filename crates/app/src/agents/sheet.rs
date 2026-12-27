@@ -233,7 +233,7 @@ impl ConnectSheet {
         })?;
         let levels = self.ticked.iter().map(|it| {
             let levels = saved.levels_of(it.id)?;
-            Some((it.name.as_str(), levels.that_apply()))
+            Some((it.name.as_str(), levels.that_apply().on(it)))
         });
         let levels: Option<Vec<(&str, Levels)>> = levels.collect();
         let levels = levels.ok_or("Reading what agents may do…")?;

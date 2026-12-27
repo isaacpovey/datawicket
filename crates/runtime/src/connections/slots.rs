@@ -319,12 +319,14 @@ pub(super) fn is_same_session(one: &Connection, other: &Connection) -> bool {
         name: _,
         environment: _,
         engine,
+        read_only,
         target,
         sign_in,
         route,
         tls,
     } = one;
     *engine == other.engine
+        && *read_only == other.read_only
         && *target == other.target
         && *sign_in == other.sign_in
         && *route == other.route

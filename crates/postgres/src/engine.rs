@@ -165,6 +165,7 @@ mod tests {
             name: "shop".to_owned(),
             engine: EngineId("postgres".to_owned()),
             environment: Environment::Production,
+            read_only: false,
             target: Target {
                 hosts: vec![HostPort {
                     host: "db.shop.example".to_owned(),

@@ -249,3 +249,36 @@ async fn an_edit_of_rows_says_so_before_and_after() {
     session.apply_edits(edits).await.unwrap_err();
     assert_eq!(announced(&mut changes), 2);
 }
+
+#[tokio::test]
+async fn read_only_connections_enforce_the_lock_even_with_a_writable_gate() {
+    use datawicket_core::engine::Refusal;
+    let world = World::new().await;
+    let mut connection = direct();
+    connection.read_only = true;
+    let key = world.save(connection).await;
+    for session in [
+        world.open(key).await.unwrap(),
+        world.connections.open_writer(key).await.unwrap(),
+    ] {
+        let denied = EngineError::Refused(Refusal::Denied);
+        let read = |text| RunRequest {
+            read_only: true,
+            ..request(text)
+        };
+        finish(&session, read("read")).await.unwrap();
+        for source in ["change", "begin"] {
+            assert!(matches!(
+                session.run(request(source)).await,
+                Err(EngineError::Refused(Refusal::Denied))
+            ));
+            assert_eq!(finish(&session, read(source)).await, Err(denied.clone()));
+        }
+        assert_eq!(session.plan_edits(&[]), Err(denied.clone()));
+        let edits = EditRequest {
+            edits: vec![],
+            gate: Arc::new(ConsoleGate::Writable),
+        };
+        assert_eq!(session.apply_edits(edits).await, Err(denied));
+    }
+}

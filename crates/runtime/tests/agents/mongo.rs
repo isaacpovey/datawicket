@@ -177,6 +177,13 @@ async fn an_agent_works_with_mongo(version: &str) {
     an_agent_reads_extended_json(&app).await;
     each_ending_belongs_to_its_own_command(&app).await;
     a_person_and_an_agent_share_the_scripts(&app).await;
+    app.lock_writes().await;
+    let insert = "db.carts.insertOne({ _id: 812 })";
+    assert!(matches!(app.submit(insert).await, Outcome::Denied { .. }));
+    let count = app
+        .done("print(db.carts.countDocuments({ _id: 812 }))")
+        .await;
+    assert_eq!(count.output, ["0"]);
     app.shut_down().await;
 
     let careful = App::new((engine, &server, Environment::Staging)).await;

@@ -302,6 +302,10 @@ impl ConnectionForm {
         let Some(connection) = self.finished(window, cx) else {
             return;
         };
+        if let Some(trouble) = self.reader_conflict(&connection, cx) {
+            self.show_trouble(trouble, (window, cx));
+            return;
+        }
         let password = match connection.sign_in {
             SignIn::Password => secret(&self.boxes.password, cx),
             SignIn::None | SignIn::AwsIam { .. } => None,

@@ -210,6 +210,7 @@ fn names_are_fetched_again_after_a_script_that_can_change_them(cx: &mut TestAppC
     *database.names.lock().unwrap() = Some(names_of("carts"));
     let mut it = open_on(world, "", cx);
     it.cx.simulate_keystrokes("cmd-t");
+    enable_console_writes(it.cx);
     let mut run_and_find = |script: &str, found: &str| {
         it.cx.simulate_keystrokes("cmd-a");
         it.cx.simulate_input(script);

@@ -6,6 +6,7 @@ mod editing;
 mod following;
 mod leaving;
 mod on_servers;
+mod routing;
 mod saving;
 
 use std::{cell::RefCell, rc::Rc};
@@ -13,7 +14,7 @@ use std::{cell::RefCell, rc::Rc};
 use datawicket_core::{
     browse::Test,
     catalog::{Field, ObjectKind, PathKind, Relation, RelationSource, TypeShare},
-    connection::Environment,
+    connection::{Connection, Environment},
     edit::{FieldChange, RowChange},
     engine::Column,
     value::Value,
@@ -152,7 +153,9 @@ fn open_where(
     let services = world.services(cx);
     let lasting = world.work_on_its_way();
     let known = services.known.clone();
-    let known = known.read_with(cx, |known, _| known.tree.connections[0].clone());
+    let known = known.read_with(cx, |known, _| {
+        known.find(world.connections[0].id).unwrap().clone()
+    });
     let mut view = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
         let asked = (&known, object, conditions);

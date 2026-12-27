@@ -187,6 +187,9 @@ impl DataView {
 
     /// Only where it would work once writes are allowed.
     fn add_button(&self, cx: &mut Context<Self>) -> Option<Button> {
+        if self.locked() {
+            return None;
+        }
         let label = match self.returns {
             Returns::Rows => "Add a row",
             Returns::Documents => "Add a document",
@@ -203,7 +206,7 @@ impl DataView {
                 view.toggle_reads((window, cx));
             })
         });
-        self.reads.pill(&self.connection.target, toggle)
+        self.reads.pill(&self.connection.writer.target, toggle)
     }
 
     fn can_switch_reads(&self) -> bool {
@@ -227,6 +230,9 @@ impl DataView {
     }
 
     fn access_pill(&self, cx: &mut Context<Self>) -> Option<Pill> {
+        if self.locked() {
+            return Some(Pill::new("Read only").icon(IconName::Lock));
+        }
         self.key().ok()?;
         let toggle = cx.listener(|view, _, window, cx| view.toggle_access((window, cx)));
         Some(match self.access {

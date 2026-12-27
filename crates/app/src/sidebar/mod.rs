@@ -55,7 +55,7 @@ use self::{
 use crate::{
     connection_form::Subject,
     console::SHOWN_AFTER,
-    palette::{OpenAs, SchemaChanged, has_same_names},
+    palette::{OpenAs, SchemaChanged},
     saved_tree::SavedTree,
     services::Services,
     shell::Page,
@@ -219,17 +219,17 @@ impl Sidebar {
     }
 
     fn follow_known(&mut self, cx: &mut Context<Self>) {
-        let known: BTreeMap<_, _> = self
-            .saved(cx)
+        let saved = self.saved(cx);
+        let known: BTreeMap<_, _> = saved
             .connections
             .iter()
-            .map(|it| (it.id, it.saved.clone()))
+            .map(|it| (it.id, saved.settings(&it.saved)))
             .collect();
         self.links.retain(|id, _| known.contains_key(id));
         let mut to_list = vec![];
         for (id, connection) in known {
             let before = self.links.get(&id);
-            if before.is_some_and(|link| has_same_names(&link.connection, &connection)) {
+            if before.is_some_and(|link| link.connection.is_same_place(&connection)) {
                 continue;
             }
             // What was listed is in another database.

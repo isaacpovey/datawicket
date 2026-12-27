@@ -12,7 +12,7 @@ use super::{
     saving::{Saving, Stage},
     spot::Spot,
 };
-use crate::grid::Row;
+use crate::{grid::Row, read_route::ReadRoute};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Resolution {
@@ -49,7 +49,9 @@ impl DataView {
             path: vec![name],
             test: Test::Is(value),
         });
-        let row = self.place().row_where(conditions.collect());
+        let row = self
+            .place_on(ReadRoute::Writer)
+            .row_where(conditions.collect());
         let row = self.services.bridge.run(row);
         let work = cx.spawn_in(window, async move |view, cx| {
             let row = row.await.unwrap_or(Err(AskError::NoAnswer));

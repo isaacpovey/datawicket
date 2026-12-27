@@ -186,7 +186,7 @@ impl Console {
             schema: self.schema(cx),
             wanted: asked.wanted,
             access: link.access,
-            question: Question::about((link.access, link.connection.environment)),
+            question: Question::about((link.access, link.connection.writer.environment)),
             revision: asked.revision,
             cancel: link.runner.cancellation(),
         })

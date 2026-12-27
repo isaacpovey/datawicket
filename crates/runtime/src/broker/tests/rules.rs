@@ -325,3 +325,87 @@ async fn paired_reads_require_visibility_and_obey_the_stricter_read_rule() {
         );
     }
 }
+
+#[tokio::test]
+async fn an_hour_on_the_writer_keeps_the_readers_policy() {
+    use super::scene::ASK;
+    use crate::{broker::Verdict, connections::Clock};
+    use datawicket_access::Effect;
+    use datawicket_store::AccessLevels;
+
+    for (read, expected) in [
+        (Effect::Allow, Judgement::Allow),
+        (
+            Effect::Ask,
+            Judgement::Ask(Reason::ConnectionLevel(Risk::Read)),
+        ),
+        (
+            Effect::Deny,
+            Judgement::Deny(DenyReason::Rule(Reason::ConnectionLevel(Risk::Read))),
+        ),
+    ] {
+        let scene = Scene::with(ASK).await;
+        let reader = scene.pair_reader().await;
+        let mut agent = scene.agent.clone();
+        agent.connections.insert(reader.id);
+        scene.save_agent(&agent).await;
+        scene
+            .world
+            .saved()
+            .set_levels(AccessLevels {
+                connection: reader.id,
+                levels: datawicket_access::Levels { read, ..ASK },
+            })
+            .await
+            .unwrap();
+        let call = scene.start("change orders");
+        let question = scene.question().await;
+        scene
+            .decide((&question, Verdict::AllowChangesForAnHour))
+            .await
+            .unwrap();
+        call.await.unwrap().unwrap().done();
+
+        let standing = scene
+            .broker
+            .desk
+            .standing(agent.id, scene.connection.id)
+            .await
+            .unwrap();
+        let judge =
+            |text| standing.judge(&Access::default(), (&operation(text), scene.clock.now()));
+        assert_eq!(judge("change orders"), Judgement::Allow);
+        assert_eq!(judge("read orders"), expected);
+    }
+}
+
+#[tokio::test]
+async fn a_read_only_connection_limits_an_agent_with_full_access() {
+    use super::scene::READ_ONLY;
+    let scene = Scene::with(ALLOW).await;
+    let mut connection = scene.connection.clone();
+    connection.read_only = true;
+    scene
+        .world
+        .saved()
+        .update(connection.clone())
+        .await
+        .unwrap();
+    let rights = scene.broker.desk.rights(scene.agent.id).await.unwrap();
+    assert_eq!(rights.levels(&connection), READ_ONLY);
+    scene.outcome("read orders").await.done();
+    for source in ["change orders", "high orders"] {
+        assert!(matches!(
+            scene.outcome(source).await,
+            Outcome::Denied { .. }
+        ));
+    }
+    assert_eq!(scene.database.runs().len(), 1);
+    let decisions: Vec<_> = scene
+        .approvals()
+        .await
+        .into_iter()
+        .map(|it| it.decision)
+        .collect();
+    assert_eq!(decisions, [datawicket_store::ApprovalDecision::Denied; 2]);
+}

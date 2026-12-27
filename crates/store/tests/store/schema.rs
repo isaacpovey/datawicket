@@ -317,3 +317,37 @@ async fn tables_that_give_no_access_are_not_compared() {
     connections.load_levels().await.unwrap();
     open(&test.path).await.unwrap();
 }
+
+#[tokio::test]
+async fn a_paired_reader_must_be_present_trusted_and_unique() {
+    use datawicket_core::connection::{Reader, ReaderSource};
+
+    let (test, connections, _agents) = sample().await;
+    let mut writer = connection(1);
+    let reader = connection(2);
+    writer.target.reader = Some(Reader {
+        source: ReaderSource::Saved(reader.id),
+        fallback: false,
+    });
+    connections.update(writer.clone()).await.unwrap();
+    assert!(matches!(
+        connections.load_pair(writer.id).await,
+        Err(StoreError::NotFound)
+    ));
+    connections.create(reader.clone()).await.unwrap();
+    test.execute("update connections set seal = x'' where name = 'shop-2'");
+    assert!(matches!(
+        connections.load_pair(writer.id).await,
+        Err(StoreError::Tampered)
+    ));
+    connections.update(reader).await.unwrap();
+    test.copy_rows((
+        "connections",
+        "delete from connections where name = 'shop-1' and rowid > 2;",
+    ));
+    assert!(connections.load(writer.id).await.is_ok());
+    assert!(matches!(
+        connections.load_pair(writer.id).await,
+        Err(StoreError::Tampered)
+    ));
+}

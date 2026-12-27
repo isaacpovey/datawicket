@@ -187,6 +187,7 @@ mod tests {
             name: "activity".to_owned(),
             engine: EngineId("mongo".to_owned()),
             environment: Environment::Development,
+            read_only: false,
             target: Target {
                 hosts: vec![HostPort {
                     host: "db.activity.example".to_owned(),

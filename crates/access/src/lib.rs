@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 
 use datawicket_core::{
-    connection::{AgentId, ConnectionId, Environment},
+    connection::{AgentId, Connection, ConnectionId, Environment},
     operation::{Operation, Risk, Trait},
 };
 use serde::{Deserialize, Serialize};
@@ -37,6 +37,18 @@ impl Levels {
             Environment::Production => (Effect::Ask, Effect::Ask, Effect::Deny),
         };
         Self { read, change, high }
+    }
+
+    pub fn on(self, connection: &Connection) -> Self {
+        if connection.read_only {
+            Self {
+                change: Effect::Deny,
+                high: Effect::Deny,
+                ..self
+            }
+        } else {
+            self
+        }
     }
 
     pub fn effect(&self, risk: Risk) -> Effect {

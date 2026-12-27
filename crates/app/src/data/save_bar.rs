@@ -71,7 +71,9 @@ impl DataView {
             .gap(px(8.))
             .child(words)
             .child(self.discard_button(cx))
-            .child(self.save_button(&changes, (window, cx)));
+            .when(!self.locked(), |line| {
+                line.child(self.save_button(&changes, (window, cx)))
+            });
         div()
             .flex()
             .flex_col()
@@ -140,7 +142,7 @@ impl DataView {
     }
 
     fn save_button(&self, changes: &str, (window, cx): (&Window, &mut Context<Self>)) -> Button {
-        let label = match self.connection.environment {
+        let label = match self.connection.writer.environment {
             Environment::Production => "Save on production".to_owned(),
             Environment::Staging | Environment::Development => format!("Save {changes}"),
         };

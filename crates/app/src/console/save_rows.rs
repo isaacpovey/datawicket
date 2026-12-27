@@ -1,15 +1,13 @@
 use std::{env, num::NonZeroU64, path::PathBuf, sync::Arc};
 
-use datawicket_core::{
-    connection::{Connection, ServerConnectionId},
-    engine::Limits,
-};
+use datawicket_core::{connection::ServerConnectionId, engine::Limits};
+use datawicket_runtime::ConnectionSettings;
 use gpui::{Context, Window};
 use tokio::sync::{oneshot::error::RecvError, watch};
 
 use super::{
     Console, Page,
-    access::{Run, is_same_place},
+    access::Run,
     export::{ExportError, Subject, Target},
     problem::Problem,
     run::TIME_LIMIT,
@@ -31,7 +29,7 @@ struct Origin {
     database: Option<String>,
     schema: Option<String>,
     on: Option<ServerConnectionId>,
-    connection: Connection,
+    connection: ConnectionSettings,
     reads: crate::read_route::ReadRoute,
 }
 
@@ -98,7 +96,7 @@ impl Console {
         self.end_work(cx);
         let link = self.link.as_ref();
         let Some(link) = link.filter(|link| {
-            link.runner.reads == origin.reads && is_same_place(&link.connection, &origin.connection)
+            link.runner.reads == origin.reads && link.connection.is_same_place(&origin.connection)
         }) else {
             self.say(Problem::other_connection());
             return cx.notify();

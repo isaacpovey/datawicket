@@ -170,7 +170,7 @@ fn an_export_runs_the_script_again_where_it_ran_before(cx: &mut TestAppContext) 
     let world = world();
     let folder = tempfile::TempDir::new().unwrap();
     let path = folder.path().join("stale.csv");
-    let mut open = open(&world, "", cx);
+    let mut open = open_writable(&world, "", cx);
     open.choose_database("activity");
     open.run_script("find users; leave stale 3; leave carts 2");
     open.open_page(Page::Value(0));
@@ -236,7 +236,7 @@ fn choosing_a_database_ends_a_run_that_was_meant_for_the_one_before(cx: &mut Tes
 fn names_are_fetched_again_when_a_script_is_left_for_another_database(cx: &mut TestAppContext) {
     let world = world();
     *world.database.names.lock().unwrap() = Some(shop::data());
-    let mut open = open(&world, "update orders; wait", cx);
+    let mut open = open_writable(&world, "update orders; wait", cx);
     open.run_all();
     open.wait_until_sent("wait");
     let (console, id) = (open.console.clone(), world.connections[0].id);
@@ -265,7 +265,7 @@ fn a_change_is_announced_when_its_script_is_left_behind(cx: &mut TestAppContext)
     }
     for leave in [change_environment, switch, close] {
         let world = world();
-        let mut open = open(&world, "update orders; wait", cx);
+        let mut open = open_writable(&world, "update orders; wait", cx);
         let console = open.console.clone();
         open.run_all();
         wait_until(open.cx, |cx| {

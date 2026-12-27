@@ -408,3 +408,23 @@ fn a_click_on_an_agent_shows_it(cx: &mut TestAppContext) {
     let shown = page.read_with(cx, |page, cx| page.shown_agent(cx));
     assert_eq!(shown, Some(second));
 }
+
+#[gpui::test]
+fn a_locked_connection_only_offers_read_permissions(cx: &mut TestAppContext) {
+    let world = all_environments();
+    let mut saved = world.connections[0].clone();
+    saved.read_only = true;
+    world.save(saved);
+    let (page, services, cx) = open_page(&world, cx);
+    let before = levels_of(&world, 0);
+    go_to(&page, RowKey::Levels(world.connections[0].id), cx);
+    cx.simulate_keystrokes("right right right right space");
+    settle(&world, (&services, cx));
+    assert_eq!(
+        levels_of(&world, 0),
+        Levels {
+            read: Effect::Deny,
+            ..before
+        }
+    );
+}

@@ -14,7 +14,8 @@ pub use broker::{
 };
 pub use connections::{
     Clock, ConnectionError, ConnectionSetup, ConnectionState, ConnectionTest, Connections,
-    ConsoleGate, EngineRegistry, OpenEdit, Owner, PassedStep, SessionKey, Step, SystemClock,
+    ConsoleGate, EngineRegistry, OpenEdit, Owner, PassedStep, SessionKey,
+    Settings as ConnectionSettings, Step, SystemClock,
 };
 pub use mcp::McpServer;
 #[cfg(target_os = "macos")]

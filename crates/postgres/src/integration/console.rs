@@ -102,6 +102,7 @@ pub fn plain(server: &Server) -> ConnectRequest {
             name: "shop".to_owned(),
             engine: EngineId("postgres".to_owned()),
             environment: Environment::Development,
+            read_only: false,
             target: Target {
                 hosts: vec![HostPort {
                     host: server.address().ip().to_string(),

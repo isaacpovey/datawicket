@@ -1,7 +1,7 @@
 use std::ops::Not;
 
 use datawicket_core::catalog::ObjectKind;
-use datawicket_runtime::{ConnectionError, Connections, SessionKey};
+use datawicket_runtime::{ConnectionError, ConnectionSettings, Connections};
 use datawicket_ui::PickerChip;
 use gpui::{
     App, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
@@ -15,7 +15,6 @@ use gpui_component::{
 use super::{
     Console, ContentChanged,
     problem::{Problem, sentence},
-    runner::session_key,
     schema::DEFAULT_SCHEMA,
     work::Work,
 };
@@ -75,7 +74,7 @@ impl Console {
 
     fn name_of(&self, chosen: Option<&String>, cx: &App) -> Option<String> {
         let databases = self.connection(cx)?.engine.descriptor().databases;
-        let default = databases.default_on(&self.link.as_ref()?.connection)?;
+        let default = databases.default_on(&self.link.as_ref()?.connection.writer)?;
         Some(chosen.cloned().unwrap_or(default))
     }
 
@@ -142,10 +141,10 @@ fn refresh((choice, shown): (Choice, Offer), (window, cx): (&mut Window, &mut Co
     let place = choice.place;
     let names = choice.console.read_with(cx, |console, _| {
         let link = console.link.as_ref()?;
-        let key = session_key(&link.connection);
+        let key = (link.runner.tab, link.runner.reads);
         let names = names(
             console.services.connections.clone(),
-            (key, place, link.runner.reads),
+            (link.connection.clone(), place, link.runner.reads),
         );
         Some((key, console.services.bridge.run(names)))
     });
@@ -157,12 +156,18 @@ fn refresh((choice, shown): (Choice, Offer), (window, cx): (&mut Window, &mut Co
         let Ok(names) = names.await else {
             return;
         };
-        if let Ok(names) = &names {
-            // The tab was closed.
-            choice
-                .console
-                .update(cx, |console, _| console.remember((key, place), names))
-                .unwrap_or(());
+        let remembered = choice.console.update(cx, |console, _| {
+            let link = console.link.as_mut()?;
+            if (link.runner.tab, link.runner.reads) != key {
+                return None;
+            }
+            if let Ok(names) = &names {
+                link.places.insert(place, names.clone());
+            }
+            Some(())
+        });
+        if !matches!(remembered, Ok(Some(()))) {
+            return;
         }
         let offer = match names {
             Ok(names) => Offer::Names(names),
@@ -180,21 +185,15 @@ fn refresh((choice, shown): (Choice, Offer), (window, cx): (&mut Window, &mut Co
     .detach();
 }
 
-impl Console {
-    fn remember(&mut self, (key, place): (SessionKey, Place), names: &[String]) {
-        if let Some(link) = &mut self.link
-            && session_key(&link.connection) == key
-        {
-            link.places.insert(place, names.to_vec());
-        }
-    }
-}
-
 async fn names(
     connections: Connections,
-    (key, place, reads): (SessionKey, Place, ReadRoute),
+    (settings, place, reads): (ConnectionSettings, Place, ReadRoute),
 ) -> Result<Vec<String>, ConnectionError> {
-    let catalog = reads.open(&connections, key).await?.catalog().await;
+    let session = reads
+        .open_at(&connections, &settings)
+        .await?
+        .ok_or(ConnectionError::ClosedWhileOpening)?;
+    let catalog = session.catalog().await;
     let found = catalog.map_err(ConnectionError::from)?;
     let found = found.iter().filter(|it| it.object.kind == place.kind());
     Ok(found

@@ -4,6 +4,7 @@ use datawicket_core::{
     connection::{Connection, ConnectionId, Environment, Folder, FolderId},
     engine::Engine,
 };
+use datawicket_runtime::ConnectionSettings;
 use datawicket_store::Item;
 use datawicket_ui::ConnectionFace;
 
@@ -56,6 +57,18 @@ impl Entry<'_> {
 }
 
 impl SavedTree {
+    pub fn settings(&self, writer: &Connection) -> ConnectionSettings {
+        let reader = writer
+            .target
+            .saved_reader()
+            .and_then(|id| self.connection(id))
+            .map(|known| Arc::new(known.saved.clone()));
+        ConnectionSettings {
+            writer: writer.clone(),
+            reader,
+        }
+    }
+
     /// Keep both endpoints in the agent permissions view and in the connection editor.
     pub fn sidebar_entries(&self) -> Option<Self> {
         let readers: std::collections::BTreeSet<_> = self

@@ -42,6 +42,7 @@ pub(super) struct Standing {
     rights: Rights,
     connection: ConnectionId,
     reader: Option<ConnectionId>,
+    levels: Levels,
     grants: Vec<TemporaryGrant>,
 }
 
@@ -115,11 +116,10 @@ impl Desk {
     /// it holds only for the connection as it was when the agent asked.
     pub(super) async fn current(&self, request: &StoredRequest) -> Result<Standing, Failure> {
         let rights = self.rights(request.agent).await?;
-        let pair = (
-            request.connection.id,
-            request.connection.target.saved_reader(),
-        );
-        let standing = self.for_pair(rights, pair).await?;
+        let policy = rights.policy(&request.connection);
+        let standing = self
+            .for_pair(rights, (request.connection.id, policy))
+            .await?;
         if standing.agent().is_ok() {
             self.still_same_pair(request).await?;
         }
@@ -156,23 +156,24 @@ impl Desk {
         connection: ConnectionId,
     ) -> Result<Standing, StoreError> {
         let rights = self.rights(agent).await?;
-        let reader = if rights.agent(connection).is_ok() {
-            self.saved.load(connection).await?.target.saved_reader()
+        let policy = if rights.agent(connection).is_ok() {
+            rights.policy(&self.saved.load(connection).await?)
         } else {
-            None
+            (UNTRUSTED_LEVELS, None)
         };
-        self.for_pair(rights, (connection, reader)).await
+        self.for_pair(rights, (connection, policy)).await
     }
 
     async fn for_pair(
         &self,
         rights: Rights,
-        (connection, reader): (ConnectionId, Option<ConnectionId>),
+        (connection, (levels, reader)): (ConnectionId, (Levels, Option<ConnectionId>)),
     ) -> Result<Standing, StoreError> {
         let grants = self.agents.load_temporary_grants().await?;
         Ok(Standing {
             rights,
             connection,
+            levels,
             reader,
             grants: grants.into_iter().filter_map(trusted).collect(),
         })
@@ -221,9 +222,16 @@ impl Rights {
                 .is_none_or(|id| self.agent(id).is_ok())
     }
 
+    fn policy(&self, connection: &Connection) -> (Levels, Option<ConnectionId>) {
+        (
+            self.level_of(connection.id).on(connection),
+            connection.target.saved_reader(),
+        )
+    }
+
     pub(super) fn levels(&self, connection: &Connection) -> Levels {
-        let mut levels = self.level_of(connection.id);
-        if let Some(id) = connection.target.saved_reader() {
+        let (mut levels, reader) = self.policy(connection);
+        if let Some(id) = reader {
             levels.read = levels.read.max(self.level_of(id).read);
         }
         levels
@@ -259,7 +267,7 @@ impl Standing {
             agent: agent.id,
             visible: &agent.connections,
             connection: self.connection,
-            levels: self.rights.level_of(self.connection),
+            levels: self.levels,
             grants: &self.grants,
             operation,
             now,

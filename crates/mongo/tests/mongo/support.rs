@@ -37,6 +37,7 @@ pub fn direct(target: Target) -> Connection {
         name: "activity".to_owned(),
         engine: EngineId("mongo".to_owned()),
         environment: Environment::Development,
+        read_only: false,
         target,
         sign_in: SignIn::None,
         route: Route::Direct,

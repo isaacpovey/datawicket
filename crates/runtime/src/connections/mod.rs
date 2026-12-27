@@ -51,7 +51,7 @@ use self::{
     slots::{Claim, Slots, Wanted},
     tunnels::{SharedTunnels, TunnelSource},
 };
-pub(crate) use opening::Settings;
+pub use opening::Settings;
 
 pub struct ConnectionSetup {
     pub engines: EngineRegistry,
@@ -125,12 +125,20 @@ impl Connections {
 
     /// Share the tab's existing session and history, changing only the destination of reads.
     pub async fn open_writer(&self, key: SessionKey) -> Result<Arc<dyn Session>, ConnectionError> {
-        let (owned, _) = self.open_owned(key).await?;
-        Ok(owned.on_writer())
+        let (session, _) = self.open_writer_with_settings(key).await?;
+        Ok(session)
+    }
+
+    pub async fn open_writer_with_settings(
+        &self,
+        key: SessionKey,
+    ) -> Result<(Arc<dyn Session>, Settings), ConnectionError> {
+        let (owned, settings) = self.open_owned(key).await?;
+        Ok((owned.on_writer(), settings))
     }
 
     /// Also gives what the connection was when it was opened.
-    pub(crate) async fn open_with_settings(
+    pub async fn open_with_settings(
         &self,
         key: SessionKey,
     ) -> Result<(Arc<dyn Session>, Settings), ConnectionError> {

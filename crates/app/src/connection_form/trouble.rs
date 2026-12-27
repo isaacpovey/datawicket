@@ -49,6 +49,16 @@ impl Trouble {
         }
     }
 
+    pub fn in_use_as_reader(writers: &[&str]) -> Self {
+        Self::failed(
+            "This change would break a reader connection",
+            format!(
+                "First select “Use writer” under Reader for {}.",
+                writers.join(", ")
+            ),
+        )
+    }
+
     pub fn not_saved(error: &AppError) -> Self {
         let reason = sentence(&error.to_string());
         Self::failed("The connection was not saved", reason)

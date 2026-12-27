@@ -4,13 +4,12 @@ use datawicket_core::{
     connection::{Connection, ServerConnectionId, TabId},
     engine::{EngineError, Place, PrepareRequest, RunEvent, Session},
 };
-use datawicket_runtime::{ConnectionError, Connections, Owner, SessionKey};
-use datawicket_store::Connections as ConnectionStore;
+use datawicket_runtime::{ConnectionSettings, Connections, Owner, SessionKey};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use super::{
-    access::{Access, Run, Write, Writes, is_same_place},
+    access::{Access, Run, Write, Writes},
     export::{ExportError, Target},
     question::{Dangers, dangers},
     run_error::RunError,
@@ -73,14 +72,13 @@ enum Job {
 impl Runner {
     /// Every runner has a server connection of its own, so that one that is still stopping does
     /// not close the next one's.
-    pub fn start(services: &Services, connection: Connection, writes: Writes) -> Self {
+    pub fn start(services: &Services, connection: ConnectionSettings, writes: Writes) -> Self {
         let (jobs, waiting) = mpsc::unbounded_channel();
         let alive = services.workers.cancellation();
         let (user_name, user) = watch::channel(None);
         let tab = TabId::generate();
         let worker = Worker {
             connections: services.connections.clone(),
-            saved: services.saved.store.clone(),
             connection,
             tab,
             session: None,
@@ -143,9 +141,8 @@ pub fn session_key(connection: &Connection) -> SessionKey {
 
 struct Worker {
     connections: Connections,
-    saved: ConnectionStore,
     /// What the person saw when they chose what to run.
-    connection: Connection,
+    connection: ConnectionSettings,
     tab: TabId,
     /// The one that was used last.
     session: Option<Weak<dyn Session>>,
@@ -195,15 +192,10 @@ impl Worker {
     /// `Connections` follows changed settings to wherever they lead, but what was allowed in the
     /// tab does not.
     async fn open(&self) -> Result<Arc<dyn Session>, RunError> {
-        let key = session_key(&self.connection);
-        let session = self.reads.open(&self.connections, key).await?;
-        let saved = self.saved.load(key.connection).await;
-        // After opening, so that no change can come in between.
-        if is_same_place(&self.connection, &saved.map_err(ConnectionError::from)?) {
-            Ok(session)
-        } else {
-            Err(RunError::ConnectionChanged)
-        }
+        self.reads
+            .open_at(&self.connections, &self.connection)
+            .await?
+            .ok_or(RunError::ConnectionChanged)
     }
 
     async fn prepare(&mut self, prepare: &Prepare) -> Result<Prepared, RunError> {

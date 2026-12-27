@@ -186,3 +186,44 @@ fn a_value_that_is_too_long_offers_no_editor(cx: &mut TestAppContext) {
     it.press("alt-backspace");
     assert_eq!(it.rows()[0][3], Value::Null);
 }
+
+#[gpui::test]
+fn a_locked_connection_cannot_be_made_writable_in_the_grid(cx: &mut TestAppContext) {
+    let world = world(Environment::Development, 3);
+    let mut saved = world.connections[0].clone();
+    saved.read_only = true;
+    world.save(saved);
+    let mut it = open_ready(world, table("orders"), cx);
+    assert_eq!(it.read(|view, _| view.access), Access::ReadOnly);
+    it.act(DataView::toggle_access);
+    assert_eq!(it.read(|view, _| view.access), Access::ReadOnly);
+    for keys in ["enter", "alt-backspace", "cmd-backspace", "cmd-d"] {
+        it.select(0, &[3]);
+        it.press(keys);
+        assert_eq!(
+            it.read(|view, _| view.notice.as_ref().map(|it| it.offer)),
+            Some(Offer::Nothing)
+        );
+        assert!(!it.read(|view, _| view.has_unsaved()));
+    }
+    it.act(DataView::add_row);
+    assert!(!it.read(|view, _| view.has_unsaved()));
+}
+
+#[gpui::test]
+fn locking_an_open_connection_keeps_the_draft_but_prevents_saving(cx: &mut TestAppContext) {
+    let mut it = open_orders(3, cx);
+    it.type_in((0, &[3]), "draft");
+    it.change_connection(|saved| saved.read_only = true);
+    it.wait_for(|view| view.whereabouts == Whereabouts::Moved);
+    it.act(DataView::toggle_access);
+    it.save();
+    it.let_answers_come();
+    assert_eq!(it.rows()[0][3], text("draft"));
+    assert!(it.saved().is_empty());
+    assert_eq!(it.read(|view, _| view.access), Access::ReadOnly);
+    it.act(|view, args| view.put_right(&crate::structure::Remedy::Reconnect, args));
+    it.agree();
+    it.wait_until_read();
+    assert_eq!(it.read(|view, _| view.access), Access::ReadOnly);
+}

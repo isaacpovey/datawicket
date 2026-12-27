@@ -67,6 +67,7 @@ pub struct FakeDatabase {
     /// While it is set, answers about one object stay on their way.
     pub holds_details: watch::Sender<bool>,
     pub rows: FakeRows,
+    pub replica: Mutex<Option<Arc<FakeRows>>>,
     /// While it is set, nobody hears how much a change would reach.
     pub holds_previews: watch::Sender<bool>,
     /// Why connecting fails. Signing in to AWS puts it right.
@@ -243,26 +244,40 @@ impl Engine for FakeEngine {
         }
     }
 
-    async fn connect(&self, _: ConnectRequest) -> Result<Arc<dyn Session>, EngineError> {
-        FakeSession::open(&self.database).await
+    async fn connect(&self, request: ConnectRequest) -> Result<Arc<dyn Session>, EngineError> {
+        let mut session = FakeSession::start(&self.database).await?;
+        let target = request.connection.target;
+        if target.hosts.iter().any(|host| host.host == "replica")
+            || target.read_preference() == Some("secondary")
+        {
+            session.replica = self.database.replica.lock().unwrap().clone();
+        }
+        Ok(Arc::new(session))
     }
 }
 
+#[derive(Clone)]
 pub struct FakeSession {
+    replica: Option<Arc<FakeRows>>,
     database: Arc<FakeDatabase>,
     _open: Arc<()>,
 }
 
 impl FakeSession {
     pub async fn open(database: &Arc<FakeDatabase>) -> Result<Arc<dyn Session>, EngineError> {
+        Ok(Arc::new(Self::start(database).await?))
+    }
+
+    async fn start(database: &Arc<FakeDatabase>) -> Result<Self, EngineError> {
         database.while_slow().await;
         *database.connects.lock().unwrap() += 1;
         match database.refuses.lock().unwrap().clone() {
             Some(error) => Err(error),
-            None => Ok(Arc::new(Self {
+            None => Ok(Self {
+                replica: None,
                 database: Arc::clone(database),
                 _open: Arc::clone(&database.open),
-            })),
+            }),
         }
     }
 }
@@ -414,6 +429,14 @@ fn answer(rows: u64) -> [RunEvent; 2] {
 
 #[async_trait]
 impl Session for FakeSession {
+    fn writer(&self) -> Option<Arc<dyn Session>> {
+        self.replica.as_ref()?;
+        Some(Arc::new(Self {
+            replica: None,
+            ..self.clone()
+        }))
+    }
+
     async fn server(&self) -> Result<ServerInfo, EngineError> {
         Ok(ServerInfo {
             version: "Fake 1.0".to_owned(),
@@ -460,7 +483,11 @@ impl Session for FakeSession {
     }
 
     async fn browse(&self, request: &BrowseRequest) -> Result<Page, EngineError> {
-        self.database.rows.browse(request).await
+        self.replica
+            .as_deref()
+            .unwrap_or(&self.database.rows)
+            .browse(request)
+            .await
     }
 
     fn browse_source(&self, request: &BrowseRequest) -> Result<String, EngineError> {

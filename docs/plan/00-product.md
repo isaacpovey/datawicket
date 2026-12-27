@@ -48,7 +48,7 @@ For developers who use Postgres and MongoDB every day and let AI agents query th
 - Approve or reject a query with a preview of what it will change.
 
 **Production safety, for people too**
-- Production opens read-only. Turning on writes lasts for that tab only.
+- All consoles and production table views open read-only. Turning on writes lasts for that tab only.
 - The run button says "Run on production".
 
 ## Not in v1

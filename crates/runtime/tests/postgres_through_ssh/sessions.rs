@@ -73,6 +73,7 @@ fn shop(server: &Server) -> Connection {
         name: "shop".to_owned(),
         engine: PostgresEngine::default().descriptor().id.clone(),
         environment: Environment::Development,
+        read_only: false,
         target: Target {
             hosts: vec![server.database()],
             reader: None,

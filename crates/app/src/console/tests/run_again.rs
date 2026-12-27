@@ -134,7 +134,7 @@ fn nothing_follows_a_change_however_it_ended(cx: &mut TestAppContext) {
     for connection in [connection, script_connection] {
         for (text, last) in changes {
             let world = World::of(vec![connection(Environment::Development)]);
-            let mut open = open(&world, text, cx);
+            let mut open = open_writable(&world, text, cx);
             open.run_all();
             open.wait_until_sent(last);
             open.press_run_on("find users");
@@ -154,7 +154,7 @@ fn nothing_follows_a_change_however_it_ended(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_last_of_several_presses_runs_once_after_a_run_that_only_read(cx: &mut TestAppContext) {
     let world = World::new(&[Environment::Development]);
-    let mut open = open(&world, "", cx);
+    let mut open = open_writable(&world, "", cx);
     open.start("dawdle");
     world.database.is_slow.send_replace(true);
     for text in ["select 2", "select 3", "select 4"] {
@@ -185,7 +185,7 @@ fn a_run_that_only_read_never_holds_up_the_next(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_change_that_was_cancelled_is_not_a_problem(cx: &mut TestAppContext) {
     let world = World::new(&[Environment::Development]);
-    let mut open = open(&world, "", cx);
+    let mut open = open_writable(&world, "", cx);
     open.start("linger");
     open.cx.simulate_keystrokes("cmd-.");
     open.wait_for_end();
@@ -204,7 +204,7 @@ fn cancelling_also_drops_the_run_that_waits(cx: &mut TestAppContext) {
     }
     for stop in [cancel, make_read_only] {
         let world = World::new(&[Environment::Development]);
-        let mut open = open(&world, "", cx);
+        let mut open = open_writable(&world, "", cx);
         open.start("linger");
         world.database.is_slow.send_replace(true);
         open.press_run_on("select 2");
@@ -218,7 +218,7 @@ fn cancelling_also_drops_the_run_that_waits(cx: &mut TestAppContext) {
 #[gpui::test]
 fn changed_settings_say_that_a_change_may_still_happen(cx: &mut TestAppContext) {
     let world = World::new(&[Environment::Development]);
-    let mut open = open(&world, "", cx);
+    let mut open = open_writable(&world, "", cx);
     open.start("linger");
     world.database.is_slow.send_replace(true);
     open.change_environment(Environment::Staging);
@@ -234,7 +234,7 @@ fn changed_settings_say_that_a_change_may_still_happen(cx: &mut TestAppContext) 
 #[gpui::test]
 fn another_database_says_that_a_change_may_still_happen(cx: &mut TestAppContext) {
     let world = World::of(vec![script_connection(Environment::Development)]);
-    let mut open = open(&world, "", cx);
+    let mut open = open_writable(&world, "", cx);
     open.start("linger");
     world.database.is_slow.send_replace(true);
     open.choose_database("activity");
@@ -248,7 +248,7 @@ fn another_database_says_that_a_change_may_still_happen(cx: &mut TestAppContext)
 #[gpui::test]
 fn a_run_that_never_left_is_not_said_to_go_on(cx: &mut TestAppContext) {
     let world = World::new(&[Environment::Development]);
-    let mut open = open(&world, "update orders", cx);
+    let mut open = open_writable(&world, "update orders", cx);
     world.database.is_slow.send_replace(true);
     open.run_all();
     open.cx.run_until_parked();
@@ -259,7 +259,7 @@ fn a_run_that_never_left_is_not_said_to_go_on(cx: &mut TestAppContext) {
 #[gpui::test]
 fn an_outcome_that_nobody_read_yet_still_counts(cx: &mut TestAppContext) {
     let world = World::of(vec![script_connection(Environment::Development)]);
-    let mut open = open(&world, "", cx);
+    let mut open = open_writable(&world, "", cx);
     open.start("ignore cancel");
     open.console
         .update(open.cx, |console, cx| console.cancel(cx));
@@ -272,7 +272,7 @@ fn an_outcome_that_nobody_read_yet_still_counts(cx: &mut TestAppContext) {
 #[gpui::test]
 fn changed_settings_keep_the_warning_that_was_on_screen(cx: &mut TestAppContext) {
     let world = World::new(&[Environment::Development]);
-    let mut open = open(&world, "", cx);
+    let mut open = open_writable(&world, "", cx);
     open.start("ignore cancel");
     open.cx.simulate_keystrokes("cmd-.");
     open.wait_for_end();
@@ -292,7 +292,7 @@ fn changed_settings_keep_the_warning_that_was_on_screen(cx: &mut TestAppContext)
 #[gpui::test]
 fn the_warning_stays_until_something_new_starts(cx: &mut TestAppContext) {
     let world = World::new(&[Environment::Development]);
-    let mut open = open(&world, "select 1", cx);
+    let mut open = open_writable(&world, "select 1", cx);
     open.run_all();
     open.wait_for_end();
     open.export();
@@ -325,7 +325,7 @@ fn the_warning_stays_until_something_new_starts(cx: &mut TestAppContext) {
 fn a_run_that_fails_before_it_starts_keeps_the_warning(cx: &mut TestAppContext) {
     for connection in [connection, script_connection] {
         let world = World::of(vec![connection(Environment::Development)]);
-        let mut open = open(&world, "refuse this", cx);
+        let mut open = open_writable(&world, "refuse this", cx);
         open.run_all();
         open.wait_for_end();
         let refused = open.failure().unwrap();
@@ -358,7 +358,7 @@ fn leaving_a_connection_says_that_a_change_may_still_happen(cx: &mut TestAppCont
     for leave in [switch, delete] {
         for text in ["linger", "ignore cancel"] {
             let world = World::new(&[Environment::Development, Environment::Staging]);
-            let mut open = open(&world, "", cx);
+            let mut open = open_writable(&world, "", cx);
             open.start(text);
             world.database.is_slow.send_replace(true);
             if text != "linger" {
@@ -372,7 +372,7 @@ fn leaving_a_connection_says_that_a_change_may_still_happen(cx: &mut TestAppCont
             open.wait_until_writes_ended();
         }
         let world = World::new(&[Environment::Development, Environment::Staging]);
-        let mut open = open(&world, "update orders", cx);
+        let mut open = open_writable(&world, "update orders", cx);
         open.run_all();
         open.wait_for_end();
         leave(&mut open);
@@ -383,7 +383,7 @@ fn leaving_a_connection_says_that_a_change_may_still_happen(cx: &mut TestAppCont
 #[gpui::test]
 fn an_export_does_not_end_a_run_that_may_change_data(cx: &mut TestAppContext) {
     let world = World::new(&[Environment::Development]);
-    let mut open = open(&world, "select 1", cx);
+    let mut open = open_writable(&world, "select 1", cx);
     open.run_all();
     open.wait_for_end();
     assert!(open.export());

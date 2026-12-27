@@ -17,6 +17,7 @@ use super::{
     address::Spec,
     routing::{ReadFrom, ReaderUnavailable},
 };
+use crate::console::Access;
 
 /// A connection as far as it is filled in.
 #[derive(Clone)]
@@ -47,6 +48,7 @@ pub struct Picked {
     pub tls: TlsKind,
     /// Follows the host and name until somebody picks one.
     pub environment: Option<Environment>,
+    pub access: Access,
     pub folder: Option<FolderId>,
     pub profile: Option<String>,
     /// The profile for the tunnel, when it is not the one that signs in.
@@ -143,6 +145,7 @@ impl Draft {
                 route: RouteKind::Direct,
                 tls: TlsKind::Verified,
                 environment: None,
+                access: Access::Writable,
                 folder,
                 profile: None,
                 tunnel_profile: None,
@@ -180,6 +183,11 @@ impl Draft {
                 route: saved.route.kind(),
                 tls: (&saved.tls).into(),
                 environment: Some(saved.environment),
+                access: if saved.read_only {
+                    Access::ReadOnly
+                } else {
+                    Access::Writable
+                },
                 folder: saved.folder,
                 profile: iam_profile.clone().or_else(|| tunnel_profile.clone()),
                 tunnel_profile: tunnel_profile.filter(|it| Some(it) != iam_profile.as_ref()),
@@ -271,6 +279,7 @@ impl Draft {
             name: self.name(),
             engine: self.picked.engine.descriptor().id.clone(),
             environment: self.environment(),
+            read_only: self.picked.access == Access::ReadOnly,
             target: Target {
                 hosts: self.hosts().unwrap_or_default(),
                 reader: self.reader(),

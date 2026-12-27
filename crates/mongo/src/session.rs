@@ -157,6 +157,7 @@ impl MongoSession {
 
 fn client(mut options: ClientOptions, failures: &Arc<Failures>) -> Result<Client, EngineError> {
     let watcher = Arc::clone(failures);
+    options.cmap_event_handler = Some(EventHandler::callback(crate::script::checked_out));
     options.sdam_event_handler = Some(EventHandler::callback(move |event| watcher.watch(&event)));
     Client::with_options(options).map_err(|error| failures.explain(&error))
 }

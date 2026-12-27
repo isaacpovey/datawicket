@@ -24,6 +24,7 @@ use super::{
 };
 use crate::{
     actions::Save,
+    console::Access,
     shell::{Content, View},
 };
 
@@ -116,7 +117,14 @@ impl ConnectionForm {
             .child(self.name_and_folder(cx))
             .children(rows)
             .children(self.routing(cx))
-            .child(self.environments(cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(GAP)
+                    .child(self.environments(cx).flex_1().min_w(px(280.)))
+                    .child(self.access(cx).flex_1().min_w(px(210.))),
+            )
     }
 
     fn name_and_folder(&self, cx: &Context<Self>) -> Div {
@@ -177,19 +185,25 @@ impl ConnectionForm {
                 form.pick(change, (window, cx));
             });
         });
-        let note = match selected {
-            Environment::Production => Some("Opens read only"),
-            Environment::Staging | Environment::Development => None,
-        };
-        let note = note.map(|note| div().text_color(cx.tokens().dim).child(note));
-        labelled("Environment", None, cx).child(
-            div()
-                .flex()
-                .items_center()
-                .gap(GAP)
-                .child(control)
-                .children(note),
-        )
+        labelled("Environment", None, cx).child(control)
+    }
+
+    fn access(&self, cx: &Context<Self>) -> Div {
+        let form = cx.entity();
+        let control = SegmentedControl::new("connection-access", self.draft.picked.access)
+            .separate()
+            .segment(Access::Writable, "Read and write")
+            .segment(Access::ReadOnly, "Read only")
+            .on_select(move |access, window, cx| {
+                form.update(cx, |form, cx| {
+                    let change = |picked| Picked {
+                        access: *access,
+                        ..picked
+                    };
+                    form.pick(change, (window, cx));
+                });
+            });
+        labelled("Connection access", None, cx).child(control)
     }
 
     fn results(&self, cx: &mut Context<Self>) -> Div {

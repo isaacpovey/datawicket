@@ -24,7 +24,7 @@ impl Open<'_> {
 #[gpui::test]
 fn a_tab_hears_of_its_new_connection_before_anything_runs_there(cx: &mut TestAppContext) {
     let world = World::new(&[Environment::Development]);
-    let mut open = open(&world, "", cx);
+    let mut open = open_writable(&world, "", cx);
     open.run_to_its_end(OPENS);
     open.end_session();
     open.run_to_its_end("update orders");
@@ -79,10 +79,7 @@ impl Open<'_> {
 fn a_second_press_does_not_run_what_was_refused(cx: &mut TestAppContext) {
     for environment in [Environment::Development, Environment::Production] {
         let world = World::new(&[environment]);
-        let mut open = open(&world, OPENS, cx);
-        if environment == Environment::Production {
-            open.toggle_access();
-        }
+        let mut open = open_writable(&world, OPENS, cx);
         open.run_all();
         if environment == Environment::Production {
             open.say_yes();
@@ -105,7 +102,7 @@ fn a_refusal_that_nobody_saw_comes_again(cx: &mut TestAppContext) {
     }
     for replace in [run_again, choose_schema] {
         let world = World::new(&[Environment::Development]);
-        let mut open = open(&world, "", cx);
+        let mut open = open_writable(&world, "", cx);
         open.run_to_its_end(OPENS);
         open.toggle_access();
         open.end_session();
@@ -123,7 +120,7 @@ fn an_export_that_could_not_make_its_file_does_not_hide_the_refusal(cx: &mut Tes
     let folder = tempfile::TempDir::new().unwrap();
     for (name, is_shown) in [("orders.csv", true), ("missing/orders.csv", false)] {
         let world = World::new(&[Environment::Development]);
-        let mut open = open(&world, "", cx);
+        let mut open = open_writable(&world, "", cx);
         open.run_to_its_end(OPENS);
         open.run_to_its_end("select 1");
         open.end_session();
@@ -145,7 +142,7 @@ fn an_export_that_could_not_make_its_file_does_not_hide_the_refusal(cx: &mut Tes
 #[gpui::test]
 fn a_commit_does_not_follow_a_run_that_lost_the_transaction(cx: &mut TestAppContext) {
     let world = World::new(&[Environment::Development]);
-    let mut open = open(&world, "", cx);
+    let mut open = open_writable(&world, "", cx);
     open.run_to_its_end(OPENS);
     open.start("ignored cancel");
     open.press_run_on("update orders");
@@ -157,7 +154,7 @@ fn a_commit_does_not_follow_a_run_that_lost_the_transaction(cx: &mut TestAppCont
 #[gpui::test]
 fn changed_settings_during_a_run_say_both(cx: &mut TestAppContext) {
     let world = World::new(&[Environment::Development]);
-    let mut open = open(&world, "", cx);
+    let mut open = open_writable(&world, "", cx);
     open.run_to_its_end(OPENS);
     open.start("wait");
     let said = Problem::connection_changed()
@@ -173,7 +170,7 @@ fn changed_settings_during_a_run_say_both(cx: &mut TestAppContext) {
 fn changed_settings_say_that_a_transaction_may_be_gone(cx: &mut TestAppContext) {
     for (text, had_transaction) in [("update orders", false), (OPENS, true)] {
         let world = World::new(&[Environment::Development]);
-        let mut open = open(&world, "", cx);
+        let mut open = open_writable(&world, "", cx);
         open.run_to_its_end(text);
         let said = had_transaction.then(Problem::transaction_left);
         for environment in [Environment::Staging, Environment::Development] {

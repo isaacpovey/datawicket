@@ -46,9 +46,16 @@ impl Obstacle {
 }
 
 impl DataView {
+    pub(super) fn locked(&self) -> bool {
+        self.whereabouts == Whereabouts::Moved || self.connection.writer.read_only
+    }
+
     pub(super) fn can_edit(&self) -> Result<(), Obstacle> {
         if self.whereabouts == Whereabouts::Moved {
             return Err(Obstacle::of("The connection leads somewhere else now."));
+        }
+        if self.connection.writer.read_only {
+            return Err(Obstacle::of("This connection is read only."));
         }
         if self.saving.is_some() {
             return Err(Obstacle::of("The changes are being saved."));
@@ -477,6 +484,9 @@ impl DataView {
     }
 
     pub(super) fn toggle_access(&mut self, (window, cx): InWindow<'_, '_>) {
+        if self.locked() {
+            return;
+        }
         self.drop_question((window, cx));
         self.access = self.access.toggled();
         self.notice = None;

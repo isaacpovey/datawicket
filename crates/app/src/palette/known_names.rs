@@ -9,9 +9,9 @@ use std::{
 
 use datawicket_core::{
     catalog::{CompletionData, CompletionObject},
-    connection::{Connection, ConnectionId},
+    connection::ConnectionId,
 };
-use datawicket_runtime::{ConnectionError, ConnectionState, Connections};
+use datawicket_runtime::{ConnectionError, ConnectionSettings, ConnectionState, Connections};
 use datawicket_store::{Catalog, Catalogs, SavedField, SavedObject};
 use gpui::{App, AppContext, Context, Entity, EventEmitter, Subscription, Task};
 use thiserror::Error;
@@ -73,7 +73,7 @@ enum Update {
 }
 
 struct Followed {
-    connection: Connection,
+    connection: ConnectionSettings,
     in_store: SavedNames,
     fetch_again: Arc<Notify>,
     _fetching: Task<()>,
@@ -159,15 +159,17 @@ impl KnownNames {
     }
 
     fn follow(&mut self, known: &Entity<KnownConnections>, cx: &mut Context<Self>) {
-        let known: Vec<_> = known.read(cx).tree.connections.iter().collect();
+        let tree = &known.read(cx).tree;
+        let known = &tree.connections;
         let ids: BTreeSet<_> = known.iter().map(|it| it.id).collect();
         self.follows.retain(|id, _| ids.contains(id));
         if let Some(names) = &mut self.names {
             names.retain(|id, _| ids.contains(id));
         }
         for KnownConnection { id, saved, .. } in known {
+            let connection = tree.settings(saved);
             let in_store = match self.follows.get(id) {
-                Some(followed) if has_same_names(&followed.connection, saved) => continue,
+                Some(followed) if followed.connection.is_same_place(&connection) => continue,
                 Some(_) => SavedNames::OfAnother,
                 None => SavedNames::ItsOwn,
             };
@@ -182,7 +184,7 @@ impl KnownNames {
             let fetch_again = Arc::new(Notify::new());
             let asked = Arc::clone(&fetch_again);
             let followed = Followed {
-                connection: saved.clone(),
+                connection,
                 in_store,
                 fetch_again,
                 _fetching: follow_one(&self.source, (*id, in_store, asked), cx),
@@ -223,12 +225,6 @@ impl KnownNames {
         }
         cx.notify();
     }
-}
-
-/// Whether what is in one is also in the other.
-pub fn has_same_names(one: &Connection, other: &Connection) -> bool {
-    // Another tunnel can lead to another server with the same address.
-    one.engine == other.engine && one.target == other.target && one.route == other.route
 }
 
 fn follow_one(

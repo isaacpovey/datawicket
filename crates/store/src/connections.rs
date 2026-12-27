@@ -32,6 +32,8 @@ pub struct ConnectionTree {
 
 #[derive(Serialize, Deserialize)]
 struct Spec {
+    #[serde(default)]
+    read_only: bool,
     target: Target,
     sign_in: SignIn,
     route: Route,
@@ -64,6 +66,25 @@ impl Connections {
     pub async fn load(&self, id: ConnectionId) -> Result<Connection, StoreError> {
         self.store
             .read(move |scope| load_connection(scope, id))
+            .await
+    }
+
+    /// The writer and its separately saved reader, if any, from the same verified snapshot.
+    pub async fn load_pair(
+        &self,
+        id: ConnectionId,
+    ) -> Result<(Connection, Option<Connection>), StoreError> {
+        self.store
+            .read(move |scope| {
+                let mut rows = load_connections(scope)?;
+                let writer = take_connection(&mut rows, id)?;
+                let reader = writer
+                    .target
+                    .saved_reader()
+                    .map(|reader| take_connection(&mut rows, reader))
+                    .transpose()?;
+                Ok((writer, reader))
+            })
             .await
     }
 
@@ -105,7 +126,13 @@ impl Connections {
                     };
                     place(scope, to)?;
                 }
-                end_grants_unless_same(scope, &connection)?;
+                let mut rows = load_connections(scope)?;
+                if rows.iter().any(|row| {
+                    matches!(row, Checked::Trusted(writer) if writer.loses_reader(&connection))
+                }) {
+                    return Err(StoreError::ChangedMeanwhile);
+                }
+                end_grants_unless_same(scope, &connection, &mut rows)?;
                 update_connection(scope, &connection)
             })
             .await
@@ -141,11 +168,18 @@ pub(crate) fn load_connection(
     scope: &Scope<'_>,
     id: ConnectionId,
 ) -> Result<Connection, StoreError> {
-    let checked = load_connections(scope)?
-        .into_iter()
-        .find(|row| row.id(id_of) == id)
+    take_connection(&mut load_connections(scope)?, id)
+}
+
+fn take_connection(
+    rows: &mut Vec<Checked<Connection, ConnectionId>>,
+    id: ConnectionId,
+) -> Result<Connection, StoreError> {
+    let index = rows
+        .iter()
+        .position(|row| row.id(id_of) == id)
         .ok_or(StoreError::NotFound)?;
-    match checked {
+    match rows.swap_remove(index) {
         Checked::Trusted(connection) => Ok(connection),
         Checked::Tampered(_) => Err(StoreError::Tampered),
     }
@@ -185,6 +219,7 @@ fn check_connection(
 
 fn read_connection(row: &Row<'_>) -> rusqlite::Result<StoredConnection> {
     let Json(Spec {
+        read_only,
         target,
         sign_in,
         route,
@@ -199,6 +234,7 @@ fn read_connection(row: &Row<'_>) -> rusqlite::Result<StoredConnection> {
         name: row.get("name")?,
         engine: row.get::<_, Text<_>>("engine")?.0,
         environment: row.get::<_, Text<_>>("environment")?.0,
+        read_only,
         target,
         sign_in,
         route,
@@ -243,8 +279,12 @@ fn folder_of(scope: &Scope<'_>, id: ConnectionId) -> Result<Option<FolderId>, St
 }
 
 /// A person who allowed changes for an hour did so for what the connection was then.
-fn end_grants_unless_same(scope: &Scope<'_>, connection: &Connection) -> Result<(), StoreError> {
-    match load_connection(scope, connection.id) {
+fn end_grants_unless_same(
+    scope: &Scope<'_>,
+    connection: &Connection,
+    rows: &mut Vec<Checked<Connection, ConnectionId>>,
+) -> Result<(), StoreError> {
+    match take_connection(rows, connection.id) {
         Ok(saved) if saved.is_same_apart_from_its_place(connection) => return Ok(()),
         // Nobody can tell what it was.
         Ok(_) | Err(StoreError::Tampered) => {}
@@ -309,6 +349,7 @@ fn content(connection: &Connection, spec: &str) -> impl Serialize {
 impl From<&Connection> for Spec {
     fn from(connection: &Connection) -> Self {
         Self {
+            read_only: connection.read_only,
             target: connection.target.clone(),
             sign_in: connection.sign_in.clone(),
             route: connection.route.clone(),

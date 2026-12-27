@@ -30,7 +30,7 @@ The best protection is outside DataWicket: **give it a database user that can do
 - **Programs that your agent starts.** They can use the agent's access. If an agent can run commands, whatever it runs counts as the agent.
 - **A program that waits for the app to be closed.** It can take the place of the app's socket, see what agents send, and give them false answers. It gets no passwords and no access to your databases.
 - **An approval that you give too quickly.** It covers everything the query does up to the risk that is shown.
-- **You.** In your own tabs, production starts read only and the button says so. Once you allow writes in a tab, your queries run.
+- **You.** All consoles and production table views start read only. Set the connection to **Read only** to prevent tabs and agents from enabling writes. Anyone who can edit the connection can remove this restriction. For database-level enforcement, use a database account with read-only permissions.
 
 ## Who is asking
 

@@ -22,6 +22,7 @@ pub(crate) struct Failures {
 struct Seen {
     aws: Option<EngineError>,
     certificate: bool,
+    sessions: bool,
 }
 
 impl Failures {
@@ -37,14 +38,20 @@ impl Failures {
     }
 
     pub(crate) fn watch(&self, event: &SdamEvent) {
-        if let SdamEvent::ServerHeartbeatSucceeded(_) = event {
-            self.seen().certificate = false;
+        if let SdamEvent::ServerHeartbeatSucceeded(heartbeat) = event {
+            let mut seen = self.seen();
+            seen.certificate = false;
+            seen.sessions = heartbeat.reply.contains_key("logicalSessionTimeoutMinutes");
         }
         if let SdamEvent::ServerHeartbeatFailed(event) = event
             && is_certificate(&event.failure)
         {
             self.seen().certificate = true;
         }
+    }
+
+    pub(crate) fn supports_sessions(&self) -> bool {
+        self.seen().sessions
     }
 
     pub(crate) fn unreachable(&self) -> EngineError {

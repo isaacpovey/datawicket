@@ -9,6 +9,7 @@ One place that turns a saved connection into a working session, for the UI and f
 ## Build
 
 - `EngineRegistry`: engines by id. `Connections::open(key) -> Arc<dyn Session>`, where the key is the connection and who asks: load, get credentials, open the tunnel, connect. Two callers at once share one attempt.
+- Resolve the writer and any separately saved reader from the same verified store snapshot on each open, including session reuse. Changing connection access closes the old session.
 - People and agents never share a database session, so an agent cannot see your temp tables or block your tab. They do share the tunnel.
 - State per connection and owner on a watch channel: `Closed`, `Opening(step)`, `Open`, `NeedsAwsSignIn(profile)`, `Failed(error)`.
 - `test(connection, password)` for the form, reporting each step as it finishes: AWS session, tunnel, certificate, sign-in. It uses unsaved values and leaves nothing open.

@@ -2,10 +2,10 @@ use std::{collections::HashMap, sync::Arc};
 
 use datawicket_core::{
     catalog::{CompletionData, ObjectRef},
-    connection::{Connection, ConnectionId},
+    connection::ConnectionId,
     engine::Language,
 };
-use datawicket_runtime::{ConnectionError, ConnectionState, Connections};
+use datawicket_runtime::{ConnectionError, ConnectionSettings, ConnectionState, Connections};
 use datawicket_store::{History, StoreError};
 use gpui::{App, AppContext, Context, Entity, EventEmitter, Subscription, Task, WeakEntity};
 use thiserror::Error;
@@ -21,7 +21,6 @@ use super::{
 };
 use crate::{
     bridge::Bridge,
-    console::is_same_place,
     palette::{FetchedNames, KnownNames, NotFetched},
     sidebar::person,
 };
@@ -47,7 +46,7 @@ pub struct SuggestedNames {
 
 /// What can be suggested on one connection. Shared by the tabs on it that chose the same schema.
 pub struct Names {
-    connection: Connection,
+    connection: ConnectionSettings,
     language: Language,
     /// The only one whose tables need no schema, once somebody chose it.
     schema: Option<String>,
@@ -103,13 +102,13 @@ impl SuggestedNames {
 
     pub fn on(
         &mut self,
-        (connection, language, schema): (&Connection, Language, Option<String>),
+        (connection, language, schema): (&ConnectionSettings, Language, Option<String>),
         cx: &mut Context<Self>,
     ) -> Entity<Names> {
-        let place = (connection.id, schema);
+        let place = (connection.writer.id, schema);
         let open = self.open.get(&place).and_then(WeakEntity::upgrade);
         if let Some(names) = open
-            && is_same_place(&names.read(cx).connection, connection)
+            && names.read(cx).connection.is_same_place(connection)
         {
             return names;
         }
@@ -121,9 +120,9 @@ impl SuggestedNames {
     }
 
     /// For another schema, which only changes how the same names are written.
-    fn found_on(&self, connection: &Connection, cx: &App) -> Option<Arc<CompletionData>> {
+    fn found_on(&self, connection: &ConnectionSettings, cx: &App) -> Option<Arc<CompletionData>> {
         let open = self.open.values().filter_map(WeakEntity::upgrade);
-        let mut same = open.filter(|it| is_same_place(&it.read(cx).connection, connection));
+        let mut same = open.filter(|it| it.read(cx).connection.is_same_place(connection));
         same.find_map(|names| names.read(cx).found.clone())
     }
 }
@@ -132,7 +131,7 @@ impl Names {
     /// Never opens the connection, because typing should not make anybody sign in.
     fn new(
         ((connection, language, schema), found): (
-            (Connection, Language, Option<String>),
+            (ConnectionSettings, Language, Option<String>),
             Option<Arc<CompletionData>>,
         ),
         sources: Suggesting,
@@ -160,7 +159,7 @@ impl Names {
             Some(found) => names.read(found, cx),
             None if names.is_open() => {
                 let known = names.sources.known.read(cx);
-                known.fetch_again(names.connection.id);
+                known.fetch_again(names.connection.writer.id);
             }
             // They come once it opens.
             None => {}
@@ -170,12 +169,15 @@ impl Names {
     }
 
     fn is_open(&self) -> bool {
-        let state = self.sources.connections.state(person(self.connection.id));
+        let state = self
+            .sources
+            .connections
+            .state(person(self.connection.writer.id));
         matches!(*state.borrow(), ConnectionState::Open)
     }
 
     fn follow(&mut self, fetched: &FetchedNames, cx: &mut Context<Self>) {
-        if fetched.connection != self.connection.id {
+        if fetched.connection != self.connection.writer.id {
             return;
         }
         match &fetched.names {
@@ -223,13 +225,13 @@ impl Names {
     /// Call it after every run, and after a change to the schema from elsewhere.
     pub fn refresh(&mut self, stale: Stale, cx: &mut Context<Self>) {
         if stale == Stale::Everything {
-            let id = self.connection.id;
+            let id = self.connection.writer.id;
             self.sources
                 .known
                 .update(cx, |known, cx| known.schema_changed(id, cx));
         }
         let history = self.sources.history.clone();
-        let reading = load_usage(history, (self.connection.id, self.language));
+        let reading = load_usage(history, (self.connection.writer.id, self.language));
         let reading = self.sources.bridge.run(reading);
         self._reading_usage = cx.spawn(async move |names, cx| {
             let usage = reading.await;
@@ -260,7 +262,7 @@ impl Names {
 
     fn take_sample(&self, object: ObjectRef, cx: &Context<Self>) -> Task<()> {
         let sources = (self.sources.connections.clone(), Arc::clone(&self.sampling));
-        let sample = load_sample(sources, (self.connection.id, object.clone()));
+        let sample = load_sample(sources, (self.connection.writer.id, object.clone()));
         let sample = self.sources.bridge.run(sample);
         cx.spawn(async move |names, cx| {
             let sample = sample.await;
@@ -307,7 +309,7 @@ impl Names {
             return;
         }
         let connections = self.sources.connections.clone();
-        let asked = (self.connection.id, object.clone());
+        let asked = (self.connection.writer.id, object.clone());
         let describe = self.sources.bridge.run(load_detail(connections, asked));
         let described = object.clone();
         let loading = cx.spawn(async move |names, cx| {

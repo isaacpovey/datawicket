@@ -5,7 +5,10 @@ use datawicket_js::{HostError, Reply};
 use mongodb::bson::{RawBsonRef, RawDocument, RawDocumentBuf};
 use tokio::time::Instant;
 
-use super::run::{Admitted, OnError, Request, Run, stop};
+use super::{
+    raw_cursors::ISSUER,
+    run::{Admitted, OnError, Request, Run, stop},
+};
 use crate::{error::malformed_answer, value::to_value};
 
 /// What the replies to one operation come down to.
@@ -53,10 +56,12 @@ impl Run {
     ) -> Result<Reply, HostError> {
         let admitted = self.admit(request).await?;
         let run = Arc::clone(self);
-        let performed = self.sent.spawn(async move {
-            let replies = run.replies(admitted).await;
-            run.conclude(replies, read).await
-        });
+        let performed = self
+            .sent
+            .spawn(ISSUER.scope(std::cell::Cell::default(), async move {
+                let replies = run.replies(admitted).await;
+                run.conclude(replies, read).await
+            }));
         let value = performed.await.unwrap_or(Err(stop(EngineError::Lost)))?;
         Ok(Reply::Value(value.unwrap_or(Value::Null)))
     }

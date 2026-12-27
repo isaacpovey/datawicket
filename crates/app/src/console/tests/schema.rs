@@ -122,7 +122,7 @@ fn choosing_a_schema_ends_a_run_that_was_meant_for_the_one_before(cx: &mut TestA
 fn choosing_a_schema_reads_the_names_again_if_a_run_may_have_changed_them(cx: &mut TestAppContext) {
     let world = World::new(&[Environment::Development]);
     *world.database.names.lock().unwrap() = Some(shop::data());
-    let mut open = open(&world, "select 1", cx);
+    let mut open = open_writable(&world, "select 1", cx);
     open.run_all();
     open.wait_for_end();
     open.wait_for_table_named("billing.orders");

@@ -208,7 +208,10 @@ impl Run {
             Some(_) => return Err(On("maxTimeMS").wrong("needs a whole number from 0")),
         };
         command.insert("comment", &self.id);
-        command.insert("maxTimeMS", limit);
+        // Ordinary getMore inherits its cursor's deadline. Only awaitData accepts an explicit limit.
+        if !self.raw_cursors.continues(command) || command.contains_key("maxTimeMS") {
+            command.insert("maxTimeMS", limit);
+        }
         Ok(())
     }
 
@@ -219,13 +222,21 @@ impl Run {
     ) -> Result<RawDocumentBuf, HostError> {
         self.may_send()?;
         let database = self.client.database(&route.database);
+        let servers = self
+            .raw_cursors
+            .issuer(&command)?
+            .or_else(|| route.servers.clone());
+        let mut session = self.cursor_session(&command).await?;
         let answer = database
             .run_command(command)
-            .optional(route.servers.clone(), |run, servers| {
-                run.selection_criteria(servers)
-            })
+            .optional(session.as_mut(), |run, session| run.session(session))
+            .optional(servers, |run, servers| run.selection_criteria(servers))
             .as_raw();
-        self.unless_given_up(answer).await
+        let result = self.unless_given_up(answer).await;
+        if session.is_some() {
+            *self.raw_cursors.session() = session;
+        }
+        result
     }
 
     pub(super) async fn open(

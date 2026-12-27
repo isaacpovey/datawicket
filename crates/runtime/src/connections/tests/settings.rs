@@ -281,3 +281,19 @@ fn only_what_leads_to_the_server_makes_another_session() {
         assert_eq!(is_same_session(&connection, &changed), is_same, "{name}");
     }
 }
+
+#[tokio::test]
+async fn changing_read_only_replaces_the_live_session() {
+    let world = World::new().await;
+    let mut connection = direct();
+    let key = world.save(connection.clone()).await;
+    world.open(key).await.unwrap();
+    for read_only in [true, false] {
+        connection.read_only = read_only;
+        world.saved().update(connection.clone()).await.unwrap();
+        world.open(key).await.unwrap();
+        let reached = world.server.reached.lock().unwrap();
+        assert_eq!(reached.last().unwrap().0.read_only, read_only);
+    }
+    assert_eq!(world.server.connects(), 3);
+}

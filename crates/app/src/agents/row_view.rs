@@ -218,6 +218,10 @@ impl AgentsPage {
         match levels {
             None => line,
             Some(levels) => line.children(controls.map(|risk| {
+                if risk != Risk::Read && known.is_some_and(|it| it.saved.read_only) {
+                    return cell(RISK_WIDTH)
+                        .child(datawicket_ui::Pill::new("Deny").icon(IconName::Lock));
+                }
                 let at = at.filter(|cell| cell.risk == risk).map(|cell| cell.effect);
                 cell(RISK_WIDTH).child(control((id, levels, risk), at, cx))
             })),

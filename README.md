@@ -36,10 +36,12 @@ DataWicket does not update itself. It asks GitHub at most once a day whether the
 ## Start
 
 1. Press Command-N and paste a Postgres or MongoDB URL, or fill in the fields. Give the connection a name.
-2. Choose Development, Staging or Production. Production connections open read only, and agents get fewer rights there.
+2. Choose Development, Staging or Production. Production starts table views read only and gives agents fewer rights. Choose **Read only** on the connection to block writes in every tab and for agents.
 3. Press **Test**, then **Save and open**. If the test fails, it names the step that did.
 4. Click a table in the sidebar to browse it, or press Command-T for a query. Command-Return runs the statement under the cursor, or the whole script in MongoDB.
 5. Command-K finds tables, connections, saved queries and commands.
+
+SQL and JavaScript consoles always open read only. On a **Read and write** connection, click **Read only** in the console to enable writes for that tab.
 
 To let an agent in, see [Connecting agents](docs/connecting-agents.md).
 
@@ -51,7 +53,7 @@ Choose **Fail read** to require a reader or **Use writer** to allow fallback whe
 
 For MongoDB, set **Read preference** to `secondary` to require a secondary or `secondaryPreferred` to allow the primary when no secondary is available. Writes go to the primary.
 
-Replicas can lag. Click **Auto reads** in a tab to get fresh results from the writer or primary. Click again to return to automatic routing. Other tabs and agents keep their own routes.
+Replicas can lag. After a grid edit, DataWicket checks conflicts and reloads saved values on the writer or primary. Click **Auto reads** in a tab to get fresh results from the writer or primary. Click again to return to automatic routing. Other tabs and agents keep their own routes.
 
 ## What it does
 

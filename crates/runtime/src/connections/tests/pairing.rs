@@ -151,3 +151,22 @@ async fn a_reader_missing_its_password_never_falls_back_to_the_writer() {
     ));
     assert_eq!(world.server.open_sessions(), 0);
 }
+
+#[tokio::test]
+async fn a_reused_pair_verifies_each_connection_once_per_catalog_request() {
+    let world = World::new().await;
+    let reader = direct();
+    world.save(reader.clone()).await;
+    let key = world.save(paired(&reader)).await;
+    world.save(direct()).await;
+    let session = world.open(key).await.unwrap();
+    world.checks.store(0, Ordering::SeqCst);
+    for _ in 0..4 {
+        let current = world.open(key).await.unwrap();
+        assert!(std::sync::Arc::ptr_eq(&current, &session));
+        current.catalog().await.unwrap();
+    }
+    // The session keeper can finish one startup check alongside the four requests.
+    let checks = world.checks.load(Ordering::SeqCst);
+    assert!((4 * 3..=5 * 3).contains(&checks), "{checks}");
+}

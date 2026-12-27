@@ -1,7 +1,7 @@
 use std::{
     fs,
     net::{Ipv4Addr, SocketAddr},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU16, AtomicUsize, Ordering},
@@ -17,6 +17,7 @@ use datawicket_core::{
         Target, Tls,
     },
     engine::{Engine, EngineError, Limits, RunEvent, RunRequest, RunSummary, Session},
+    seal::{Seal, Sealer},
 };
 use datawicket_secrets::{KeychainSealer, MemorySecrets};
 use datawicket_store::{Connections as SavedConnections, OpenStore, Store};
@@ -58,8 +59,25 @@ pub struct World {
     pub clock: Arc<TestClock>,
     pub secrets: Arc<MemorySecrets>,
     pub store: Store,
+    pub checks: Arc<AtomicUsize>,
     pub path: PathBuf,
     _folder: TempDir,
+}
+
+struct CountingSealer {
+    key: KeychainSealer,
+    checks: Arc<AtomicUsize>,
+}
+
+impl Sealer for CountingSealer {
+    fn seal(&self, content: &[u8]) -> Seal {
+        self.key.seal(content)
+    }
+
+    fn verify(&self, content: &[u8], seal: &Seal) -> bool {
+        self.checks.fetch_add(1, Ordering::SeqCst);
+        self.key.verify(content, seal)
+    }
 }
 
 /// Follows Tokio's clock, which stands still while the Mac sleeps.
@@ -145,6 +163,16 @@ impl Drop for FakeTunnel {
     }
 }
 
+fn aws_profiles(folder: &Path) -> AwsProfiles {
+    let files = AwsFiles {
+        config: folder.join("config"),
+        credentials: folder.join("credentials"),
+    };
+    fs::write(&files.config, AWS_CONFIG).unwrap();
+    fs::write(&files.credentials, "").unwrap();
+    AwsProfiles::in_files(files)
+}
+
 impl World {
     pub async fn new() -> Self {
         let server = Arc::new(FakeServer::new());
@@ -156,18 +184,16 @@ impl World {
         let folder = TempDir::new().unwrap();
         let path = folder.path().join("datawicket.db");
         let secrets = Arc::new(MemorySecrets::default());
+        let checks = Arc::new(AtomicUsize::default());
         let store = Store::open(OpenStore {
             path: path.clone(),
-            sealer: Arc::new(KeychainSealer::load(secrets.as_ref()).await.unwrap()),
+            sealer: Arc::new(CountingSealer {
+                key: KeychainSealer::load(secrets.as_ref()).await.unwrap(),
+                checks: Arc::clone(&checks),
+            }),
         })
         .await
         .unwrap();
-        let files = AwsFiles {
-            config: folder.path().join("config"),
-            credentials: folder.path().join("credentials"),
-        };
-        fs::write(&files.config, AWS_CONFIG).unwrap();
-        fs::write(&files.credentials, "").unwrap();
         let tunnels = Arc::new(FakeTunnels::default());
         let clock = Arc::new(TestClock {
             start: Instant::now(),
@@ -177,7 +203,7 @@ impl World {
             engines: EngineRegistry::new(vec![engine]),
             store: store.clone(),
             secrets: secrets.clone(),
-            aws: AwsProfiles::in_files(files),
+            aws: aws_profiles(folder.path()),
             tunnels: Arc::new(Tunnels::new(TunnelSettings {
                 home: folder.path().to_owned(),
                 local_user: "nobody".to_owned(),
@@ -196,6 +222,7 @@ impl World {
             clock,
             secrets,
             store,
+            checks,
             path,
             _folder: folder,
         }
@@ -263,6 +290,7 @@ pub fn direct() -> Connection {
         name: "shop".to_owned(),
         engine: EngineId("fake".to_owned()),
         environment: Environment::Development,
+        read_only: false,
         target: Target {
             hosts: vec![HostPort {
                 host: "db.shop.example".to_owned(),
