@@ -72,7 +72,7 @@ They live in [`crates/core`](../../crates/core) and [`crates/access`](../../crat
 1. `session.prepare(request)` returns the operations it can see. The request has the source and, for a person, the tab it would run in.
 2. For agents, the broker decides on those before running anything.
 3. `session.run` calls `gate.admit(&operation)` immediately before each operation reaches the server. Only the fixed commands in [02-security.md](02-security.md) skip it.
-4. Events go through a bounded channel (64 events, and 16 MB of decoded rows for Postgres), so a slow reader slows the server cursor instead of filling memory.
+4. Events go through a bounded channel (64 events, and 8 MiB of decoded rows for Postgres), so a slow reader slows the server cursor instead of filling memory.
 5. The last event is always `Finished`. A run that was stopped does not wait for its reader, so rows can be missing. Which operations started still arrives before `Finished`, because it says whether the run may have changed data.
 
 People and agents take the same path with different gates:

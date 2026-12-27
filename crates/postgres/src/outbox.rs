@@ -6,7 +6,7 @@ use tokio::sync::mpsc::{self, error::SendError};
 /// Events that may wait for the reader before the server is made to wait.
 const MAX_EVENTS: usize = 64;
 /// How much decoded data those events may hold together. A larger event waits alone.
-const MAX_BYTES: usize = 16 * 1024 * 1024;
+const MAX_BYTES: usize = 8 * 1024 * 1024;
 
 /// A run's side of its event channel.
 pub(crate) struct Outbox {
@@ -131,7 +131,12 @@ mod tests {
 
     #[tokio::test]
     async fn only_so_much_may_wait() {
-        for (bytes, expected) in [(0, MAX_EVENTS), (MAX_BYTES / 4, 4), (2 * MAX_BYTES, 1)] {
+        for (bytes, expected) in [
+            (0, MAX_EVENTS),
+            (MAX_BYTES / 4, 4),
+            (3_000_000, 2),
+            (2 * MAX_BYTES, 1),
+        ] {
             let mut channel = Channel::open().await.unwrap();
             assert_eq!(send_until_full(&mut channel.outbox, bytes).await, expected);
             channel.events.recv().await.unwrap();
