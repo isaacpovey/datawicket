@@ -22,8 +22,7 @@ impl Boxes {
         let mut secret = || cx.new(|cx| InputState::new(window, cx).masked(true));
         let (password, passphrase) = (secret(), secret());
         Self {
-            url: cx
-                .new(|cx| InputState::new(window, cx).placeholder("postgres://user@host/database")),
+            url: cx.new(|cx| InputState::new(window, cx).placeholder("Connection URL")),
             password,
             passphrase,
             texts: texts.map(|text| cx.new(|cx| InputState::new(window, cx).default_value(text))),
