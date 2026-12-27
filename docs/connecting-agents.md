@@ -90,7 +90,7 @@ When a Postgres writer uses a separately saved reader, tick both connections for
 When something needs your approval, you see the whole query, the agent's reason, why you are asked and, where it can be worked out, how many rows match and what they will look like.
 
 - **Run once** runs the query that you saw. The agent does not send it again, so it cannot swap it. This covers everything the query does up to the risk that is shown, not only what is listed.
-- **Allow changes for 1 hour** also lets this agent change data on this connection without asking for an hour. It never covers high risk, and it ends early when you quit the app, pause agents, or change the connection or its levels. Where reads ask too, the button says **Allow reads and changes for 1 hour**.
+- **Allow changes for 1 hour** also lets this agent change data on this connection without asking for an hour. It never covers high risk, and it ends early when you quit the app, pause agents, or change the connection or its levels. If reads also require approval, the button says **Allow reads and changes for 1 hour**. With a separately saved reader, the button names the writer and includes reads only when the reader already allows them.
 - **Reject** takes a note if you want to tell the agent why.
 
 A request expires after ten minutes. The buttons do nothing for the first half second, so that a key you were just pressing cannot approve anything.

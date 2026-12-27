@@ -125,7 +125,12 @@ fn a_deleted_row_stays_gone_when_the_replica_is_behind(cx: &mut TestAppContext) 
         it.read(|view, _| view.conflict.clone().unwrap().found),
         conflict::Found::Gone
     );
+    *it.world.database.rows.refuses.lock().unwrap() =
+        Some(datawicket_core::engine::EngineError::Lost);
     it.act(|view, args| view.resolve(Resolution::Theirs, args));
+    it.wait_until_read();
+    assert!(it.read(|view, _| view.trouble.is_some()));
+    it.act(|view, args| view.put_right(&Remedy::LoadAgain, args));
     it.wait_until_read();
     assert_eq!(it.rows(), it.stored());
 }
@@ -248,6 +253,27 @@ fn a_draft_after_a_failed_save_refresh_keeps_paging_on_the_writer(cx: &mut TestA
     it.wait_until_read();
     assert_eq!(it.rows()[1][3], text("draft"));
     assert_eq!(it.rows()[409][3], text("last"));
+    assert_eq!(it.saved().len(), 1);
+    assert_eq!(replica.asked.lock().unwrap().len(), 1);
+}
+
+#[gpui::test]
+fn reconnecting_after_a_reader_change_checks_the_save_on_the_writer(cx: &mut TestAppContext) {
+    let (mut it, mut reader, replica) = paired(3, cx);
+    it.type_in((0, &[3]), "mine");
+    it.world.database.rows.holds_saves.send_replace(true);
+    it.save();
+    let rows = &it.world.database.rows;
+    wait_until(it.cx, |_| !rows.saved.lock().unwrap().is_empty());
+    reader.target.hosts[0].port += 1;
+    it.world.save(reader);
+    it.wait_for(|view| view.whereabouts == Whereabouts::Moved);
+    it.world.database.rows.holds_saves.send_replace(false);
+    it.wait_until_saved();
+    assert_eq!(it.stored()[0][3], text("mine"));
+    it.act(|view, args| view.put_right(&Remedy::Reconnect, args));
+    it.wait_until_read();
+    assert_eq!(it.rows(), it.stored());
     assert_eq!(it.saved().len(), 1);
     assert_eq!(replica.asked.lock().unwrap().len(), 1);
 }

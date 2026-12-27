@@ -10,6 +10,7 @@ use super::{
     DataView, Described, InWindow, Shown, Whereabouts,
     ask::{AskError, Asked, Fetched, PAGE_ROWS, Question},
     paging::{Next, Total},
+    saving::AfterSave,
     sheet::Sheet,
 };
 use crate::{
@@ -349,7 +350,8 @@ impl DataView {
         if self.whereabouts == Whereabouts::Moved {
             self.forget_places(cx);
             if !self.connection.is_same_place(&saved) {
-                self.after_save = None;
+                // The old keys no longer apply, but the writer may still hold the edit.
+                self.after_save = self.after_save.take().map(|_| AfterSave::CheckWriter);
             }
             (self.connection, self.access) = (saved, access);
             self.whereabouts = Whereabouts::Here;

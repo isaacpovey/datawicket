@@ -227,7 +227,8 @@ impl DataView {
         };
         let (saved, error) = taken_apart(error);
         let uncertain = is_uncertain(&error);
-        if saved > 0 || uncertain {
+        let conflict = conflicting(&error).and_then(|edit| ids.get(edit));
+        if saved > 0 || uncertain || conflict.is_some() {
             self.expect_refresh(AfterSave::CheckWriter);
         }
         let before = match saved {
@@ -237,7 +238,7 @@ impl DataView {
                 format!("{saved} of {} were saved. ", self.words_for(ids.len()))
             }
         };
-        if let Some(id) = conflicting(&error).and_then(|edit| ids.get(edit)) {
+        if let Some(id) = conflict {
             return self.look_at_conflict((*id, before), (window, cx));
         }
         let next = match uncertain {
