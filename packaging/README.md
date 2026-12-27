@@ -100,6 +100,12 @@ The last line shows the program inside the app in Applications. `datawicket-mcp 
 
 A published release that turns out bad is not taken back but followed by the next version.
 
+## Script runner identity
+
+Local builds use the `.script-development` sandbox. The signing workflow builds both architectures with `DATAWICKET_SIGNED_RELEASE=1` for the separate `.script-runner` sandbox. The old `.script` container is left alone. The helper needs no data from earlier runs.
+
+For the upgrade check, run a playground expression twice after installing the signed build on a Mac that has run a local build. Neither run should ask for access to an earlier version’s data. Repeat after updating to the next signed build.
+
 ## On your own Mac
 
 `cargo run -p datawicket` is enough to work on the app. To look at the bundle, without a certificate (each build starts from nothing and takes several minutes):

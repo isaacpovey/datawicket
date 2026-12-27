@@ -155,6 +155,6 @@ mod tests {
         assert_eq!(app["bundle_id"].as_str(), Some(BUNDLE_ID));
         assert_eq!(app["name"].as_str(), Some(APP_NAME));
         let script = include_str!("../../js/sandbox/Info.plist");
-        assert!(script.contains(&format!("<string>{BUNDLE_ID}.script</string>")));
+        assert!(script.contains(&format!("<string>{BUNDLE_ID}.script-development</string>")));
     }
 }

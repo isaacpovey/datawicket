@@ -106,7 +106,7 @@ check_release() {
     [[ $architectures == *arm64* && $architectures == *x86_64* ]] || fail "it runs only on $architectures"
     check_developer_id "$APP" "$bundle_id"
     check_developer_id "$BRIDGE" "$BRIDGE"
-    check_developer_id "$SCRIPT" "$bundle_id.script"
+    check_developer_id "$SCRIPT" "$bundle_id.script-runner"
     xcrun stapler validate "$app" || fail "the notarization is not stapled to the app"
     spctl --assess --type execute --verbose=2 "$app" || fail "macOS would not open the app"
 }
@@ -116,13 +116,17 @@ check_launch_agents
 architectures=$(lipo -archs "$programs/$APP")
 team=$(signed "$programs/$APP" "${architectures%% *}" TeamIdentifier) ||
     fail "the signature of $APP could not be read"
+script_id=$bundle_id.script-runner
+if [[ $team == "not set" ]]; then
+    script_id=$bundle_id.script-development
+fi
 for program in "$APP" "$BRIDGE" "$SCRIPT"; do
     check_program "$program"
 done
 for architecture in $architectures; do
     check_signature "$APP" "$bundle_id" "$architecture"
     check_signature "$BRIDGE" "$BRIDGE" "$architecture"
-    check_signature "$SCRIPT" "$bundle_id.script" "$architecture"
+    check_signature "$SCRIPT" "$script_id" "$architecture"
     check_entitlements "$architecture"
 done
 codesign --verify --deep --strict "$app" || fail "the signature is broken"

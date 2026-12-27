@@ -3,8 +3,12 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleIdentifier</key>
-	<string>io.github.isaacpovey.datawicket.script</string>
-	<key>CFBundleName</key>
+	<string>io.github.isaacpovey.datawicket.script-development</string>
+	<key>CFBundleExecutable</key>
 	<string>datawicket-script</string>
+	<key>CFBundleDisplayName</key>
+	<string>DataWicket Script Runner</string>
+	<key>CFBundleName</key>
+	<string>DataWicket Script Runner</string>
 </dict>
 </plist>

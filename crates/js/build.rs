@@ -13,7 +13,21 @@ fn main() -> io::Result<()> {
     if env::var_os("CARGO_CFG_TARGET_OS").is_some_and(|system| system == "macos") {
         let list = Path::new(env!("CARGO_MANIFEST_DIR")).join("sandbox/Info.plist");
         println!("cargo::rerun-if-changed={}", list.display());
-        // Tests get it too, because one of them stands in for the program
+        println!("cargo::rerun-if-env-changed=DATAWICKET_SIGNED_RELEASE");
+        // Both trials and releases use the release profile. Only the signing workflow
+        // should ever claim the Developer ID helper's container.
+        let list = if env::var_os("DATAWICKET_SIGNED_RELEASE").is_some() {
+            let signed =
+                Path::new(&env::var("OUT_DIR").map_err(io::Error::other)?).join("Info.plist");
+            let template = fs::read_to_string(list)?;
+            fs::write(
+                &signed,
+                template.replace(".script-development", ".script-runner"),
+            )?;
+            signed
+        } else {
+            list
+        };
         println!(
             "cargo::rustc-link-arg=-Wl,-sectcreate,__TEXT,__info_plist,{}",
             list.display()

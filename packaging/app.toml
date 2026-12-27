@@ -1,7 +1,7 @@
 # What macOS, Homebrew and the scripts here need to know about the app. The version is the
 # workspace's, in Cargo.toml.
 name = "DataWicket"
-# Also `BUNDLE_ID` in crates/mcp-bridge, and with `.script` at the end in crates/js/sandbox/Info.plist.
+# Also `BUNDLE_ID` in crates/mcp-bridge, and with `.script-development` at the end in crates/js/sandbox/Info.plist.
 # A test in crates/mcp-bridge compares them. Never change it: agents' access and saved passwords
 # belong to it.
 bundle_id = "io.github.isaacpovey.datawicket"
