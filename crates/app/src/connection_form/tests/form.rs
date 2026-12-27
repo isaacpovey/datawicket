@@ -1,5 +1,7 @@
 //! The form in a window, used with the keyboard.
 
+mod routing;
+
 use std::sync::Arc;
 
 use datawicket_core::{
@@ -17,7 +19,8 @@ use super::*;
 use crate::{
     actions,
     connection_form::{
-        ConnectionForm, Subject, draft::Picked, first_draft, steps::Outcome, trouble::Remedy,
+        ConnectionForm, Subject, draft::Picked, first_draft, running::Endpoint, steps::Outcome,
+        trouble::Remedy,
     },
     shell::View,
     sidebar::SavedConnections,
@@ -125,7 +128,9 @@ impl Opened<'_> {
 
     #[track_caller]
     pub fn test(&mut self) {
-        self.form.update_in(self.cx, ConnectionForm::test);
+        self.form.update_in(self.cx, |form, window, cx| {
+            form.test(Endpoint::Writer, (window, cx))
+        });
         self.wait_for_the_end();
     }
 

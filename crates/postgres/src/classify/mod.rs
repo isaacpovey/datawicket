@@ -33,6 +33,10 @@ pub(crate) async fn statements(source: String) -> Vec<Parsed> {
 }
 
 impl Parsed {
+    pub(crate) fn binds_session(&self) -> bool {
+        self.contents.sets_session || self.contents.names_after() == NamesAfter::MayDiffer
+    }
+
     pub(crate) fn needs_facts(&self) -> bool {
         label::needs_facts(&self.source, &self.contents)
     }

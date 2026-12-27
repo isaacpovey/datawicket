@@ -14,6 +14,7 @@ use datawicket_store::Connections as ConnectionStore;
 use super::paging::Next;
 use crate::{
     console::{Access, is_same_place},
+    read_route::ReadRoute,
     services::Services,
     sidebar::person,
 };
@@ -52,6 +53,7 @@ pub struct Place {
     saved: ConnectionStore,
     connection: Connection,
     pub object: ObjectRef,
+    reads: ReadRoute,
 }
 
 pub struct Asked {
@@ -75,12 +77,16 @@ pub struct Fetched {
 type Answer<T> = Result<T, AskError>;
 
 impl Place {
-    pub fn new(services: &Services, (connection, object): (&Connection, &ObjectRef)) -> Self {
+    pub fn new(
+        services: &Services,
+        (connection, object, reads): (&Connection, &ObjectRef, ReadRoute),
+    ) -> Self {
         Self {
             connections: services.connections.clone(),
             saved: services.saved.store.clone(),
             connection: connection.clone(),
             object: object.clone(),
+            reads,
         }
     }
 
@@ -95,7 +101,7 @@ impl Place {
     /// not.
     async fn session(&self) -> Answer<Arc<dyn Session>> {
         let id = self.connection.id;
-        let session = self.connections.open(person(id)).await?;
+        let session = self.reads.open(&self.connections, person(id)).await?;
         let saved = self.saved.load(id).await.map_err(ConnectionError::from)?;
         // After opening, so that no change can come in between.
         match is_same_place(&self.connection, &saved) {

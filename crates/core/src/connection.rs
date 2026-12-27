@@ -62,6 +62,21 @@ pub struct Connection {
 }
 
 impl Connection {
+    pub fn can_pair_with(&self, reader: &Self) -> bool {
+        self.id != reader.id
+            && self.engine == reader.engine
+            && self.environment == reader.environment
+            && self.target.database == reader.target.database
+            && reader.target.reader.is_none()
+    }
+
+    pub fn at_reader(&self, address: &HostPort) -> Self {
+        let mut connection = self.clone();
+        connection.target.hosts = vec![address.clone()];
+        connection.target.reader = None;
+        connection
+    }
+
     /// Where it is in the sidebar says nothing about where it leads.
     pub fn is_same_apart_from_its_place(&self, other: &Self) -> bool {
         let moved = Self {
@@ -73,16 +88,50 @@ impl Connection {
     }
 }
 
+pub const READ_PREFERENCE: &str = "readPreference";
+
+impl Target {
+    pub fn read_preference(&self) -> Option<&str> {
+        self.options
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(READ_PREFERENCE))
+            .map(|(_, value)| value.as_str())
+    }
+
+    pub fn saved_reader(&self) -> Option<ConnectionId> {
+        match self.reader.as_ref()?.source {
+            ReaderSource::Saved(id) => Some(id),
+            ReaderSource::Address(_) => None,
+        }
+    }
+}
+
 /// What the user typed. `options` keeps engine-specific URL parameters
 /// (`replicaSet`, `readPreference`, `search_path`) without teaching core about them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Target {
     pub hosts: Vec<HostPort>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reader: Option<Reader>,
     /// `mongodb+srv` style: one name that DNS expands into the real hosts.
     pub discover_hosts: bool,
     pub user: Option<String>,
     pub database: Option<String>,
     pub options: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reader {
+    pub source: ReaderSource,
+    /// Allow the writer to serve reads when the reader is unavailable.
+    pub fallback: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReaderSource {
+    Address(HostPort),
+    Saved(ConnectionId),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -16,7 +16,10 @@ fn join(world: &World, key: SessionKey, connection: &Connection) -> Attempt {
     let manager = &world.connections.manager;
     let wanted = Wanted {
         asked: manager.slots.ask(key),
-        connection: connection.clone(),
+        settings: crate::connections::opening::Settings {
+            writer: connection.clone(),
+            reader: None,
+        },
     };
     match manager.claim(wanted) {
         Claim::Opening(attempt) => attempt,

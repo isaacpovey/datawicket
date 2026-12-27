@@ -15,7 +15,7 @@ use super::{
     question::{Dangers, dangers},
     run_error::RunError,
 };
-use crate::services::Services;
+use crate::{read_route::ReadRoute, services::Services};
 
 /// Updates waiting for the UI thread before the engine has to wait.
 const UPDATE_BUFFER: usize = 16;
@@ -27,7 +27,8 @@ pub struct Runner {
     /// The user name on the server, once a run has got that far.
     pub user: watch::Receiver<Option<String>>,
     pub tab: TabId,
-    jobs: mpsc::UnboundedSender<Job>,
+    pub reads: ReadRoute,
+    jobs: mpsc::UnboundedSender<(ReadRoute, Job)>,
     alive: CancellationToken,
     _end: DropGuard,
 }
@@ -83,6 +84,7 @@ impl Runner {
             connection,
             tab,
             session: None,
+            reads: ReadRoute::Automatic,
             writes,
             alive: alive.clone(),
             user: user_name,
@@ -93,6 +95,7 @@ impl Runner {
         Self {
             user,
             tab,
+            reads: ReadRoute::Automatic,
             jobs,
             _end: alive.clone().drop_guard(),
             alive,
@@ -127,7 +130,7 @@ impl Runner {
 
     fn queue(&self, job: Job) {
         // Without a worker the job is dropped, which ends whatever waits for its answer.
-        self.jobs.send(job).unwrap_or(());
+        self.jobs.send((self.reads, job)).unwrap_or(());
     }
 }
 
@@ -146,15 +149,17 @@ struct Worker {
     tab: TabId,
     /// The one that was used last.
     session: Option<Weak<dyn Session>>,
+    reads: ReadRoute,
     writes: Writes,
     alive: CancellationToken,
     user: watch::Sender<Option<String>>,
 }
 
 impl Worker {
-    async fn work(mut self, mut jobs: mpsc::UnboundedReceiver<Job>) {
+    async fn work(mut self, mut jobs: mpsc::UnboundedReceiver<(ReadRoute, Job)>) {
         let alive = self.alive.clone();
-        while let Some(Some(job)) = alive.run_until_cancelled(jobs.recv()).await {
+        while let Some(Some((reads, job))) = alive.run_until_cancelled(jobs.recv()).await {
+            self.reads = reads;
             match job {
                 Job::Prepare(prepare, answer) => {
                     // Nobody waits for the answer once the run was cancelled.
@@ -191,7 +196,7 @@ impl Worker {
     /// tab does not.
     async fn open(&self) -> Result<Arc<dyn Session>, RunError> {
         let key = session_key(&self.connection);
-        let session = self.connections.open(key).await?;
+        let session = self.reads.open(&self.connections, key).await?;
         let saved = self.saved.load(key.connection).await;
         // After opening, so that no change can come in between.
         if is_same_place(&self.connection, &saved.map_err(ConnectionError::from)?) {

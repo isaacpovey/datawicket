@@ -56,6 +56,23 @@ impl Entry<'_> {
 }
 
 impl SavedTree {
+    /// Keep both endpoints in the agent permissions view and in the connection editor.
+    pub fn sidebar_entries(&self) -> Option<Self> {
+        let readers: std::collections::BTreeSet<_> = self
+            .connections
+            .iter()
+            .filter_map(|writer| writer.saved.target.saved_reader())
+            .collect();
+        if readers.is_empty() {
+            return None;
+        }
+        let mut grouped = self.clone();
+        grouped
+            .connections
+            .retain(|connection| !readers.contains(&connection.id));
+        Some(grouped)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.folders.is_empty() && self.connections.is_empty() && self.changed_outside.is_empty()
     }

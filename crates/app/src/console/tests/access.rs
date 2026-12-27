@@ -246,3 +246,31 @@ fn a_change_on_production_runs_only_after_a_yes(cx: &mut TestAppContext) {
     open.wait_for_end();
     assert_eq!(open.ran(), ["drop table orders"]);
 }
+
+#[gpui::test]
+fn routing_the_writer_override_is_local_to_one_tab_and_keeps_read_only(cx: &mut TestAppContext) {
+    use crate::read_route::ReadRoute;
+    use datawicket_core::connection::{Reader, ReaderSource};
+    let mut connection = crate::test_world::connection(Environment::Production);
+    connection.target.reader = Some(Reader {
+        source: ReaderSource::Address(datawicket_core::connection::HostPort {
+            host: "reader.example.com".to_owned(),
+            port: 5432,
+        }),
+        fallback: false,
+    });
+    let world = World::of(vec![connection]);
+    let mut it = open(&world, "select 1", cx);
+    let other = it.another_tab("select 2");
+    let mode = |console: &Console, _: &gpui::App| console.link.as_ref().unwrap().runner.reads;
+    it.console.update(it.cx, Console::toggle_reads);
+    assert_eq!(it.console.read_with(it.cx, mode), ReadRoute::Writer);
+    assert_eq!(other.read_with(it.cx, mode), ReadRoute::Automatic);
+    assert_eq!(it.access(), Some(Access::ReadOnly));
+    it.run_all();
+    it.wait_for_end();
+    assert!(it.shows_results());
+    it.console.update(it.cx, Console::toggle_reads);
+    assert!(!it.shows_results());
+    assert_eq!(it.console.read_with(it.cx, mode), ReadRoute::Automatic);
+}

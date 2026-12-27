@@ -119,6 +119,7 @@ impl FakeEngine {
                 id: EngineId("fake".to_owned()),
                 name: "Fake",
                 logo: "fake",
+                routing: datawicket_core::engine::Routing::Replica,
                 language: Language::Sql,
                 url_schemes: &[],
                 default_port: 1,

@@ -10,6 +10,7 @@ mod gate;
 mod keeper;
 mod opening;
 mod registry;
+mod routing;
 mod run;
 mod session;
 mod slots;
@@ -24,7 +25,7 @@ use std::sync::Arc;
 
 use datawicket_aws::AwsProfiles;
 use datawicket_core::{
-    connection::{Connection, ConnectionId, TabId},
+    connection::{ConnectionId, TabId},
     engine::Session,
 };
 use datawicket_secrets::Secrets;
@@ -50,6 +51,7 @@ use self::{
     slots::{Claim, Slots, Wanted},
     tunnels::{SharedTunnels, TunnelSource},
 };
+pub(crate) use opening::Settings;
 
 pub struct ConnectionSetup {
     pub engines: EngineRegistry,
@@ -121,31 +123,44 @@ impl Connections {
         Ok(session)
     }
 
+    /// Share the tab's existing session and history, changing only the destination of reads.
+    pub async fn open_writer(&self, key: SessionKey) -> Result<Arc<dyn Session>, ConnectionError> {
+        let (owned, _) = self.open_owned(key).await?;
+        Ok(owned.on_writer())
+    }
+
     /// Also gives what the connection was when it was opened.
     pub(crate) async fn open_with_settings(
         &self,
         key: SessionKey,
-    ) -> Result<(Arc<dyn Session>, Connection), ConnectionError> {
+    ) -> Result<(Arc<dyn Session>, Settings), ConnectionError> {
+        let (session, connection) = self.open_owned(key).await?;
+        Ok((session, connection))
+    }
+
+    async fn open_owned(
+        &self,
+        key: SessionKey,
+    ) -> Result<(Arc<session::OwnedSession>, Settings), ConnectionError> {
         let asked = self.manager.slots.ask(key);
         loop {
             // Every time, so that a session never outlives the settings it was opened with.
-            let connection = match self.manager.saved.load(key.connection).await {
+            let settings = match self.manager.load_settings(key.connection).await {
                 Ok(connection) => connection,
                 Err(error) => {
-                    let error = ConnectionError::from(error);
                     self.manager.slots.end(asked, (&error).into());
                     return Err(error);
                 }
             };
             let wanted = Wanted {
                 asked,
-                connection: connection.clone(),
+                settings: settings.clone(),
             };
             match self.manager.claim(wanted) {
-                Claim::Open(session) => return Ok((session, connection)),
+                Claim::Open(session) => return Ok((session, settings)),
                 Claim::Opening(attempt) => {
                     let session = attempt.await?;
-                    return Ok((session, connection));
+                    return Ok((session, settings));
                 }
                 Claim::Unchecked(session) => session.check().await,
                 Claim::Closed => return Err(ConnectionError::ClosedWhileOpening),
@@ -159,8 +174,8 @@ impl Connections {
         key: SessionKey,
     ) -> Result<Option<Arc<dyn Session>>, ConnectionError> {
         loop {
-            let connection = self.manager.saved.load(key.connection).await?;
-            match self.manager.slots.find_open(key, &connection) {
+            let settings = self.manager.load_settings(key.connection).await?;
+            match self.manager.slots.find_open(key, &settings) {
                 Some(Claim::Open(session)) => return Ok(Some(session)),
                 Some(Claim::Unchecked(session)) => session.check().await,
                 Some(Claim::Opening(_) | Claim::Closed) | None => return Ok(None),

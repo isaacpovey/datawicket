@@ -279,6 +279,8 @@ impl Draft {
 pub enum Field {
     Engine,
     Hosts,
+    Reader,
+    ReaderHost,
     User,
     Tls,
     RootCertificate,
@@ -388,7 +390,10 @@ pub enum PasswordBox {
 impl Draft {
     /// The first of them, from the top of the form.
     pub fn gap(&self, password: PasswordBox) -> Option<Gap> {
-        let (field, advice) = self.unfilled(password).or_else(|| self.mistake())?;
+        let (field, advice) = self
+            .unfilled(password)
+            .or_else(|| self.missing_reader())
+            .or_else(|| self.mistake())?;
         Some(Gap { field, advice })
     }
 
@@ -412,6 +417,8 @@ impl Draft {
             Field::SshHost => self.ssh_host().is_none().then_some("Fill in the SSH host"),
             Field::Engine
             | Field::Hosts
+            | Field::Reader
+            | Field::ReaderHost
             | Field::User
             | Field::Tls
             | Field::RootCertificate

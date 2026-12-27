@@ -427,6 +427,7 @@ impl Walk for TransactionStmt {
 impl Walk for VariableSetStmt {
     fn walk(&self, contents: &mut Contents) {
         contents.add_risk(Risk::High);
+        contents.sets_session |= !self.is_local;
         let leads_names = |it: &&str| it.eq_ignore_ascii_case(&self.name);
         let settings = ["search_path", "role", "session_authorization"];
         if self.kind() == VariableSetKind::VarResetAll || settings.iter().any(leads_names) {

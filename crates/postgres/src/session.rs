@@ -14,7 +14,7 @@ use datawicket_core::{
     edit::{PlannedEdit, RowEdit},
     engine::{
         Before, EditRequest, EngineError, Limits, Matched, Place, PrepareRequest, Prepared,
-        Preview, PreviewRequest, RunHandle, RunRequest, ServerInfo, Session,
+        Preview, PreviewRequest, RoutePlan, RunHandle, RunRequest, ServerInfo, Session,
     },
 };
 use tokio::{
@@ -134,7 +134,7 @@ impl PostgresSession {
     async fn prepare_in(
         &self,
         (source, place): (&str, Place<'_>),
-    ) -> Result<Prepared, EngineError> {
+    ) -> Result<RoutePlan, EngineError> {
         // Closed once this is dropped, which stops the question.
         let Channel {
             outbox,
@@ -239,10 +239,16 @@ impl Session for PostgresSession {
         Ok(filter_source(request)?)
     }
 
-    async fn prepare(
+    async fn prepare(&self, request: PrepareRequest<'_>) -> Result<Prepared, EngineError> {
+        match self.prepare_route(request).await? {
+            RoutePlan::Independent(prepared) | RoutePlan::Pinned(prepared) => Ok(prepared),
+        }
+    }
+
+    async fn prepare_route(
         &self,
         PrepareRequest { source, place }: PrepareRequest<'_>,
-    ) -> Result<Prepared, EngineError> {
+    ) -> Result<RoutePlan, EngineError> {
         if let Some(place) = place {
             return timeout(LABEL_TIMEOUT, self.prepare_in((source, place)))
                 .await
@@ -254,11 +260,11 @@ impl Session for PostgresSession {
             .await
             .or(Err(EngineError::TimedOut(LABEL_TIMEOUT)))?
             .map_err(|error| during_own_query(&error.into(), LABEL_TIMEOUT))?;
-        Ok(Prepared {
+        Ok(RoutePlan::Independent(Prepared {
             operations,
             complete: true,
             on: None,
-        })
+        }))
     }
 
     async fn run(&self, request: RunRequest) -> Result<RunHandle, EngineError> {

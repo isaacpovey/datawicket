@@ -64,6 +64,7 @@ pub use self::{
 use crate::{
     console::{Access, is_same_place},
     grid::{Direction, Marks, Sorted},
+    read_route::ReadRoute,
     services::{KnownConnection, Services},
     structure::{Page, SigningIn, Trouble, highlighting},
 };
@@ -88,6 +89,7 @@ pub struct DataView {
     wanted: Question,
     filter: FilterBox,
     access: Access,
+    reads: ReadRoute,
     changes: Changes,
     editing: Option<Editing>,
     planned: Planned,
@@ -182,6 +184,7 @@ impl DataView {
             wanted: Question::default(),
             filter,
             access: Access::at_first(known.environment),
+            reads: ReadRoute::Automatic,
             changes: Changes::default(),
             editing: None,
             planned: Planned::new(grammar, (window, cx)),
@@ -209,7 +212,7 @@ impl DataView {
     }
 
     fn place(&self) -> Place {
-        Place::new(&self.services, (&self.connection, &self.object))
+        Place::new(&self.services, (&self.connection, &self.object, self.reads))
     }
 
     /// What one of them is called.

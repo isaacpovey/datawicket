@@ -8,6 +8,7 @@ use mongodb::{
     Client,
     action::Action,
     bson::{Document, RawDocument, RawDocumentBuf},
+    options::SelectionCriteria,
 };
 use tokio::time::{Instant, timeout_at};
 
@@ -25,6 +26,7 @@ const KEPT_BYTES: usize = 256;
 /// What everything that one call reads has together.
 pub(crate) struct Call {
     client: Client,
+    reads: Option<SelectionCriteria>,
     deadline: Instant,
     bytes_left: AtomicUsize,
 }
@@ -42,9 +44,10 @@ pub(super) struct Command<'a> {
 }
 
 impl Call {
-    pub(crate) fn on(client: Client) -> Self {
+    pub(crate) fn on((client, reads): (Client, Option<SelectionCriteria>)) -> Self {
         Self {
             client,
+            reads,
             deadline: Instant::now() + TIME_LIMIT,
             bytes_left: AtomicUsize::new(MAX_ANSWER_BYTES),
         }
@@ -115,10 +118,9 @@ impl Reader<'_> {
         let reading = async {
             let mut cursor = database
                 .run_cursor_command(command)
-                .optional(
-                    self.call.client.selection_criteria().cloned(),
-                    |run, servers| run.selection_criteria(servers),
-                )
+                .optional(self.call.reads.clone(), |run, servers| {
+                    run.selection_criteria(servers)
+                })
                 .await?;
             while cursor.advance().await? && goes_on(cursor.current())? {}
             Ok(())
@@ -134,10 +136,9 @@ impl Reader<'_> {
         let command = self.timed(command.document)?;
         let answer = database
             .run_command(command)
-            .optional(
-                self.call.client.selection_criteria().cloned(),
-                |run, servers| run.selection_criteria(servers),
-            )
+            .optional(self.call.reads.clone(), |run, servers| {
+                run.selection_criteria(servers)
+            })
             .as_raw();
         let answer = timeout_at(self.deadline, answer)
             .await

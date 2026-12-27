@@ -67,6 +67,8 @@ impl Boxes {
     pub fn input_for(&self, field: Field) -> Option<&Entity<InputState>> {
         match field {
             Field::Hosts => Some(&self.texts.hosts),
+            Field::ReaderHost => Some(&self.texts.reader),
+            Field::Reader => None,
             Field::User => Some(&self.texts.user),
             Field::RootCertificate => Some(&self.texts.root_certificate),
             Field::Password => Some(&self.password),

@@ -268,6 +268,7 @@ pub fn direct() -> Connection {
                 host: "db.shop.example".to_owned(),
                 port: 5432,
             }],
+            reader: None,
             discover_hosts: false,
             user: Some("reader".to_owned()),
             database: None,

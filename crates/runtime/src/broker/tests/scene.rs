@@ -147,6 +147,21 @@ impl Scene {
         Agents::new(self.world.store.clone())
     }
 
+    pub async fn pair_reader(&self) -> Connection {
+        use datawicket_core::connection::{ConnectionId, Reader, ReaderSource};
+        let mut writer = self.connection.clone();
+        let mut reader = writer.clone();
+        reader.id = ConnectionId::generate();
+        reader.target.hosts[0].host = "reader.shop.example".to_owned();
+        self.world.save(reader.clone()).await;
+        writer.target.reader = Some(Reader {
+            source: ReaderSource::Saved(reader.id),
+            fallback: true,
+        });
+        self.world.saved().update(writer).await.unwrap();
+        reader
+    }
+
     pub async fn save_agent(&self, agent: &Agent) {
         self.agents().save(agent.clone()).await.unwrap();
     }

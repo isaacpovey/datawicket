@@ -26,6 +26,7 @@ impl Default for MongoEngine {
                 id: EngineId("mongo".to_owned()),
                 name: "MongoDB",
                 logo: "mongo",
+                routing: datawicket_core::engine::Routing::ReadPreference,
                 language: Language::JavaScript,
                 url_schemes: url::SCHEMES,
                 default_port: url::DEFAULT_PORT,

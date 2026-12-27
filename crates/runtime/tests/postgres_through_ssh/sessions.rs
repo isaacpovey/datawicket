@@ -75,6 +75,7 @@ fn shop(server: &Server) -> Connection {
         environment: Environment::Development,
         target: Target {
             hosts: vec![server.database()],
+            reader: None,
             discover_hosts: false,
             user: Some(USER.to_owned()),
             database: None,

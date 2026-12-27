@@ -19,7 +19,7 @@ use super::{
     schema::DEFAULT_SCHEMA,
     work::Work,
 };
-use crate::{complete::Stale, grid::one_line};
+use crate::{complete::Stale, grid::one_line, read_route::ReadRoute};
 
 /// What a run can start out in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -141,8 +141,12 @@ pub(super) fn picker(
 fn refresh((choice, shown): (Choice, Offer), (window, cx): (&mut Window, &mut Context<PopupMenu>)) {
     let place = choice.place;
     let names = choice.console.read_with(cx, |console, _| {
-        let key = session_key(&console.link.as_ref()?.connection);
-        let names = names(console.services.connections.clone(), (key, place));
+        let link = console.link.as_ref()?;
+        let key = session_key(&link.connection);
+        let names = names(
+            console.services.connections.clone(),
+            (key, place, link.runner.reads),
+        );
         Some((key, console.services.bridge.run(names)))
     });
     let Some((key, names)) = names.ok().flatten() else {
@@ -188,9 +192,9 @@ impl Console {
 
 async fn names(
     connections: Connections,
-    (key, place): (SessionKey, Place),
+    (key, place, reads): (SessionKey, Place, ReadRoute),
 ) -> Result<Vec<String>, ConnectionError> {
-    let catalog = connections.open(key).await?.catalog().await;
+    let catalog = reads.open(&connections, key).await?.catalog().await;
     let found = catalog.map_err(ConnectionError::from)?;
     let found = found.iter().filter(|it| it.object.kind == place.kind());
     Ok(found

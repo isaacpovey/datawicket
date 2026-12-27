@@ -54,7 +54,7 @@ impl Run {
     /// Where commands of this run go: reads where the connection says, and writes to the primary.
     pub(super) fn servers(&self) -> impl Iterator<Item = SelectionCriteria> {
         let primary = SelectionCriteria::ReadPreference(ReadPreference::Primary);
-        let reads = self.client.selection_criteria().cloned();
+        let reads = self.reads.clone();
         let reads = reads.filter(|reads| *reads != primary);
         reads.into_iter().chain([primary])
     }

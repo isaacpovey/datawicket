@@ -22,6 +22,7 @@ use datawicket_core::{
 /// An engine's session with an owner, a history and an end.
 pub(super) struct OwnedSession {
     pub key: SessionKey,
+    pub writer: std::sync::OnceLock<Arc<Self>>,
     pub session: Arc<dyn Session>,
     /// Where a run that names no database starts. `None` when no run can name one.
     pub default_database: Option<String>,
@@ -30,6 +31,25 @@ pub(super) struct OwnedSession {
 }
 
 impl OwnedSession {
+    pub(super) fn on_writer(self: &Arc<Self>) -> Arc<Self> {
+        if let Some(writer) = self.writer.get() {
+            return Arc::clone(writer);
+        }
+        let Some(session) = self.session.writer() else {
+            return Arc::clone(self);
+        };
+        Arc::clone(self.writer.get_or_init(|| {
+            Arc::new(Self {
+                key: self.key,
+                writer: std::sync::OnceLock::new(),
+                session,
+                default_database: self.default_database.clone(),
+                usage: Arc::clone(&self.usage),
+                log: self.log.clone(),
+            })
+        }))
+    }
+
     /// Ends the session if the server does not answer.
     pub(super) async fn check(&self) {
         if self.server().await.is_err() {

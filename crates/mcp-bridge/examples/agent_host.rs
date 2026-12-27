@@ -211,6 +211,7 @@ fn connection((name, engine, port): (&str, &dyn Engine, u16)) -> Connection {
                 host: "127.0.0.1".to_owned(),
                 port,
             }],
+            reader: None,
             discover_hosts: false,
             user: Some("shop".to_owned()),
             database: None,

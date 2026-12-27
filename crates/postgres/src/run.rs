@@ -4,7 +4,7 @@ use std::{
 };
 
 use datawicket_core::{
-    engine::{Column, EngineError, Prepared, RunEvent, RunRequest, RunSummary, Stop},
+    engine::{Column, EngineError, Prepared, RoutePlan, RunEvent, RunRequest, RunSummary, Stop},
     operation::Operation,
 };
 use tokio::time::{sleep, timeout};
@@ -51,7 +51,7 @@ impl Run {
     pub(crate) async fn foresee(
         mut self,
         connection: &mut Connection,
-    ) -> Result<Prepared, EngineError> {
+    ) -> Result<RoutePlan, EngineError> {
         let statements = statements(self.request.source.clone()).await;
         let mut runner = self.runner(&mut connection.link);
         let foreseen = runner.foresee(&connection.client, statements).await;
@@ -115,6 +115,7 @@ impl Runner<'_> {
     ) -> Result<(), EngineError> {
         self.time_left = self.request.limits.time;
         let start = statement.start;
+        let binds = statement.binds_session();
         let operation = self.label(client, statement).await?;
         self.admit(&operation).await?;
         let source = operation.source.clone();
@@ -128,6 +129,7 @@ impl Runner<'_> {
             .or(Err(EngineError::Cancelled))?;
         let started = Instant::now();
         self.time_left = self.request.limits.time;
+        self.link.session_bound |= binds;
         let outcome = self.execute(client, &source).await;
         let affected = outcome.map_err(|error| self.fail(&error, (&source, start)))?;
         let took = started.elapsed();
@@ -174,24 +176,29 @@ impl Runner<'_> {
         &mut self,
         client: &Client,
         mut statements: Vec<Parsed>,
-    ) -> Result<Prepared, PostgresError> {
-        if !statements.iter().any(Parsed::needs_facts) {
-            return self.look_ahead(client, statements).await;
-        }
-        let is_in_transaction = self.settle(pin!(is_in_transaction(client))).await?;
-        distrust_moved_names((&mut statements, is_in_transaction));
-        if !is_in_transaction {
-            return self.look_ahead(client, statements).await;
+    ) -> Result<RoutePlan, PostgresError> {
+        let needs_facts = statements.iter().any(Parsed::needs_facts);
+        let in_transaction = needs_facts && self.settle(pin!(is_in_transaction(client))).await?;
+        distrust_moved_names((&mut statements, in_transaction));
+        if !in_transaction {
+            let prepared = self.look_ahead(client, statements).await?;
+            return Ok(if self.link.session_bound {
+                RoutePlan::Pinned(prepared)
+            } else {
+                RoutePlan::Independent(prepared)
+            });
         }
         let start = client.batch_execute("savepoint datawicket_question");
         self.settle(pin!(start)).await?;
         let outcome = self.look_ahead(client, statements).await;
         if self.link.is_cut() {
-            return outcome;
+            return outcome.map(RoutePlan::Pinned);
         }
         let end = "rollback to savepoint datawicket_question;
             release savepoint datawicket_question";
-        self.end_with((client.batch_execute(end), outcome)).await
+        self.end_with((client.batch_execute(end), outcome))
+            .await
+            .map(RoutePlan::Pinned)
     }
 
     async fn look_ahead(

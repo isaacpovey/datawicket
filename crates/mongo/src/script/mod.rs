@@ -29,7 +29,7 @@ use std::sync::{Arc, atomic::Ordering};
 
 use datawicket_core::engine::{EngineError, RunEvent, RunHandle, RunRequest, RunSummary, Stop};
 use datawicket_js::{Global, ScriptError, ScriptEvent, ScriptRequest};
-use mongodb::Client;
+use mongodb::{Client, options::SelectionCriteria};
 use tokio::{
     select,
     sync::{
@@ -74,6 +74,7 @@ pub(crate) struct Scripts {
 /// The connection a script runs on.
 pub(crate) struct Connected {
     pub client: Client,
+    pub reads: Option<SelectionCriteria>,
     pub failures: Arc<Failures>,
     pub closed: CancellationToken,
 }
@@ -113,6 +114,7 @@ impl Scripts {
         let cursors = open_cursors();
         let run = Run {
             client: connected.client,
+            reads: connected.reads,
             failures: connected.failures,
             id: run_id(),
             default_database,

@@ -128,7 +128,10 @@ mod tests {
 
     /// Never sends anything, as every sample is already there.
     fn call() -> Call {
-        Call::on(Client::with_options(ClientOptions::default()).unwrap())
+        Call::on((
+            Client::with_options(ClientOptions::default()).unwrap(),
+            None,
+        ))
     }
 
     #[tokio::test]

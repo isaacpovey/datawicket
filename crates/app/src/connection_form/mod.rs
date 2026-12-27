@@ -4,6 +4,7 @@ mod choices;
 mod draft;
 mod editing;
 mod fields;
+mod routing;
 mod running;
 mod steps;
 #[cfg(test)]
@@ -140,6 +141,7 @@ impl ConnectionForm {
     fn is_changed(&self, cx: &App) -> bool {
         let is_typed = |input: &Entity<InputState>| !input.read(cx).value().is_empty();
         self.draft.connection() != self.original
+            || self.draft.missing_reader().is_some()
             || is_typed(&self.boxes.url)
             || is_typed(&self.boxes.password)
     }

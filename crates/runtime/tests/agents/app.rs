@@ -9,7 +9,8 @@ use datawicket_aws::{AwsFiles, AwsProfiles};
 use datawicket_core::{
     agent::{AgentIdentity, Caller},
     connection::{
-        AgentId, Connection, ConnectionId, Environment, HostPort, Route, SignIn, Target, Tls,
+        AgentId, Connection, ConnectionId, Environment, HostPort, Reader, ReaderSource, Route,
+        SignIn, Target, Tls,
     },
     engine::{Engine, Limits, Session},
 };
@@ -45,6 +46,13 @@ pub struct Server {
 }
 
 impl Server {
+    fn address(&self) -> HostPort {
+        HostPort {
+            host: "127.0.0.1".to_owned(),
+            port: self.port,
+        }
+    }
+
     pub async fn start((image, port, memory): (ContainerRequest<GenericImage>, u16, i64)) -> Self {
         let container = image
             .with_host_config_modifier(move |host| {
@@ -96,6 +104,13 @@ impl App {
     pub async fn new(
         (engine, server, environment): (Arc<dyn Engine>, &Server, Environment),
     ) -> Self {
+        Self::with_reader((engine, server, environment), None).await
+    }
+
+    pub async fn with_reader(
+        (engine, server, environment): (Arc<dyn Engine>, &Server, Environment),
+        reader: Option<&Server>,
+    ) -> Self {
         let folder = TempDir::new().unwrap();
         let home = folder.path();
         let secrets = Arc::new(MemorySecrets::default());
@@ -105,7 +120,7 @@ impl App {
         })
         .await
         .unwrap();
-        let connection = connection((&*engine, server.port, environment));
+        let connection = connection((&*engine, server, environment), reader);
         let id = connection.id;
         let password = SavedPassword {
             connection: id,
@@ -220,6 +235,14 @@ impl App {
         self.connections.open(key).await.unwrap()
     }
 
+    pub async fn writer(&self) -> Arc<dyn Session> {
+        let key = SessionKey {
+            connection: self.connection,
+            owner: Owner::Person,
+        };
+        self.connections.open_writer(key).await.unwrap()
+    }
+
     pub async fn shut_down(&self) {
         let ended = self.connections.shut_down();
         timeout(SOON, ended).await.unwrap();
@@ -288,7 +311,10 @@ fn caller(agent: &Agent) -> Caller {
     }
 }
 
-fn connection((engine, port, environment): (&dyn Engine, u16, Environment)) -> Connection {
+fn connection(
+    (engine, server, environment): (&dyn Engine, &Server, Environment),
+    reader: Option<&Server>,
+) -> Connection {
     Connection {
         id: ConnectionId::generate(),
         folder: None,
@@ -297,10 +323,11 @@ fn connection((engine, port, environment): (&dyn Engine, u16, Environment)) -> C
         engine: engine.descriptor().id.clone(),
         environment,
         target: Target {
-            hosts: vec![HostPort {
-                host: "127.0.0.1".to_owned(),
-                port,
-            }],
+            hosts: vec![server.address()],
+            reader: reader.map(|reader| Reader {
+                source: ReaderSource::Address(reader.address()),
+                fallback: false,
+            }),
             discover_hosts: false,
             user: Some(USER.to_owned()),
             database: None,

@@ -45,6 +45,8 @@ fn label_of(field: Field) -> &'static str {
     match field {
         Field::Engine => "Type",
         Field::Hosts => "Host",
+        Field::Reader => "Reader",
+        Field::ReaderHost => "Reader host",
         Field::User => "User",
         Field::Tls => "TLS certificate",
         Field::RootCertificate => "Root certificate",
@@ -105,7 +107,9 @@ impl ConnectionForm {
             }
             Field::Profile => self.profile(cx),
             Field::Region => self.region(cx),
-            Field::Hosts
+            Field::Reader => self.reader_menu(cx),
+            Field::ReaderHost
+            | Field::Hosts
             | Field::User
             | Field::RootCertificate
             | Field::Password
@@ -116,7 +120,7 @@ impl ConnectionForm {
             | Field::SshKey
             | Field::Database => {
                 let input = self.boxes.input_for(field);
-                let input = input.map(|input| self.text_box((input, label_of(field)), cx));
+                let input = input.map(|input| self.text_box((input, self.label(field)), cx));
                 div().w_full().children(input).into_any_element()
             }
         };
@@ -129,7 +133,15 @@ impl ConnectionForm {
         let has_two_profiles =
             field == Field::Instance && self.draft.sign_in() == SignInKind::AwsIam && gap.is_none();
         let other_profile = has_two_profiles.then(|| self.tunnel_profile(cx));
-        labelled(label_of(field), advice.or(other_profile), cx)
+        labelled(self.label(field), advice.or(other_profile), cx)
+    }
+
+    fn label(&self, field: Field) -> &'static str {
+        if field == Field::Hosts && self.draft.has_reader() {
+            "Writer host"
+        } else {
+            label_of(field)
+        }
     }
 
     fn engines(&self, cx: &Context<Self>) -> SegmentedControl<EngineId> {

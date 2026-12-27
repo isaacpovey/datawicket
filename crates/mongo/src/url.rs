@@ -41,6 +41,7 @@ pub(crate) fn parse(url: &str) -> Result<ParsedUrl, SpecError> {
     }
     Ok(ParsedUrl {
         target: Target {
+            reader: None,
             discover_hosts: matches!(parsed.host_info, HostInfo::DnsRecord(_)),
             hosts: hosts(parsed.host_info)?,
             user: credential.username,

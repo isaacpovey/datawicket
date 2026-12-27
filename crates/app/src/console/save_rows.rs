@@ -32,6 +32,7 @@ struct Origin {
     schema: Option<String>,
     on: Option<ServerConnectionId>,
     connection: Connection,
+    reads: crate::read_route::ReadRoute,
 }
 
 type Written = Result<Result<u64, ExportError>, RecvError>;
@@ -85,6 +86,7 @@ impl Console {
             schema: shown.schema.clone(),
             on: shown.on,
             connection: shown.connection.clone()?,
+            reads: self.link.as_ref()?.runner.reads,
         })
     }
 
@@ -93,16 +95,11 @@ impl Console {
         if self.work.as_ref().is_some_and(Work::may_write) {
             return;
         }
-        let Origin {
-            source,
-            database,
-            schema,
-            on,
-            connection,
-        } = origin;
         self.end_work(cx);
         let link = self.link.as_ref();
-        let Some(link) = link.filter(|link| is_same_place(&link.connection, &connection)) else {
+        let Some(link) = link.filter(|link| {
+            link.runner.reads == origin.reads && is_same_place(&link.connection, &origin.connection)
+        }) else {
             self.say(Problem::other_connection());
             return cx.notify();
         };
@@ -115,10 +112,10 @@ impl Console {
         let (progress, rows) = watch::channel(0);
         let written = link.runner.export(Export {
             run: Run {
-                source,
-                database,
-                schema,
-                on,
+                source: origin.source,
+                database: origin.database,
+                schema: origin.schema,
+                on: origin.on,
                 limits: EVERY_ROW,
                 cancel: cancel.clone(),
             },

@@ -26,6 +26,7 @@ pub struct StoredRequest {
     pub caller: Caller,
     /// As it was when the agent asked. The request ends if it is changed.
     pub connection: Connection,
+    pub(super) reader: Option<Box<Connection>>,
     pub source: String,
     /// The agent's own words.
     pub reason: String,

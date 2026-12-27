@@ -6,6 +6,7 @@ mod database;
 mod ending;
 mod results;
 mod risk;
+mod routing;
 mod script_object;
 mod sent;
 mod shown;

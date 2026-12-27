@@ -53,6 +53,7 @@ impl DataView {
             .child(self.filter_box((window, cx)))
             .child(self.sort_picker(cx))
             .children(self.add_button(cx))
+            .children(self.read_route(cx))
             .children(self.access_pill(cx))
             .child(self.query_button(cx))
     }
@@ -194,6 +195,35 @@ impl DataView {
             Button::icon_only(IconName::Plus, label)
                 .on_click(cx.listener(|view, _, window, cx| view.add_row((window, cx))))
         })
+    }
+
+    fn read_route(&self, cx: &mut Context<Self>) -> Option<Pill> {
+        let toggle = self.can_switch_reads().then(|| {
+            cx.listener(|view, _, window, cx| {
+                view.toggle_reads((window, cx));
+            })
+        });
+        self.reads.pill(&self.connection.target, toggle)
+    }
+
+    fn can_switch_reads(&self) -> bool {
+        !self.has_unsaved()
+            && self.reading.is_none()
+            && self.signing_in.is_none()
+            && self.whereabouts == super::Whereabouts::Here
+    }
+
+    pub(super) fn toggle_reads(&mut self, (window, cx): InWindow<'_, '_>) {
+        if !self.can_switch_reads() {
+            return;
+        }
+        self.reads = self.reads.toggled();
+        self.forget_places(cx);
+        self.shown = None;
+        self.asking = None;
+        self.described = Described::NotKnown;
+        self.describe(cx);
+        self.read((self.wanted.clone(), super::Reach::Start), (window, cx));
     }
 
     fn access_pill(&self, cx: &mut Context<Self>) -> Option<Pill> {

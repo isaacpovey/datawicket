@@ -21,6 +21,7 @@ use super::{
     choices::environment_label,
     draft::Picked,
     fields::{full_width, labelled},
+    running::Endpoint,
     steps::Moment,
     trouble::{Remedy, Trouble, alternatives, url_advice},
 };
@@ -29,7 +30,7 @@ use crate::{
     shell::{Content, View},
 };
 
-const GAP: Pixels = px(14.);
+pub(super) const GAP: Pixels = px(14.);
 /// The one from [`super::shortcuts`].
 const SAVE_SHORTCUT: &str = "⌘↵";
 
@@ -135,6 +136,7 @@ impl ConnectionForm {
             .gap(GAP)
             .child(self.name_and_folder(cx))
             .children(rows)
+            .children(self.routing(cx))
             .child(self.environments(cx))
     }
 
@@ -228,6 +230,14 @@ impl ConnectionForm {
             })
             .collect();
         let has_rows = !rows.is_empty();
+        let tested = self
+            .test
+            .as_ref()
+            .filter(|_| self.draft.has_reader())
+            .map(|test| match test.endpoint {
+                Endpoint::Writer => "Writer",
+                Endpoint::Reader => "Reader",
+            });
         div()
             .when_some(self.trouble.as_ref(), |results, trouble| {
                 results.child(div().pt(px(16.)).child(self.trouble_banner(trouble, cx)))
@@ -237,7 +247,7 @@ impl ConnectionForm {
                     Some(_) => px(6.),
                     None => px(10.),
                 };
-                results.child(div().pt(above).children(rows))
+                results.child(div().pt(above).children(tested).children(rows))
             })
     }
 
@@ -289,6 +299,7 @@ impl ConnectionForm {
     fn actions(&self, cx: &Context<Self>) -> Div {
         let label = match (self.is_testing(), &self.test) {
             (true, _) => "Stop testing",
+            (false, _) if self.draft.has_reader() => "Test writer",
             (false, Some(_)) => "Test again",
             (false, None) => "Test",
         };
@@ -296,8 +307,19 @@ impl ConnectionForm {
             .track_focus(&self.test_focus)
             .on_click(cx.listener(|form, _, window, cx| match form.is_testing() {
                 true => form.forget_test(cx),
-                false => form.test(window, cx),
+                false => form.test(Endpoint::Writer, (window, cx)),
             }));
+        let test = div()
+            .flex()
+            .gap(px(8.))
+            .when(self.draft.has_reader() && !self.is_testing(), |row| {
+                row.child(Button::new("Test reader").on_click(cx.listener(
+                    |form, _, window, cx| {
+                        form.test(Endpoint::Reader, (window, cx));
+                    },
+                )))
+            })
+            .child(test);
         let has_remedy = self.trouble.as_ref().is_some_and(|it| it.remedy.is_some());
         let save = Button::new("Save and open")
             .kind(match has_remedy {

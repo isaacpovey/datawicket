@@ -19,7 +19,7 @@ use super::{
     requests::{Call, CountedCall},
     standing::{Judgement, trusted},
 };
-use crate::connections::{Owner, SessionKey};
+use crate::connections::{Owner, SessionKey, Settings};
 
 #[derive(Debug, Clone)]
 pub struct ObjectOf {
@@ -66,10 +66,10 @@ impl AgentClient {
         let tree = desk.saved.load_tree().await?;
         let rights = desk.rights(agent.id).await?;
         let connections = tree.connections.into_iter().filter_map(trusted);
-        let visible = connections.filter(|connection| rights.agent(connection.id).is_ok());
+        let visible = connections.filter(|connection| rights.visible(connection));
         let visible = visible.map(|connection| VisibleConnection {
             folders: folder_names((&tree.folders, connection.folder)),
-            levels: rights.levels(connection.id),
+            levels: rights.levels(&connection),
             connection,
         });
         Ok(visible.collect())
@@ -118,11 +118,11 @@ impl AgentClient {
         let opened = timeout_at(deadline, desk.connections.open_with_settings(key)).await;
         let opened = opened.unwrap_or(Err(EngineError::TimedOut(ANSWERS_WITHIN).into()));
         let opened = opened.map_err(|error| self.hears(Failure::Opening(error)));
-        let (session, connection) = opened?;
+        let (session, settings) = opened?;
         Ok(Lookup {
             client: self,
             agent: agent.id,
-            connection,
+            settings,
             session,
             deadline,
             _busy: busy,
@@ -135,7 +135,7 @@ struct Lookup<'a> {
     client: &'a AgentClient,
     agent: AgentId,
     /// As it was when the session was opened.
-    connection: Connection,
+    settings: Settings,
     session: Arc<dyn Session>,
     deadline: Instant,
     _busy: CountedCall<'a>,
@@ -148,16 +148,20 @@ impl Lookup<'_> {
         asked: impl Future<Output = Result<T, EngineError>>,
     ) -> Result<(T, Connection), BrokerError> {
         let desk = &self.client.desk;
-        let who = (self.agent, self.connection.id);
+        let who = (self.agent, self.settings.writer.id);
         // Both opening the connection and the answer can take a while.
         desk.may_read(who).await?;
         let answer = timeout_at(self.deadline, asked).await;
         desk.may_read(who).await?;
-        let still_same = desk.still_same(&self.connection).await;
-        still_same.map_err(AgentFailure::from)?;
+        desk.still_same(&self.settings.writer)
+            .await
+            .map_err(AgentFailure::from)?;
+        if let Some(reader) = self.settings.saved_reader() {
+            desk.still_same(reader).await.map_err(AgentFailure::from)?;
+        }
         let answer = answer.unwrap_or(Err(EngineError::TimedOut(ANSWERS_WITHIN)));
         let failure = |error| self.client.hears(Failure::before_any_statement(error));
-        Ok((answer.map_err(failure)?, self.connection))
+        Ok((answer.map_err(failure)?, self.settings.writer))
     }
 }
 

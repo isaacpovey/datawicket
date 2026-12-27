@@ -48,6 +48,7 @@ fn about((id, risk): (RequestId, Risk)) -> Arc<PendingApproval> {
             started_by: None,
         },
         connection: direct(),
+        reader: None,
         source: String::new(),
         reason: String::new(),
         limits: Limits {

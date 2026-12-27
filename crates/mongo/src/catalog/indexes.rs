@@ -246,7 +246,10 @@ mod tests {
             let outer = "x".repeat(1024 * 1024);
             let listed = doc! { "wildcardProjection": { outer: inside } };
             let listed = RawDocumentBuf::try_from(&listed).unwrap();
-            let call = Call::on(Client::with_options(ClientOptions::default()).unwrap());
+            let call = Call::on((
+                Client::with_options(ClientOptions::default()).unwrap(),
+                None,
+            ));
             all_fields(&listed, call.reader())
         };
         assert!(paths(3).is_ok());

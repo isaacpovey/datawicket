@@ -67,6 +67,7 @@ impl Server {
                     host: "127.0.0.1".to_owned(),
                     port: self.port,
                 }],
+                reader: None,
                 discover_hosts: false,
                 user: Some("shop".to_owned()),
                 database: Some("shop".to_owned()),

@@ -38,6 +38,14 @@ pub struct EngineDescriptor {
     pub returns: Returns,
     pub databases: DatabaseChoice,
     pub schemas: SchemaChoice,
+    pub routing: Routing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Routing {
+    None,
+    Replica,
+    ReadPreference,
 }
 
 /// Whether signing in with AWS IAM depends on a region.
@@ -144,6 +152,11 @@ pub struct AwsKeys {
 /// One open connection for one owner. People and agents never share a session.
 #[async_trait]
 pub trait Session: Send + Sync {
+    /// The same session with reads forced to the writer, when routing is configured.
+    fn writer(&self) -> Option<Arc<dyn Session>> {
+        None
+    }
+
     async fn server(&self) -> Result<ServerInfo, EngineError>;
 
     async fn catalog(&self) -> Result<Vec<CatalogObject>, EngineError>;
@@ -177,6 +190,11 @@ pub trait Session: Send + Sync {
     /// its turn like a run, and leaves the tab as it was. Dropping it stops it.
     async fn prepare(&self, request: PrepareRequest<'_>) -> Result<Prepared, EngineError>;
 
+    /// Reports whether a read depends on this tab's server connection.
+    async fn prepare_route(&self, request: PrepareRequest<'_>) -> Result<RoutePlan, EngineError> {
+        self.prepare(request).await.map(RoutePlan::Independent)
+    }
+
     /// Calls `gate.admit` before every operation it sends to the server, for one at a time. Once
     /// it is admitted, [`RunEvent::Started`] tells about it before the gate is asked about the
     /// next one, or the run ends.
@@ -204,6 +222,14 @@ pub struct ServerInfo {
     pub signed_in_as: Option<String>,
 }
 
+pub enum RoutePlan {
+    /// The labels decide whether a reader can handle it.
+    Independent(Prepared),
+    /// A transaction or session state requires this server connection.
+    Pinned(Prepared),
+}
+
+#[derive(Clone, Copy)]
 pub struct PrepareRequest<'a> {
     pub source: &'a str,
     /// `None` for a run that gets a tab of its own, where no earlier run changed anything.

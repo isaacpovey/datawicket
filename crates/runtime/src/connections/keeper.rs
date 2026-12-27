@@ -1,20 +1,23 @@
 use std::sync::Arc;
 
-use datawicket_core::connection::Connection;
 use tokio::time::sleep;
 
 use super::{
-    opening::SessionManager, session::OwnedSession, slots::AttemptId, state::Ending,
+    opening::{SessionManager, Settings},
+    session::OwnedSession,
+    slots::AttemptId,
+    state::Ending,
     tunnels::TunnelLease,
 };
 
-/// The only one who holds the session's tunnel.
+/// Holds both endpoints' leases until the session ends.
 pub(super) struct Keeper {
     pub manager: Arc<SessionManager>,
     pub id: AttemptId,
-    pub connection: Connection,
+    pub settings: Settings,
     pub session: Arc<OwnedSession>,
     pub lease: Option<TunnelLease>,
+    pub reader_lease: Option<TunnelLease>,
 }
 
 impl Keeper {
@@ -24,8 +27,9 @@ impl Keeper {
             biased;
             () = self.manager.quit.cancelled() => return usage.end(Ending::Closed),
             ending = usage.ended() => ending,
-            () = self.tunnel_lost() => Ending::Lost,
-            () = self.manager.settings_replaced(&self.connection) => Ending::Closed,
+            () = tunnel_lost(self.lease.as_ref()) => Ending::Lost,
+            () = tunnel_lost(self.reader_lease.as_ref()) => Ending::Lost,
+            () = self.manager.settings_replaced(&self.settings) => Ending::Closed,
             () = self.idle() => Ending::Closed,
         };
         usage.end(ending);
@@ -33,13 +37,6 @@ impl Keeper {
             .slots
             .leave(self.id, usage.ended().await.into());
         self.manager.close(self.session.session.as_ref()).await;
-    }
-
-    async fn tunnel_lost(&self) {
-        match &self.lease {
-            Some(lease) => lease.tunnel.closed().await,
-            None => std::future::pending().await,
-        }
     }
 
     async fn idle(&self) {
@@ -51,5 +48,12 @@ impl Keeper {
             }
             sleep(left).await;
         }
+    }
+}
+
+async fn tunnel_lost(lease: Option<&TunnelLease>) {
+    match lease {
+        Some(lease) => lease.tunnel.closed().await,
+        None => std::future::pending().await,
     }
 }

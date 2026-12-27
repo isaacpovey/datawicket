@@ -278,3 +278,50 @@ async fn a_source_without_operations_is_judged_too() {
     let reason = DenyReason::Rule(Reason::ConnectionHidden);
     assert_eq!(judgement, Judgement::Deny(reason));
 }
+
+#[tokio::test]
+async fn paired_reads_require_visibility_and_obey_the_stricter_read_rule() {
+    use datawicket_access::Effect;
+    use datawicket_store::AccessLevels;
+    let scene = Scene::with(ALLOW).await;
+    let reader = scene.pair_reader().await;
+    let writer = &scene.connection;
+    let saved = scene.world.saved();
+    let mut agent = scene.agent.clone();
+    let desk = &scene.broker.desk;
+    let standing = desk.standing(agent.id, writer.id).await.unwrap();
+    assert!(matches!(
+        standing.agent(),
+        Err(DenyReason::Rule(Reason::ConnectionHidden))
+    ));
+    agent.connections.insert(reader.id);
+    scene.save_agent(&agent).await;
+    let rules = Access::default();
+    for (read, expected) in [
+        (
+            Effect::Ask,
+            Judgement::Ask(Reason::ConnectionLevel(Risk::Read)),
+        ),
+        (
+            Effect::Deny,
+            Judgement::Deny(DenyReason::Rule(Reason::ConnectionLevel(Risk::Read))),
+        ),
+    ] {
+        saved
+            .set_levels(AccessLevels {
+                connection: reader.id,
+                levels: datawicket_access::Levels { read, ..ALLOW },
+            })
+            .await
+            .unwrap();
+        let standing = desk.standing(agent.id, writer.id).await.unwrap();
+        assert_eq!(
+            standing.judge(&rules, (&operation("read a"), NOW)),
+            expected
+        );
+        assert_eq!(
+            standing.judge(&rules, (&operation("change a"), NOW)),
+            Judgement::Allow
+        );
+    }
+}

@@ -192,6 +192,7 @@ mod tests {
                     host: "db.activity.example".to_owned(),
                     port: 27017,
                 }],
+                reader: None,
                 discover_hosts: false,
                 user: None,
                 database: None,

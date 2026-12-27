@@ -21,6 +21,7 @@ pub fn host(name: &str, port: u16) -> HostPort {
 pub fn target(hosts: Vec<HostPort>) -> Target {
     Target {
         hosts,
+        reader: None,
         discover_hosts: false,
         user: None,
         database: None,

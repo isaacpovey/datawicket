@@ -96,6 +96,7 @@ impl Database {
                 id: EngineId("fake".to_owned()),
                 name: "Fake",
                 logo: "fake",
+                routing: datawicket_core::engine::Routing::Replica,
                 language: Language::JavaScript,
                 url_schemes: &[],
                 default_port: 1,

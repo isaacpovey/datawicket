@@ -31,7 +31,7 @@ enum Source {
     },
     Typed(SecretString),
     Aws {
-        credentials: AwsCredentials,
+        credentials: Box<AwsCredentials>,
         region: Region,
     },
 }
@@ -69,7 +69,7 @@ impl CredentialSources {
                 };
                 let region = region_for(&credentials).await?;
                 Source::Aws {
-                    credentials,
+                    credentials: Box::new(credentials),
                     region,
                 }
             }

@@ -1,3 +1,5 @@
+mod routing;
+
 use std::sync::Arc;
 
 use datawicket_core::{connection::Environment, engine::Matched, operation::Risk, value::Value};
@@ -50,7 +52,7 @@ async fn an_agent_is_helped_with_names(app: &App) {
     }
 }
 
-async fn an_agent_works_with_postgres(version: &str) {
+async fn postgres(version: &str) -> Server {
     let image = GenericImage::new("postgres", version)
         .with_exposed_port(PORT.tcp())
         .with_env_var("POSTGRES_USER", USER)
@@ -59,6 +61,11 @@ async fn an_agent_works_with_postgres(version: &str) {
     // The server that runs the init scripts does not listen on TCP.
     let ready = ["pg_isready", "-h", "127.0.0.1", "-U", USER];
     server.until_it_runs(&ready).await;
+    server
+}
+
+async fn an_agent_works_with_postgres(version: &str) {
+    let server = postgres(version).await;
     let table = "create table orders as select id, false as sent from generate_series(1, 7) id";
     let made = ["psql", "-U", USER, "-c", table];
     assert!(server.run(&made).await);

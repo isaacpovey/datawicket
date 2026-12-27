@@ -10,6 +10,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     ConnectionError, ConnectionState, SessionKey, Step,
+    opening::Settings,
     session::OwnedSession,
     state::Ending,
     tabs::{Marks, Tabs},
@@ -51,7 +52,7 @@ pub(super) struct AttemptId {
 
 struct Current {
     number: u64,
-    connection: Connection,
+    settings: Settings,
     stage: Stage,
 }
 
@@ -73,7 +74,7 @@ pub(super) struct Asked {
 
 pub(super) struct Wanted {
     pub asked: Asked,
-    pub connection: Connection,
+    pub settings: Settings,
 }
 
 pub(super) struct Begun {
@@ -105,13 +106,13 @@ impl Slots {
         if slot.closes != closes {
             return Claim::Closed;
         }
-        if let Some(claim) = slot.join(&wanted.connection) {
+        if let Some(claim) = slot.join(&wanted.settings) {
             return claim;
         }
         let Begun { attempt, stop } = begin(AttemptId { key, number });
         slot.replace(Some(Current {
             number,
-            connection: wanted.connection,
+            settings: wanted.settings,
             stage: Stage::Opening {
                 attempt: attempt.downgrade(),
                 stop,
@@ -121,12 +122,12 @@ impl Slots {
     }
 
     /// What is open, if it reaches the same server. Never touches an attempt to open it.
-    pub(super) fn find_open(&self, key: SessionKey, connection: &Connection) -> Option<Claim> {
+    pub(super) fn find_open(&self, key: SessionKey, settings: &Settings) -> Option<Claim> {
         let table = self.table();
         let slot = table.slots.get(&key)?;
         match slot.current.as_ref()?.stage {
             Stage::Opening { .. } => None,
-            Stage::Open(_) => slot.join(connection),
+            Stage::Open(_) => slot.join(settings),
         }
     }
 
@@ -261,9 +262,9 @@ impl Default for Slot {
 
 impl Slot {
     /// `None` when nothing usable is there.
-    fn join(&self, wanted: &Connection) -> Option<Claim> {
+    fn join(&self, wanted: &Settings) -> Option<Claim> {
         let current = self.current.as_ref()?;
-        if !is_same_session(&current.connection, wanted) {
+        if !current.settings.matches(wanted) {
             return None;
         }
         match &current.stage {

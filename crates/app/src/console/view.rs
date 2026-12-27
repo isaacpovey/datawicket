@@ -233,6 +233,7 @@ impl Console {
                     .child(self.connection_picker(cx))
                     .children(self.database_picker(cx))
                     .children(self.schema_picker(cx))
+                    .children(self.read_route(cx))
                     .children(self.access_pill(cx)),
             )
             .child(self.run_button(window, cx))
@@ -254,6 +255,35 @@ impl Console {
             let items = connections.map(|connection| connection_item(connection, console.clone()));
             items.fold(menu, PopupMenu::item)
         })
+    }
+
+    fn read_route(&self, cx: &mut Context<Self>) -> Option<Pill> {
+        let link = self.link.as_ref()?;
+        let toggle = self.can_switch_reads().then(|| {
+            cx.listener(|console, _, _, cx| {
+                console.toggle_reads(cx);
+            })
+        });
+        link.runner.reads.pill(&link.connection.target, toggle)
+    }
+
+    fn can_switch_reads(&self) -> bool {
+        self.work.is_none() && !self.writes.are_running()
+    }
+
+    pub(super) fn toggle_reads(&mut self, cx: &mut Context<Self>) {
+        if !self.can_switch_reads() {
+            return;
+        }
+        let Some(link) = &mut self.link else {
+            return;
+        };
+        link.runner.reads = link.runner.reads.toggled();
+        link.places.clear();
+        self.shown = None;
+        self.unstarted = None;
+        self.exported = None;
+        cx.notify();
     }
 
     fn access_pill(&self, cx: &mut Context<Self>) -> Option<Pill> {

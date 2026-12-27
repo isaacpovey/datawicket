@@ -113,13 +113,22 @@ impl Desk {
         } = draft;
         let failed = |error| Outcome::failed(Failure::Store(Arc::new(error)));
         self.note_use(&agent).await.map_err(failed)?;
-        let standing = self.standing(agent.id, request.connection).await;
-        standing.map_err(failed)?.agent().map_err(Outcome::denied)?;
+        let rights = self.rights(agent.id).await.map_err(failed)?;
+        rights.agent(request.connection).map_err(Outcome::denied)?;
+        let connection = self.saved.load(request.connection).await.map_err(failed)?;
+        let reader = match connection.target.saved_reader() {
+            Some(id) => {
+                rights.agent(id).map_err(Outcome::denied)?;
+                Some(Box::new(self.saved.load(id).await.map_err(failed)?))
+            }
+            None => None,
+        };
         Ok(StoredRequest {
             id,
             agent: agent.id,
             caller,
-            connection: self.saved.load(request.connection).await.map_err(failed)?,
+            connection,
+            reader,
             source: request.source,
             reason: request.reason,
             limits: request.limits,
@@ -138,10 +147,19 @@ impl Desk {
         };
         let opened = self.connections.open_with_settings(key).await;
         // Also when opening failed, because the change can be the reason.
-        self.still_same(&request.connection).await?;
-        let (session, connection) = opened.map_err(Failure::Opening)?;
+        self.still_same_pair(request).await?;
+        let (session, settings) = opened.map_err(Failure::Opening)?;
         // It can have been changed and changed back.
-        match connection.is_same_apart_from_its_place(&request.connection) {
+        let same_reader = match (settings.saved_reader(), &request.reader) {
+            (Some(opened), Some(saved)) => opened.is_same_apart_from_its_place(saved),
+            (None, None) => true,
+            _ => false,
+        };
+        match same_reader
+            && settings
+                .writer
+                .is_same_apart_from_its_place(&request.connection)
+        {
             true => Ok(session),
             false => Err(Failure::ConnectionChanged),
         }

@@ -54,10 +54,17 @@ impl OpenedTunnel for Tunnel {
 type Opened = Result<Option<Arc<dyn OpenedTunnel>>, Arc<TunnelError>>;
 type Opening = BoxFuture<'static, Opened>;
 
-/// One tunnel per connection, for everyone who uses it. It closes when the last lease is dropped.
+/// A writer with an extra address and its reader have the same saved id.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Endpoint {
+    Writer(ConnectionId),
+    Single(ConnectionId),
+}
+
+/// One tunnel per endpoint, for everyone who uses it. It closes when the last lease is dropped.
 pub(super) struct SharedTunnels {
     source: Arc<dyn TunnelSource>,
-    leases: Mutex<HashMap<ConnectionId, Leased>>,
+    leases: Mutex<HashMap<Endpoint, Leased>>,
 }
 
 struct Leased {
@@ -93,7 +100,11 @@ impl SharedTunnels {
         let Some(spec) = spec_for(connection)? else {
             return Ok(None);
         };
-        let shared = self.join(connection.id, spec);
+        let endpoint = match connection.target.reader {
+            Some(_) => Endpoint::Writer(connection.id),
+            None => Endpoint::Single(connection.id),
+        };
+        let shared = self.join(endpoint, spec);
         let opened = shared.clone().await.map_err(ConnectionError::Tunnel)?;
         Ok(opened.map(|tunnel| TunnelLease {
             tunnel,
@@ -114,7 +125,7 @@ impl SharedTunnels {
         }
     }
 
-    fn join(&self, connection: ConnectionId, spec: TunnelSpec) -> Shared<Opening> {
+    fn join(&self, connection: Endpoint, spec: TunnelSpec) -> Shared<Opening> {
         // Nothing in here can be left half changed by a panic.
         let mut leases = self.leases.lock().unwrap_or_else(PoisonError::into_inner);
         let usable = leases

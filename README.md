@@ -43,6 +43,16 @@ DataWicket does not update itself. It asks GitHub at most once a day whether the
 
 To let an agent in, see [Connecting agents](docs/connecting-agents.md).
 
+### Read replicas
+
+For Postgres, enter the writer as the main host. Under **Reader**, choose **Separate address** to reuse the writer's credentials or select a saved connection for the same database and environment. The pair shares one sidebar entry. Use **Edit reader** to change the reader's own settings.
+
+Choose **Fail read** to require a reader or **Use writer** to allow fallback when connecting. Transactions, mixed batches and edits stay on the writer. DataWicket never retries a failed statement on a different server.
+
+For MongoDB, set **Read preference** to `secondary` to require a secondary or `secondaryPreferred` to allow the primary when no secondary is available. Writes go to the primary.
+
+Replicas can lag. Click **Auto reads** in a tab to get fresh results from the writer or primary. Click again to return to automatic routing. Other tabs and agents keep their own routes.
+
 ## What it does
 
 **Connect**

@@ -46,7 +46,7 @@ impl From<Document> for Answer {
 }
 
 /// Says it lets a message be 300 MB. Any other server lets it be 48 MB.
-fn hello() -> Document {
+pub fn hello() -> Document {
     doc! {
         "ok": 1, "isWritablePrimary": true, "minWireVersion": 0, "maxWireVersion": 21,
         "maxBsonObjectSize": 100_000_000, "maxMessageSizeBytes": 300_000_000, "maxWriteBatchSize": 1000,
@@ -62,11 +62,11 @@ pub fn name_of(command: &RawDocument) -> &str {
     first.0.as_str()
 }
 
-fn answer(command: &RawDocument, answers: &Answers) -> Answer {
+fn answer(command: &RawDocument, answers: &Answers, greeting: &impl Fn() -> Document) -> Answer {
     match name_of(command) {
         // Only a save asks with a time limit.
         "hello" if command.get("maxTimeMS").unwrap().is_some() => answers(command),
-        "hello" | "isMaster" | "ismaster" => hello().into(),
+        "hello" | "isMaster" | "ismaster" => greeting().into(),
         "buildInfo" => doc! { "ok": 1, "version": "7.0.0" }.into(),
         "connectionStatus" => doc! { "ok": 1, "authInfo": { "authenticatedUsers": [] } }.into(),
         _ => answers(command),
@@ -88,7 +88,7 @@ async fn serve(mut client: TcpStream, answers: Answers) -> Result<()> {
         };
         let size = i32::from_le_bytes(message[start..start + 4].try_into().unwrap());
         let command = &message[start..start + usize::try_from(size).unwrap()];
-        let answer = match answer(RawDocument::from_bytes(command).unwrap(), &answers) {
+        let answer = match answers(RawDocument::from_bytes(command).unwrap()) {
             Answer::Reply(answer) => answer,
             Answer::Silence => continue,
             Answer::HangUp => return Ok(()),
@@ -107,7 +107,15 @@ async fn serve(mut client: TcpStream, answers: Answers) -> Result<()> {
 pub async fn listening<A: Into<Answer>>(
     answers: impl Fn(&RawDocument) -> A + Send + Sync + 'static,
 ) -> HostPort {
-    let answers: Answers = Arc::new(move |command| answers(command).into());
+    listening_as(hello, answers).await
+}
+
+pub async fn listening_as<A: Into<Answer>>(
+    greeting: impl Fn() -> Document + Send + Sync + 'static,
+    answers: impl Fn(&RawDocument) -> A + Send + Sync + 'static,
+) -> HostPort {
+    let commands: Answers = Arc::new(move |command| answers(command).into());
+    let answers: Answers = Arc::new(move |command| answer(command, &commands, &greeting));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {

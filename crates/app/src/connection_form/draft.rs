@@ -13,7 +13,10 @@ use datawicket_core::{
     engine::{Engine, IamRegion},
 };
 
-use super::address::Spec;
+use super::{
+    address::Spec,
+    routing::{ReadFrom, ReaderUnavailable},
+};
 
 /// A connection as far as it is filled in.
 #[derive(Clone)]
@@ -51,7 +54,8 @@ pub struct Picked {
     /// The tunnel ends in another region than the one that signs in. The form shows this for a
     /// connection that was saved that way, and does not offer it otherwise.
     pub has_tunnel_region: bool,
-    /// These two only ever come from a URL.
+    pub(super) read_from: ReadFrom,
+    pub(super) fallback: ReaderUnavailable,
     pub discover_hosts: bool,
     pub options: Vec<(String, String)>,
 }
@@ -69,6 +73,7 @@ pub struct Texts<T> {
     pub name: T,
     /// Several have commas between them.
     pub hosts: T,
+    pub reader: T,
     pub user: T,
     pub database: T,
     pub root_certificate: T,
@@ -86,6 +91,7 @@ impl<T> Texts<T> {
         Texts {
             name: read(&self.name),
             hosts: read(&self.hosts),
+            reader: read(&self.reader),
             user: read(&self.user),
             database: read(&self.database),
             root_certificate: read(&self.root_certificate),
@@ -102,6 +108,7 @@ impl<T> Texts<T> {
         [
             &self.name,
             &self.hosts,
+            &self.reader,
             &self.user,
             &self.database,
             &self.root_certificate,
@@ -140,6 +147,8 @@ impl Draft {
                 profile: None,
                 tunnel_profile: None,
                 has_tunnel_region: false,
+                read_from: ReadFrom::Writer,
+                fallback: ReaderUnavailable::Fail,
                 discover_hosts: false,
                 options: vec![],
             },
@@ -175,6 +184,11 @@ impl Draft {
                 profile: iam_profile.clone().or_else(|| tunnel_profile.clone()),
                 tunnel_profile: tunnel_profile.filter(|it| Some(it) != iam_profile.as_ref()),
                 has_tunnel_region: !texts.tunnel_region.is_empty(),
+                read_from: ReadFrom::of(&saved.target),
+                fallback: match &saved.target.reader {
+                    Some(reader) if reader.fallback => ReaderUnavailable::UseWriter,
+                    _ => ReaderUnavailable::Fail,
+                },
                 discover_hosts: saved.target.discover_hosts,
                 options: saved.target.options.clone(),
             },
@@ -200,12 +214,15 @@ impl Draft {
                 tls: (&spec.tls).into(),
                 sign_in,
                 profile: self.picked.profile.clone().or(profile),
+                read_from: ReadFrom::Writer,
+                fallback: ReaderUnavailable::Fail,
                 discover_hosts: spec.target.discover_hosts,
                 options: spec.target.options.clone(),
                 ..self.picked.clone()
             },
             texts: Texts {
                 hosts: typed.hosts,
+                reader: String::new(),
                 user: typed.user,
                 database: typed.database,
                 root_certificate: typed.root_certificate,
@@ -256,10 +273,11 @@ impl Draft {
             environment: self.environment(),
             target: Target {
                 hosts: self.hosts().unwrap_or_default(),
+                reader: self.reader(),
                 discover_hosts: self.picked.discover_hosts,
                 user: filled(&self.texts.user),
                 database: filled(&self.texts.database),
-                options: self.picked.options.clone(),
+                options: self.picked.target_options(),
             },
             sign_in: self.sign_in_details(),
             route: self.route_details(),
@@ -328,10 +346,10 @@ impl Draft {
     }
 
     pub fn environment(&self) -> Environment {
-        let is_production = |text: &String| text.to_ascii_lowercase().contains("prod");
-        let followed = match [&self.name(), &self.texts.hosts]
-            .into_iter()
-            .any(is_production)
+        let is_production = |text: &str| text.to_ascii_lowercase().contains("prod");
+        let followed = match is_production(&self.name())
+            || is_production(&self.texts.hosts)
+            || self.read_from() == ReadFrom::Address && is_production(&self.texts.reader)
         {
             true => Environment::Production,
             false => Environment::Development,
@@ -463,6 +481,7 @@ fn target_texts(target: &Target, tls: &Tls) -> Texts<String> {
     };
     Texts {
         hosts: hosts.join(", "),
+        reader: ReadFrom::address(target).map(address).unwrap_or_default(),
         user: target.user.clone().unwrap_or_default(),
         database: target.database.clone().unwrap_or_default(),
         root_certificate,
@@ -487,7 +506,7 @@ fn bracketed(host: &str) -> String {
     }
 }
 
-fn host_port(text: &str, default_port: u16) -> Option<HostPort> {
+pub(super) fn host_port(text: &str, default_port: u16) -> Option<HostPort> {
     let text = text.trim();
     let (host, port) = match (text.strip_prefix('['), text.split_once(':')) {
         (Some(rest), _) => {

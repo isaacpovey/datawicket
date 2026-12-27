@@ -385,6 +385,7 @@ pub fn connection(environment: Environment) -> Connection {
                 host: "localhost".to_owned(),
                 port: 1,
             }],
+            reader: None,
             discover_hosts: false,
             user: None,
             database: None,

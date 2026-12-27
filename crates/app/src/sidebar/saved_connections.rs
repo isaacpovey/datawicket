@@ -71,6 +71,10 @@ pub fn has_same_destination(one: &Connection, other: &Connection) -> bool {
         (
             it.engine.clone(),
             target.hosts,
+            target.reader.and_then(|reader| match reader.source {
+                datawicket_core::connection::ReaderSource::Address(host) => Some(host),
+                datawicket_core::connection::ReaderSource::Saved(_) => None,
+            }),
             target.discover_hosts,
             target.user,
         )
@@ -241,6 +245,21 @@ mod tests {
             },
             ..shop
         }
+    }
+
+    #[test]
+    fn a_password_is_bound_to_both_addresses() {
+        use datawicket_core::connection::{Reader, ReaderSource};
+        let writer = on("writer.example.com");
+        let mut paired = writer.clone();
+        paired.target.reader = Some(Reader {
+            source: ReaderSource::Address(on("reader.example.com").target.hosts.remove(0)),
+            fallback: false,
+        });
+        assert!(!has_same_destination(&writer, &paired));
+        paired.target.reader.as_mut().unwrap().source =
+            ReaderSource::Saved(ConnectionId::generate());
+        assert!(has_same_destination(&writer, &paired));
     }
 
     fn with_password(connection: Connection, password: &str) -> NewConnection {

@@ -51,6 +51,7 @@ const CURSOR_BYTES: usize = 4 * 1024;
 /// What every object of one script shares.
 pub(super) struct Run {
     pub client: Client,
+    pub reads: Option<SelectionCriteria>,
     pub failures: Arc<Failures>,
     /// The comment on every command of this run, by which the server's work can be found.
     pub id: String,
@@ -143,7 +144,7 @@ impl Run {
         self.gate.admit(&operation).await.map_err(stop)?;
         self.may_send()?;
         let servers = match risk {
-            Risk::Read => self.client.selection_criteria().cloned(),
+            Risk::Read => self.reads.clone(),
             Risk::Change | Risk::High if self.read_only => return Err(stop(Refusal::Denied)),
             Risk::Change | Risk::High => None,
         };
@@ -161,7 +162,7 @@ impl Run {
 
     /// What the views that a command reads add to its label. The server runs their pipelines.
     async fn views(&self, label: &Label) -> Result<Label, HostError> {
-        let call = CatalogCall::on(self.client.clone());
+        let call = CatalogCall::on((self.client.clone(), self.reads.clone()));
         let found = javascript_in_any(call.reader(), &label.reads).await;
         let found = found.map_err(|error| stop(error.explain(&self.failures)))?;
         Ok(Label::of_reading(found))

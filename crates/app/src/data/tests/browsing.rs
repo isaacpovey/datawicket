@@ -430,3 +430,29 @@ fn rows_that_nobody_sorted_have_the_order_that_the_server_says(cx: &mut TestAppC
     }
     assert_ne!(names[0], names[1]);
 }
+
+#[gpui::test]
+fn routing_grid_reloads_on_a_route_change_and_keeps_pending_edits(cx: &mut TestAppContext) {
+    use datawicket_core::connection::{HostPort, Reader, ReaderSource};
+    let world = world(Environment::Development, 2);
+    let mut saved = world.connections[0].clone();
+    saved.target.reader = Some(Reader {
+        source: ReaderSource::Address(HostPort {
+            host: "reader.example.com".to_owned(),
+            port: 5432,
+        }),
+        fallback: true,
+    });
+    world.save(saved);
+    let mut it = open_ready(world, table("orders"), cx);
+    it.store(|rows| rows.push(order(3)));
+    it.act(DataView::toggle_reads);
+    it.wait_for(|view| view.shown.is_some() && view.detail().is_some());
+    assert_eq!(it.ids(), numbered(1..=3));
+    assert_eq!(it.read(|view, _| view.reads), ReadRoute::Writer);
+
+    it.type_in((0, &[3]), "call first");
+    it.act(DataView::toggle_reads);
+    assert_eq!(it.read(|view, _| view.reads), ReadRoute::Writer);
+    assert!(it.read(|view, _| view.has_unsaved()));
+}

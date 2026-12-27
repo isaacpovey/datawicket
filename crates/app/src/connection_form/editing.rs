@@ -134,6 +134,10 @@ impl ConnectionForm {
                 self.draft.suggested_name().unwrap_or_default(),
             ),
             (&self.boxes.texts.hosts, format!("db.example.com:{port}")),
+            (
+                &self.boxes.texts.reader,
+                format!("reader.example.com:{port}"),
+            ),
             (&self.boxes.texts.tunnel_region, "The same".to_owned()),
             (&self.boxes.texts.instance, "i-0a12bc34de56f7890".to_owned()),
             (
@@ -176,7 +180,7 @@ impl ConnectionForm {
             None if self.has_saved_password() => PasswordBox::Saved,
             None => PasswordBox::Empty,
         };
-        self.gap = self.draft.gap(password);
+        self.gap = self.draft.gap(password).or_else(|| self.invalid_pair(cx));
         cx.notify();
         let Some(gap) = &self.gap else {
             return Some(self.draft.connection());

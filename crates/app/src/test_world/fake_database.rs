@@ -156,6 +156,7 @@ impl FakeEngine {
                 id: EngineId("fake".to_owned()),
                 name: "Fake",
                 logo: "postgres",
+                routing: datawicket_core::engine::Routing::Replica,
                 language: Language::Sql,
                 url_schemes: &[],
                 default_port: 1,
@@ -174,6 +175,7 @@ impl FakeEngine {
         Self {
             descriptor: EngineDescriptor {
                 id: EngineId(Self::SCRIPTS.to_owned()),
+                routing: datawicket_core::engine::Routing::ReadPreference,
                 language: Language::JavaScript,
                 returns: Returns::Documents,
                 databases: DatabaseChoice::OnePerRun { default: "test" },

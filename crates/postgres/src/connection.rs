@@ -66,6 +66,8 @@ pub(crate) struct Connection {
 /// What a run needs next to the client: the server's notices, and a way to interrupt it.
 pub(crate) struct Link {
     pub id: ServerConnectionId,
+    /// The tab may have settings or temporary objects that a reader cannot see.
+    pub session_bound: bool,
     pub notices: mpsc::Receiver<String>,
     canceller: Canceller,
     /// `None` once the socket was dropped.
@@ -135,6 +137,7 @@ impl Connector {
         let (sender, notices) = mpsc::channel(NOTICE_BUFFER);
         let mut link = Link {
             id: ServerConnectionId::generate(),
+            session_bound: false,
             notices,
             canceller: Canceller {
                 token: client.cancel_token(),

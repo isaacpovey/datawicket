@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use datawicket_core::engine::{EngineError, Prepared, RunEvent, RunRequest};
+use datawicket_core::engine::{EngineError, RoutePlan, RunEvent, RunRequest};
 use tokio::{
     sync::{mpsc, oneshot},
     task::JoinHandle,
@@ -30,7 +30,7 @@ struct Turn {
 pub(crate) enum Purpose {
     Run(FinishedPlace),
     /// Only labels what the run would do.
-    Question(oneshot::Sender<Result<Prepared, EngineError>>),
+    Question(oneshot::Sender<Result<RoutePlan, EngineError>>),
 }
 
 /// The place of a turn in the queue. The turn itself is with [`Turn::wait`], which can end it

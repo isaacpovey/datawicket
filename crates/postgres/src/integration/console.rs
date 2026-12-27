@@ -107,6 +107,7 @@ pub fn plain(server: &Server) -> ConnectRequest {
                     host: server.address().ip().to_string(),
                     port: server.port,
                 }],
+                reader: None,
                 discover_hosts: false,
                 user: Some(USER.to_owned()),
                 database: Some(USER.to_owned()),

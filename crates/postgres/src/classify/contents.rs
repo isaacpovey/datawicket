@@ -106,6 +106,7 @@ pub(crate) struct Contents {
     pub answer: Answer,
     /// Where its kind says more than the traits.
     pub names_after: Option<NamesAfter>,
+    pub sets_session: bool,
     seen: HashSet<Name>,
     /// What it does besides reading, in plain words.
     effects: Vec<String>,
@@ -124,6 +125,7 @@ impl Contents {
             execution: Execution::Runs,
             answer: Answer::TheSame,
             names_after: None,
+            sets_session: false,
             seen: HashSet::new(),
             effects: vec![],
             common_tables: vec![],

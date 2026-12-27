@@ -41,9 +41,16 @@ pub enum WorkKind {
 
 /// A test, running or done.
 pub struct Test {
+    pub endpoint: Endpoint,
     pub steps: Steps,
     /// When the last step passed that shows its time.
     pub since: Instant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Endpoint {
+    Writer,
+    Reader,
 }
 
 type Tested = Result<(), ConnectionError>;
@@ -63,33 +70,56 @@ impl ConnectionForm {
         cx.notify();
     }
 
-    pub(super) fn test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(connection) = self.finished(window, cx) else {
+    pub(super) fn test(
+        &mut self,
+        endpoint: Endpoint,
+        (window, cx): (&mut Window, &mut Context<Self>),
+    ) {
+        let Some(writer) = self.finished(window, cx) else {
             return;
+        };
+        let connection = match endpoint {
+            Endpoint::Writer => writer.clone(),
+            Endpoint::Reader => match super::routing::ReadFrom::address(&writer.target) {
+                Some(address) => writer.at_reader(address),
+                None => {
+                    let Some(reader) = self.saved_reader(cx) else {
+                        return;
+                    };
+                    reader
+                }
+            },
         };
         self.forget_test(cx);
         self.test = Some(Test {
+            endpoint,
             steps: Steps::new(&connection, self.draft.picked.engine.descriptor()),
             since: Instant::now(),
         });
         let (passed, steps) = mpsc::channel(MOST_STEPS);
-        let testing = self.run_test((connection, passed), cx);
+        let testing = self.run_test((writer, connection, passed), cx);
         self.follow_test((testing, steps), (window, cx));
     }
 
     fn run_test(
         &self,
-        (connection, passed): (Connection, mpsc::Sender<PassedStep>),
+        (writer, connection, passed): (Connection, Connection, mpsc::Sender<PassedStep>),
         cx: &Context<Self>,
     ) -> AbortOnDropHandle<Tested> {
-        let typed = secret(&self.boxes.password, cx);
-        let uses_saved = typed.is_none() && matches!(connection.sign_in, SignIn::Password);
+        // A linked reader has its own credentials. A reader address shares the writer's.
+        let is_shared = connection.id == writer.id;
+        let typed = if is_shared {
+            secret(&self.boxes.password, cx)
+        } else {
+            None
+        };
         let connections = self.services.connections.clone();
         let saved = self.services.saved.clone();
         self.services.bridge.run(async move {
-            let password = match uses_saved {
-                true => saved.password_for(&connection).await?,
-                false => typed,
+            let owner = if is_shared { &writer } else { &connection };
+            let password = match (&connection.sign_in, typed) {
+                (SignIn::Password, None) => saved.password_for(owner).await?,
+                (_, password) => password,
             };
             let test = ConnectionTest {
                 connection,
@@ -235,6 +265,9 @@ impl ConnectionForm {
         ),
         (window, cx): (&mut Window, &mut Context<Self>),
     ) {
+        let Some(endpoint) = self.test.as_ref().map(|test| test.endpoint) else {
+            return;
+        };
         // The button that was pressed goes away.
         self.test_focus.focus(window, cx);
         let working = self.services.bridge.run(work);
@@ -249,7 +282,7 @@ impl ConnectionForm {
                 form.work = None;
                 match trouble {
                     Some(trouble) => form.show_trouble(trouble, (window, cx)),
-                    None => form.test(window, cx),
+                    None => form.test(endpoint, (window, cx)),
                 }
             })
             .unwrap_or(());

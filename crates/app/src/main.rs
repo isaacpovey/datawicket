@@ -21,6 +21,7 @@ mod notifications;
 mod palette;
 mod playground;
 mod quitting;
+mod read_route;
 mod saved;
 mod saved_tabs;
 mod saved_tree;

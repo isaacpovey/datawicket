@@ -4,6 +4,7 @@ mod history;
 mod idle;
 mod left_behind;
 mod owners;
+mod pairing;
 mod runs;
 mod settings;
 mod sharing;

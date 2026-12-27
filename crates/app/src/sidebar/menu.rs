@@ -1,4 +1,4 @@
-use datawicket_core::connection::FolderId;
+use datawicket_core::connection::{ConnectionId, FolderId};
 use datawicket_store::Item;
 use gpui::{App, Context, Entity, SharedString, Window};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
@@ -35,9 +35,9 @@ pub fn context_menu(
                 .separator()
                 .item(delete)
         }
-        Some(RowKey::Item(item @ Item::Connection(_))) => {
-            let menu = menu
-                .item(act("Edit", Box::new(EditConnection)))
+        Some(RowKey::Item(item @ Item::Connection(id))) => {
+            let menu = menu.item(act("Edit", Box::new(EditConnection)));
+            let menu = edit_reader((sidebar, id), menu, cx)
                 .item(act("Rename", Box::new(Rename)))
                 .item(act("Duplicate", Box::new(Duplicate)));
             move_menu((sidebar, item), menu, (window, cx))
@@ -50,6 +50,27 @@ pub fn context_menu(
             .item(act("Open structure", Box::new(OpenStructure))),
         Some(RowKey::Note(_)) | None => add(menu),
     }
+}
+
+fn edit_reader(
+    (sidebar, writer): (&Entity<Sidebar>, ConnectionId),
+    menu: PopupMenu,
+    cx: &App,
+) -> PopupMenu {
+    let saved = sidebar.read(cx).saved(cx);
+    let reader = saved
+        .connection(writer)
+        .and_then(|writer| writer.saved.target.saved_reader())
+        .filter(|id| saved.connection(*id).is_some());
+    let Some(id) = reader else { return menu };
+    let sidebar = sidebar.clone();
+    menu.item(PopupMenuItem::new("Edit reader").on_click(move |_, _, cx| {
+        sidebar.update(cx, |_, cx| {
+            cx.emit(super::SidebarEvent::OpenForm(
+                crate::connection_form::Subject::Saved(id),
+            ));
+        });
+    }))
 }
 
 fn move_menu(

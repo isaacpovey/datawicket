@@ -51,6 +51,7 @@ pub(crate) fn parse(url: &str) -> Result<ParsedUrl, SpecError> {
         })?,
         target: Target {
             hosts: vec![host],
+            reader: None,
             discover_hosts: false,
             user: config.get_user().map(str::to_owned),
             database: config.get_dbname().map(str::to_owned),
@@ -155,6 +156,7 @@ mod tests {
                     host: "db.shop.example".to_owned(),
                     port: 6432
                 }],
+                reader: None,
                 discover_hosts: false,
                 user: Some("shop@reader".to_owned()),
                 database: Some("shop db".to_owned()),

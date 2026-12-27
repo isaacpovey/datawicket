@@ -83,6 +83,8 @@ A query returns at most 200 rows and 100 KB, and may run for 5 minutes. Each one
 
 With Read on Ask, `list_objects` and `describe_object` are refused, because there is no query for you to look at. The agent has to use `run_query`.
 
+When a Postgres writer uses a separately saved reader, tick both connections for the agent. The stricter read rule applies to the pair, even when reads fall back to the writer. The writer's rules govern changes. Editing either endpoint invalidates pending approvals for the pair.
+
 ## Approvals
 
 When something needs your approval, you see the whole query, the agent's reason, why you are asked and, where it can be worked out, how many rows match and what they will look like.

@@ -137,21 +137,30 @@ struct Place {
     is_in_a_match: bool,
 }
 
-impl<'a, F: Fn(ConnectionId) -> Option<&'a Contents>> Listing<'a, F> {
+impl<'a, F: Fn(ConnectionId) -> Option<&'a Contents>> Listing<'_, F> {
     pub fn rows(&self) -> Vec<Row> {
         let changed_outside = self.saved.changed_outside.iter().copied();
-        self.rows_in(Place {
-            folder: None,
-            depth: 0,
-            is_in_a_match: false,
-        })
-        .into_iter()
-        .chain(
-            changed_outside
-                .filter(|_| self.filter.is_empty())
-                .map(Row::ChangedOutside),
-        )
-        .collect()
+        let grouped = self.saved.sidebar_entries();
+        let saved = grouped.as_ref().unwrap_or(self.saved);
+        let listing = Listing {
+            saved,
+            contents: &self.contents,
+            collapsed: self.collapsed,
+            filter: self.filter,
+        };
+        listing
+            .rows_in(Place {
+                folder: None,
+                depth: 0,
+                is_in_a_match: false,
+            })
+            .into_iter()
+            .chain(
+                changed_outside
+                    .filter(|_| self.filter.is_empty())
+                    .map(Row::ChangedOutside),
+            )
+            .collect()
     }
 
     fn rows_in(&self, place: Place) -> Vec<Row> {
@@ -339,6 +348,31 @@ activity
             estimated_rows: None,
         };
         Contents::Listed(names.iter().map(object).collect())
+    }
+
+    #[test]
+    fn a_pair_shares_one_sidebar_row_until_unpaired() {
+        use datawicket_core::connection::{Reader, ReaderSource};
+        let mut saved = tree("shop/\n  writer\n  reader");
+        let reader = saved.connections[1].id;
+        saved.connections[0].saved.target.reader = Some(Reader {
+            source: ReaderSource::Saved(reader),
+            fallback: false,
+        });
+        let lines = |saved: &SavedTree| {
+            let rows = Listing {
+                saved,
+                collapsed: &BTreeSet::new(),
+                contents: |_| None,
+                filter: "",
+            }
+            .rows();
+            rows.iter().map(|row| line(saved, row)).collect::<Vec<_>>()
+        };
+        assert_eq!(lines(&saved), ["v shop 1", "  writer"]);
+        assert_eq!(saved.in_order().len(), 2);
+        saved.connections[0].saved.target.reader = None;
+        assert_eq!(lines(&saved), ["v shop 2", "  writer", "  reader"]);
     }
 
     #[test]

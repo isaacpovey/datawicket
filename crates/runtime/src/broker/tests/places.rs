@@ -238,3 +238,20 @@ async fn a_connection_changed_outside_the_app_ends_the_run() {
     assert!(is_changed(&soon(call).await.unwrap().unwrap()));
     assert_eq!(scene.database.sent(), ["read orders"]);
 }
+
+#[tokio::test]
+async fn editing_a_paired_reader_withdraws_the_question() {
+    let scene = Scene::with(ASK).await;
+    let reader = scene.pair_reader().await;
+    let saved = scene.world.saved();
+    let mut agent = scene.agent.clone();
+    agent.connections.insert(reader.id);
+    scene.save_agent(&agent).await;
+
+    let call = scene.start("read orders");
+    let question = scene.question().await;
+    saved.update(elsewhere(&reader).remove(0)).await.unwrap();
+    scene.decide((&question, Verdict::RunOnce)).await.ok();
+    assert!(is_changed(&soon(call).await.unwrap().unwrap()));
+    assert!(scene.database.runs().is_empty());
+}

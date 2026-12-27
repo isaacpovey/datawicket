@@ -122,6 +122,7 @@ pub fn connection(number: u128) -> Connection {
                 host: "db.example.com".into(),
                 port: 5432,
             }],
+            reader: None,
             discover_hosts: false,
             user: Some("reader".into()),
             database: Some("shop".into()),

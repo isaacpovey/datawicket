@@ -62,7 +62,10 @@ async fn a_session_with_other_settings_is_not_used() {
     let manager = &world.connections.manager;
     let claim = manager.claim(Wanted {
         asked: manager.slots.ask(key),
-        connection: edited,
+        settings: crate::connections::opening::Settings {
+            writer: edited,
+            reader: None,
+        },
     });
     assert!(matches!(claim, Claim::Opening(_)));
 }

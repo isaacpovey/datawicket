@@ -50,6 +50,11 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) const DEFAULT_DATABASE: &str = "test";
 
 pub(crate) struct MongoSession {
+    shared: Arc<Shared>,
+    reads: Option<SelectionCriteria>,
+}
+
+struct Shared {
     /// `None` once the session is closed.
     client: Mutex<Option<Client>>,
     failures: Arc<Failures>,
@@ -67,23 +72,28 @@ impl MongoSession {
         let failures = Arc::new(Failures::of(host_names(&request.connection.target)));
         let settings = prepared_settings(&request, &failures).await?;
         let deadline = Instant::now() + CONNECT_TIMEOUT;
-        let options = timeout_at(deadline, ClientOptions::parse(settings))
+        let mut options = timeout_at(deadline, ClientOptions::parse(settings))
             .await
             .or(Err(failures.unreachable()))?
             .map_err(|error| failures.explain(&error))?;
         let default_database = default_database(&request.connection.target);
+        // Keep the client's own default on the primary, including for transactions.
+        let reads = options.selection_criteria.take();
         let session = Self {
-            client: Mutex::new(Some(client(options, &failures)?)),
-            failures,
-            scripts: Scripts::on(&default_database),
-            catalog: Catalog::of(default_database),
-            pages: Semaphore::new(1),
-            counts: Semaphore::new(1),
-            closed: CancellationToken::new(),
+            reads,
+            shared: Arc::new(Shared {
+                client: Mutex::new(Some(client(options, &failures)?)),
+                failures,
+                scripts: Scripts::on(&default_database),
+                catalog: Catalog::of(default_database),
+                pages: Semaphore::new(1),
+                counts: Semaphore::new(1),
+                closed: CancellationToken::new(),
+            }),
         };
         let answer = timeout_at(deadline, session.server())
             .await
-            .unwrap_or_else(|_| Err(session.failures.unreachable()));
+            .unwrap_or_else(|_| Err(session.shared.failures.unreachable()));
         match answer {
             Ok(_) => Ok(session),
             Err(error) => {
@@ -103,7 +113,7 @@ impl MongoSession {
             .run_command(command)
             .selection_criteria(any_server)
             .await
-            .map_err(|error| self.failures.explain(&error))
+            .map_err(|error| self.shared.failures.explain(&error))
     }
 
     /// Closing the session ends every call, and so does its time limit, whatever it waits for.
@@ -112,22 +122,23 @@ impl MongoSession {
         answer: impl Future<Output = Result<T, CatalogError>>,
     ) -> Result<T, EngineError> {
         select! {
-            () = self.closed.cancelled() => Err(EngineError::Lost),
+            () = self.shared.closed.cancelled() => Err(EngineError::Lost),
             answer = timeout(TIME_LIMIT, answer) => answer
                 .unwrap_or(Err(CatalogError::TimedOut))
-                .map_err(|error| error.explain(&self.failures)),
+                .map_err(|error| error.explain(&self.shared.failures)),
         }
     }
 
     fn call(&self) -> Result<Call, EngineError> {
-        self.client().map(Call::on)
+        Ok(Call::on((self.client()?, self.reads.clone())))
     }
 
-    fn connected(&self) -> Result<Connected, EngineError> {
+    fn connected(&self, reads: Option<SelectionCriteria>) -> Result<Connected, EngineError> {
         Ok(Connected {
+            reads,
             client: self.client()?,
-            failures: Arc::clone(&self.failures),
-            closed: self.closed.clone(),
+            failures: Arc::clone(&self.shared.failures),
+            closed: self.shared.closed.clone(),
         })
     }
 
@@ -137,7 +148,10 @@ impl MongoSession {
 
     /// Nothing in here can be left half changed by a panic.
     fn slot(&self) -> MutexGuard<'_, Option<Client>> {
-        self.client.lock().unwrap_or_else(PoisonError::into_inner)
+        self.shared
+            .client
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -236,6 +250,14 @@ fn without_schema(chosen: Option<&str>) -> Result<(), EngineError> {
 
 #[async_trait]
 impl Session for MongoSession {
+    fn writer(&self) -> Option<Arc<dyn Session>> {
+        self.reads.as_ref()?;
+        Some(Arc::new(Self {
+            shared: Arc::clone(&self.shared),
+            reads: None,
+        }))
+    }
+
     async fn server(&self) -> Result<ServerInfo, EngineError> {
         let answers = async {
             let answers = Answers {
@@ -246,18 +268,21 @@ impl Session for MongoSession {
         };
         timeout(CONNECT_TIMEOUT, answers)
             .await
-            .unwrap_or_else(|_| Err(self.failures.unreachable()))
+            .unwrap_or_else(|_| Err(self.shared.failures.unreachable()))
     }
 
     async fn catalog(&self) -> Result<Vec<CatalogObject>, EngineError> {
         let call = self.call()?;
-        self.until_closed(self.catalog.list(call.reader())).await
+        self.until_closed(self.shared.catalog.list(call.reader()))
+            .await
     }
 
     async fn describe(&self, object: &ObjectRef) -> Result<ObjectDetail, EngineError> {
         let call = self.call()?;
-        self.until_closed(Box::pin(self.catalog.describe(call.reader(), object)))
-            .await
+        self.until_closed(Box::pin(
+            self.shared.catalog.describe(call.reader(), object),
+        ))
+        .await
     }
 
     async fn completion_data(
@@ -265,13 +290,13 @@ impl Session for MongoSession {
         objects: Option<&[ObjectRef]>,
     ) -> Result<CompletionData, EngineError> {
         let call = self.call()?;
-        self.until_closed(self.catalog.completion_data(call.reader(), objects))
+        self.until_closed(self.shared.catalog.completion_data(call.reader(), objects))
             .await
     }
 
     async fn definition(&self, object: &ObjectRef) -> Result<Option<String>, EngineError> {
         let call = self.call()?;
-        self.until_closed(self.catalog.definition(call.reader(), object))
+        self.until_closed(self.shared.catalog.definition(call.reader(), object))
             .await
     }
 
@@ -282,16 +307,22 @@ impl Session for MongoSession {
             gate: &ReadsOnly,
         };
         let page = async {
-            let _turn = self.pages.acquire().await.or(Err(CatalogError::Closed))?;
-            self.catalog.page(call.reader(), browsing).await
+            let _turn = self
+                .shared
+                .pages
+                .acquire()
+                .await
+                .or(Err(CatalogError::Closed))?;
+            self.shared.catalog.page(call.reader(), browsing).await
         };
         self.until_closed(page).await
     }
 
     fn browse_source(&self, request: &BrowseRequest) -> Result<String, EngineError> {
-        self.catalog
+        self.shared
+            .catalog
             .browse_source(request)
-            .map_err(|error| error.explain(&self.failures))
+            .map_err(|error| error.explain(&self.shared.failures))
     }
 
     async fn count(&self, request: &CountRequest) -> Result<u64, EngineError> {
@@ -301,14 +332,19 @@ impl Session for MongoSession {
             gate: &ReadsOnly,
         };
         let count = async {
-            let _turn = self.counts.acquire().await.or(Err(CatalogError::Closed))?;
-            self.catalog.count(call.reader(), counting).await
+            let _turn = self
+                .shared
+                .counts
+                .acquire()
+                .await
+                .or(Err(CatalogError::Closed))?;
+            self.shared.catalog.count(call.reader(), counting).await
         };
         self.until_closed(count).await
     }
 
     fn filter_source(&self, request: &FilterRequest) -> Result<String, EngineError> {
-        filter_source(request).map_err(|error| error.explain(&self.failures))
+        filter_source(request).map_err(|error| error.explain(&self.shared.failures))
     }
 
     async fn prepare(&self, request: PrepareRequest<'_>) -> Result<Prepared, EngineError> {
@@ -318,24 +354,29 @@ impl Session for MongoSession {
 
     async fn run(&self, request: RunRequest) -> Result<RunHandle, EngineError> {
         without_schema(request.schema.as_deref())?;
-        self.scripts.run(self.connected()?, request)
+        self.shared
+            .scripts
+            .run(self.connected(self.reads.clone())?, request)
     }
 
     async fn preview(&self, request: PreviewRequest) -> Result<Preview, EngineError> {
         if request.before == Before::MayChange {
             return Ok(Preview::without_rows(Matched::DependsOnEarlier));
         }
-        self.scripts.preview(self.connected()?, request).await
+        self.shared
+            .scripts
+            .preview(self.connected(None)?, request)
+            .await
     }
 
     fn plan_edits(&self, edits: &[RowEdit]) -> Result<Vec<PlannedEdit>, EngineError> {
-        plan(edits, self.scripts.default_database())
+        plan(edits, self.shared.scripts.default_database())
     }
 
     async fn apply_edits(&self, request: EditRequest) -> Result<(), EngineError> {
         let saving = Saving {
-            connected: self.connected()?,
-            default_database: self.scripts.default_database().to_owned(),
+            connected: self.connected(None)?,
+            default_database: self.shared.scripts.default_database().to_owned(),
         };
         saving.save(request).await
     }
@@ -344,10 +385,10 @@ impl Session for MongoSession {
     async fn close_tab(&self, _tab: TabId) {}
 
     async fn close(&self) {
-        self.closed.cancel();
-        self.pages.close();
-        self.counts.close();
-        self.catalog.forget_samples();
+        self.shared.closed.cancel();
+        self.shared.pages.close();
+        self.shared.counts.close();
+        self.shared.catalog.forget_samples();
         let client = self.slot().take();
         if let Some(client) = client {
             // Only a shutdown stops all background work at once. After a drop, some of it still
@@ -403,15 +444,18 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn the_time_limit_covers_the_wait_for_a_turn() {
         let session = MongoSession {
-            client: Mutex::new(Client::with_options(ClientOptions::default()).ok()),
-            failures: Arc::new(Failures::of("localhost".to_owned())),
-            catalog: Catalog::of("activity".to_owned()),
-            pages: Semaphore::new(1),
-            counts: Semaphore::new(1),
-            scripts: Scripts::on("activity"),
-            closed: CancellationToken::new(),
+            reads: None,
+            shared: Arc::new(Shared {
+                client: Mutex::new(Client::with_options(ClientOptions::default()).ok()),
+                failures: Arc::new(Failures::of("localhost".to_owned())),
+                catalog: Catalog::of("activity".to_owned()),
+                pages: Semaphore::new(1),
+                counts: Semaphore::new(1),
+                scripts: Scripts::on("activity"),
+                closed: CancellationToken::new(),
+            }),
         };
-        let _turn = session.pages.acquire().await.unwrap();
+        let _turn = session.shared.pages.acquire().await.unwrap();
         let request = BrowseRequest {
             object: ObjectRef {
                 kind: ObjectKind::Collection,

@@ -41,6 +41,7 @@ pub enum AgentAccess {
 pub(super) struct Standing {
     rights: Rights,
     connection: ConnectionId,
+    reader: Option<ConnectionId>,
     grants: Vec<TemporaryGrant>,
 }
 
@@ -113,11 +114,24 @@ impl Desk {
     /// What decides about a request at this moment. Every look at one goes through here, because
     /// it holds only for the connection as it was when the agent asked.
     pub(super) async fn current(&self, request: &StoredRequest) -> Result<Standing, Failure> {
-        let standing = self.standing(request.agent, request.connection.id).await?;
+        let rights = self.rights(request.agent).await?;
+        let pair = (
+            request.connection.id,
+            request.connection.target.saved_reader(),
+        );
+        let standing = self.for_pair(rights, pair).await?;
         if standing.agent().is_ok() {
-            self.still_same(&request.connection).await?;
+            self.still_same_pair(request).await?;
         }
         Ok(standing)
+    }
+
+    pub(super) async fn still_same_pair(&self, request: &StoredRequest) -> Result<(), Failure> {
+        self.still_same(&request.connection).await?;
+        if let Some(reader) = &request.reader {
+            self.still_same(reader).await?;
+        }
+        Ok(())
     }
 
     pub(super) async fn still_same(&self, before: &Connection) -> Result<(), Failure> {
@@ -142,10 +156,24 @@ impl Desk {
         connection: ConnectionId,
     ) -> Result<Standing, StoreError> {
         let rights = self.rights(agent).await?;
+        let reader = if rights.agent(connection).is_ok() {
+            self.saved.load(connection).await?.target.saved_reader()
+        } else {
+            None
+        };
+        self.for_pair(rights, (connection, reader)).await
+    }
+
+    async fn for_pair(
+        &self,
+        rights: Rights,
+        (connection, reader): (ConnectionId, Option<ConnectionId>),
+    ) -> Result<Standing, StoreError> {
         let grants = self.agents.load_temporary_grants().await?;
         Ok(Standing {
             rights,
             connection,
+            reader,
             grants: grants.into_iter().filter_map(trusted).collect(),
         })
     }
@@ -185,7 +213,23 @@ impl Rights {
         Ok(agent)
     }
 
-    pub(super) fn levels(&self, connection: ConnectionId) -> Levels {
+    pub(super) fn visible(&self, connection: &Connection) -> bool {
+        self.agent(connection.id).is_ok()
+            && connection
+                .target
+                .saved_reader()
+                .is_none_or(|id| self.agent(id).is_ok())
+    }
+
+    pub(super) fn levels(&self, connection: &Connection) -> Levels {
+        let mut levels = self.level_of(connection.id);
+        if let Some(id) = connection.target.saved_reader() {
+            levels.read = levels.read.max(self.level_of(id).read);
+        }
+        levels
+    }
+
+    fn level_of(&self, connection: ConnectionId) -> Levels {
         let mut levels = self.levels.iter();
         let levels = levels.find(|levels| levels.connection == connection);
         levels.map_or(UNTRUSTED_LEVELS, |saved| saved.levels)
@@ -195,7 +239,11 @@ impl Rights {
 impl Standing {
     /// The agent, if it may see the connection at all.
     pub(super) fn agent(&self) -> Result<&Agent, DenyReason> {
-        self.rights.agent(self.connection)
+        let agent = self.rights.agent(self.connection)?;
+        if let Some(reader) = self.reader {
+            self.rights.agent(reader)?;
+        }
+        Ok(agent)
     }
 
     pub(super) fn judge(
@@ -207,15 +255,32 @@ impl Standing {
             Ok(agent) => agent,
             Err(reason) => return Judgement::Deny(reason),
         };
-        let Decision { effect, reason } = rules.decide(&Request {
+        let mut decision = rules.decide(&Request {
             agent: agent.id,
             visible: &agent.connections,
             connection: self.connection,
-            levels: self.rights.levels(self.connection),
+            levels: self.rights.level_of(self.connection),
             grants: &self.grants,
             operation,
             now,
         });
+        if let Some(reader) = self.reader
+            && operation.risk == datawicket_core::operation::Risk::Read
+        {
+            let read = rules.decide(&Request {
+                agent: agent.id,
+                visible: &agent.connections,
+                connection: reader,
+                levels: self.rights.level_of(reader),
+                grants: &self.grants,
+                operation,
+                now,
+            });
+            if read.effect > decision.effect {
+                decision = read;
+            }
+        }
+        let Decision { effect, reason } = decision;
         match effect {
             Effect::Allow => Judgement::Allow,
             Effect::Ask => Judgement::Ask(reason),

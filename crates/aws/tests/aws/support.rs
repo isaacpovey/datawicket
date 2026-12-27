@@ -111,6 +111,7 @@ pub fn credentials_for(profiles: &AwsProfiles, profile: &str) -> AwsCredentials 
                 host: "shop.abc.us-east-1.rds.amazonaws.com".into(),
                 port: 5432,
             }],
+            reader: None,
             discover_hosts: false,
             user: Some("reader".into()),
             database: None,
