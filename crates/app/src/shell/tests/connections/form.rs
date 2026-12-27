@@ -11,7 +11,7 @@ const URL: &str = "postgres://app:hunter2@localhost/shop";
 const PASSWORD: &str = "hunter2";
 
 /// How often Tab goes from the URL to the button that tests, past each choice.
-const TO_TEST: usize = 16;
+const TO_TEST: usize = 17;
 
 impl Opened<'_> {
     fn paste(&mut self, text: &str) {
