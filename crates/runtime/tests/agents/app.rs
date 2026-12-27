@@ -101,6 +101,17 @@ pub struct App {
     _folder: TempDir,
 }
 
+async fn open_store(home: &Path) -> (Store, Arc<MemorySecrets>) {
+    let secrets = Arc::new(MemorySecrets::default());
+    let store = Store::open(OpenStore {
+        path: home.join("datawicket.db"),
+        sealer: Arc::new(KeychainSealer::load(secrets.as_ref()).await.unwrap()),
+    })
+    .await
+    .unwrap();
+    (store, secrets)
+}
+
 impl App {
     pub async fn new(
         (engine, server, environment): (Arc<dyn Engine>, &Server, Environment),
@@ -114,13 +125,7 @@ impl App {
     ) -> Self {
         let folder = TempDir::new().unwrap();
         let home = folder.path();
-        let secrets = Arc::new(MemorySecrets::default());
-        let store = Store::open(OpenStore {
-            path: home.join("datawicket.db"),
-            sealer: Arc::new(KeychainSealer::load(secrets.as_ref()).await.unwrap()),
-        })
-        .await
-        .unwrap();
+        let (store, secrets) = open_store(home).await;
         let connection = connection((&*engine, server, environment), reader);
         let id = connection.id;
         let password = SavedPassword {
@@ -228,13 +233,13 @@ impl App {
         self.agents.delete(self.agent).await.unwrap();
     }
 
-    /// The person's own session on the same connection.
     pub async fn lock_writes(&self) {
         let mut connection = self.saved.load(self.connection).await.unwrap();
         connection.read_only = true;
         self.saved.update(connection).await.unwrap();
     }
 
+    /// The person's own session on the same connection.
     pub async fn person(&self) -> Arc<dyn Session> {
         let key = SessionKey {
             connection: self.connection,
