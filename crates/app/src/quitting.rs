@@ -209,8 +209,8 @@ mod tests {
             written.send(()).unwrap();
             Ok(())
         };
-        let (_console, cx) = run((&world, "linger"), save, cx);
-        wait_until(cx, |_| world.database.sources() == ["linger"]);
+        let (_console, cx) = run((&world, "dawdle"), save, cx);
+        wait_until(cx, |_| world.database.sources() == ["dawdle"]);
         world.database.is_slow.send_replace(true);
         let database = Arc::clone(&world.database);
         let server = thread::spawn(move || {
