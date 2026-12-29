@@ -1,10 +1,10 @@
-<img src="docs/plan/icon/icon.svg" width="96" alt="">
+<img src="packaging/icon/icon.svg" width="96" alt="">
 
 # DataWicket
 
 A macOS client for Postgres and MongoDB. AI agents such as Claude Code, Codex and Cursor can use your databases through it, and you decide what they may run. Written in Rust with [GPUI](https://www.gpui.rs).
 
-There is no release yet. You can [build it from source](#build-it) today.
+[Download for macOS](https://github.com/isaacpovey/datawicket/releases/latest) · [Build from source](#build-it)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/sql-console-dark.png">
@@ -29,7 +29,7 @@ An agent asks to change data, and you see the statement, the number of rows and 
 
 Needs macOS 13 or later, on Apple Silicon or Intel.
 
-Once there is a release, it will be on the [releases page](https://github.com/isaacpovey/datawicket/releases) as a disk image: open it and drag DataWicket to Applications. There will be a Homebrew cask too, and this section will say how to install it.
+Download the `.dmg` from the [latest release](https://github.com/isaacpovey/datawicket/releases/latest). Open it and drag DataWicket to Applications.
 
 DataWicket does not update itself. It asks GitHub at most once a day whether there is a newer version, and shows a line in the sidebar if there is. GitHub sees your IP address, the name DataWicket and its version, and nothing else is sent.
 
@@ -78,7 +78,7 @@ Replicas can lag. After a grid edit, DataWicket checks conflicts and reloads sav
 - Any agent that can start an MCP server as a command. Each one sees only the connections you tick.
 - For each connection you set reading, changing data and high risk changes to allow, ask or deny. [How that works](docs/connecting-agents.md), and [what it does not protect you from](docs/security.md).
 
-**Not in version 1**
+**Outside the current scope**
 - Windows, Linux and other databases.
 - Password managers, sync between computers, teams and plugins.
 - Charts, dashboards, schema migrations and import.
@@ -120,7 +120,7 @@ docker compose -f docker/compose.yaml up --wait postgres-18 mongo-8
 - [Connecting agents](docs/connecting-agents.md)
 - [Security](docs/security.md), and [how to report a hole](SECURITY.md)
 - [Contributing](CONTRIBUTING.md), and [how to add a database type](docs/new-database.md)
-- [The plan](docs/plan/README.md): product, architecture and tasks
+- [Contributors](CONTRIBUTORS.md) · [GitHub Issues](https://github.com/isaacpovey/datawicket/issues)
 
 ## Licence
 

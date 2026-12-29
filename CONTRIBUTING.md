@@ -1,8 +1,10 @@
 # Contributing
 
-Bugs and ideas go into the [issues](https://github.com/isaacpovey/datawicket/issues), security holes [do not](SECURITY.md). Before you write more than a small fix, say so in an issue, so that nobody does the work twice.
+We track all work in [GitHub Issues](https://github.com/isaacpovey/datawicket/issues). Search for an existing issue before opening one. Describe the problem, the expected behaviour and how to verify the fix. Keep scope changes and progress on the issue.
 
-[AGENTS.md](AGENTS.md) holds the rules for all code here, whether a person or an agent writes it, and the steps for a pull request. [The plan](docs/plan/README.md) says what each part is for.
+Report security vulnerabilities [privately](SECURITY.md).
+
+Read the [project rules](AGENTS.md) and [architecture](docs/architecture.md) before you start. Use one pull request per issue and include `Closes #123` with the issue number in the description.
 
 ## Build and test
 

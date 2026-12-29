@@ -1,6 +1,6 @@
 # Rules
 
-For everyone who writes code here, people and agents. The plan is in [docs/plan](docs/plan/README.md). Work is tracked in [GitHub issues](https://github.com/isaacpovey/datawicket/issues).
+These rules apply to people and agents. [GitHub Issues](https://github.com/isaacpovey/datawicket/issues) is the only ticket tracker for DataWicket. Keep requirements, acceptance criteria and progress on the issue. Report vulnerabilities [privately](SECURITY.md).
 
 DataWicket holds production credentials and decides what AI agents may run. When two rules pull apart: **security, then correctness, then readability, then performance**, except on the hot paths listed below, where performance has a budget.
 
@@ -89,7 +89,7 @@ Name every variant when matching on `Risk`, `Effect`, `Trait` or any other enum 
 ## Modules
 
 - A crate or module does one thing, hides how, and exposes as little as possible. Default to private, then `pub(crate)`.
-- Dependencies between crates follow the table in [01-architecture.md](docs/plan/01-architecture.md). `core` and `access` do no I/O. `runtime` never depends on GPUI.
+- Dependencies between crates follow the table in [the architecture guide](docs/architecture.md#crates). `core` and `access` do no I/O. `runtime` never depends on GPUI.
 - UI code never branches on an engine id. Agents get no special path inside an engine.
 - Split a file by what the code does when it nears 500 lines.
 - One shared `const` for a value used in more than one file.
@@ -97,9 +97,9 @@ Name every variant when matching on `Risk`, `Effect`, `Trait` or any other enum 
 
 ## Security
 
-Read [02-security.md](docs/plan/02-security.md) before touching access, identity, approvals, secrets or statement labelling.
+Read [the security design](docs/security-design.md) before touching access, identity, approvals, secrets or statement labelling.
 
-- Every operation passes `Gate::admit` right before it is sent, including internal ones made for an agent. The one exception is a fixed command, as defined in `02-security.md`.
+- Every operation passes `Gate::admit` right before it is sent, including internal ones made for an agent. The one exception is a fixed command, as defined in [Fixed commands](docs/security-design.md#fixed-commands).
 - When unsure how risky an operation is, label it higher. When a check cannot finish, refuse.
 - Values go in as bound parameters. Quote identifiers with the engine's own function. Never build SQL from strings that came from outside.
 - Secrets are `SecretString` from the moment they are read. Never derive `Debug` or `Serialize` on a type that exposes one.
@@ -110,7 +110,16 @@ Read [02-security.md](docs/plan/02-security.md) before touching access, identity
 
 ## Performance
 
-Budgets are in [00-product.md](docs/plan/00-product.md). Hot paths: typing, completion, grid scrolling, decoding rows, streaming results.
+Hot paths include typing, completion, grid scrolling, decoding rows and streaming results. Measure these targets in a release build.
+
+| | Target |
+|---|---|
+| Cold start to a usable window | under 1 s |
+| Typing in a 5,000-line file | no dropped frames at 120 Hz |
+| Completion popup | under 50 ms after a keystroke |
+| Scrolling 100,000 rows | no dropped frames |
+| Background app, no windows | under 150 MB, 0% CPU when idle |
+| Agent read on an Allow connection | under 100 ms on top of the query |
 
 - Nothing blocks the UI thread: no I/O, no parsing of a whole file, no waiting on a lock.
 - Rendering costs what is on screen, not what is loaded.
@@ -129,7 +138,7 @@ The code says what. Comment only to say why, when the reason would surprise a go
 - Assert on values and error variants, never message text.
 - Pure logic gets table tests. Statement labelling is one table: source in, risk and traits out. Every labelling bug adds a row.
 - Database tests use real servers through `testcontainers`, behind the `integration` feature, with a memory limit on each container. Postgres 14 and 18, MongoDB 6 and 8.
-- UI decisions sit in plain structs with unit tests. Check rendering by eye against the mock-up.
+- UI decisions sit in plain structs with unit tests. Check visible changes in light and dark modes.
 - Run the tests for what you changed. CI runs everything.
 
 ## Before you open a PR
@@ -148,7 +157,7 @@ MongoDB scripts run in a program of their own, which `cargo run` and the tests o
 2. Commit, then run the `datawicket-review` skill and fix what it finds. A model from a different vendor reviews the work: Astra 6.3 for Claude's, Opus 5.6 for Astra's.
 3. End commits with `Co-Authored-By` naming the model that wrote them, so the reviewer can be chosen.
 4. One issue, one PR. Branch `t05-postgres-run`, and `Closes #5` in the description.
-5. Say what changed, how you checked it, and what you corrected in the plan. Add dark and light screenshots for anything visible.
+5. Say what changed and how you checked it. Record any scope changes on the GitHub issue. Add dark and light screenshots for anything visible.
 6. Never commit real host names, credentials or customer data. Use the `shop` and `activity` examples.
 
 ## Licence

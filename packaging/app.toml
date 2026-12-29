@@ -11,4 +11,4 @@ category = "public.app-category.developer-tools"
 copyright = "Copyright © 2026 The DataWicket authors. GPL-3.0-or-later."
 # macOS shows it when a database on the local network is first reached.
 local_network_reason = "DataWicket connects to the databases you add, which can be on your local network."
-icon = "docs/plan/icon/icon.svg"
+icon = "packaging/icon/icon.svg"

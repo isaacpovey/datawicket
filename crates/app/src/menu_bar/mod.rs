@@ -30,7 +30,7 @@ use crate::{
     shell::Page,
 };
 
-const GLYPH: &[u8] = include_bytes!("../../../../docs/plan/icon/glyph.svg");
+const GLYPH: &[u8] = include_bytes!("../../../../packaging/icon/glyph.svg");
 /// Turns the 24 px drawing into 36 px once GPUI has doubled it: 18 points on a Retina screen.
 const GLYPH_SCALE: f32 = 0.75;
 

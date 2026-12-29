@@ -13,7 +13,7 @@ pub const FIELD_RADIUS: Pixels = px(7.);
 static DARK: LazyLock<Tokens> = LazyLock::new(Tokens::dark);
 static LIGHT: LazyLock<Tokens> = LazyLock::new(Tokens::light);
 
-/// The table in `docs/plan/03-ui.md`. The only place colours are written down.
+/// Shared colours for the light and dark themes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tokens {
     pub background: Hsla,

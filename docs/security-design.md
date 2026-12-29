@@ -1,4 +1,4 @@
-# Security
+# Security design
 
 ## What we protect against
 
@@ -15,15 +15,6 @@
 Not covered: malware already running as you. It could drive a signed agent, or read an agent's own files. macOS gives an unsandboxed app no real defence against that, so we do not claim one.
 
 ## Agent identity
-
-### Options compared
-
-| | Can it be copied? | Proves who is asking? | Reconnecting | Verdict |
-|---|---|---|---|---|
-| `--client-id` flag (dbflux) | Yes | No | Never | No |
-| Token in the MCP config | Yes | No | Never | No |
-| OAuth on localhost | Yes, tokens sit in the agent's files | No, the client names itself | Token refresh and browser trips | No. The MCP spec also requires HTTPS for OAuth endpoints and says stdio servers should not use it |
-| Socket plus code signature | Nothing to copy | Yes, checked by macOS | Never, survives agent updates | **Chosen** |
 
 ### How it works
 
@@ -97,7 +88,7 @@ Each cell is a setting the user can change at any time, on any connection, inclu
 - **Allow changes for 1 hour**: one agent, one connection, never High risk, and never past a Deny. It covers everything up to Change data, so also reads where Read is set to Ask. The button then says "Allow reads and changes". With a separately saved reader, the button and the Agents page name the writer. They include reads only if the writer asks for reads and the reader already allows them. A writer grant never overrides the reader’s rules. Ends when the app quits, when anything about the connection but its place in the sidebar changes, when its levels change, when the agent is blocked or loses the connection, and when all agents are paused. It does not come back after a pause.
 - With several operations in one request, the strictest result applies to all of it.
 
-The code is [`crates/access`](../../crates/access): a list of small rules, first answer wins, then the connection's level. The UI stays a table of three choices however many rules are added.
+The code is [`crates/access`](../crates/access): a list of small rules, first answer wins, then the connection's level. The UI stays a table of three choices however many rules are added.
 
 ### Fixed commands
 
@@ -152,7 +143,7 @@ Reading a view that says `for update` is a Change. Nothing is cached. Each state
 
 The question on production is labelled in the session that the run will use, so a `set role`, a `set search_path` or a temporary view from an earlier run counts. The run then has to use that same server connection. If it is gone by the time the person agrees, nothing runs. Names in a later statement of the same source can stand for something else once an earlier one ran. So everything that needs a lookup is High after a change of the search path, the role or the schema, after `discard`, `set_config`, `do`, `call` or `execute`, after a statement that is not understood, and in an open transaction also after a statement that ends it or goes back in it. **Known limit:** a function that changes the search path by itself is not noticed. When a label cannot be worked out there, such as in a failed transaction, nothing runs. An agent's request is labelled on a connection of its own, because its run gets a tab in which nothing ran before.
 
-The caller asks for a read-only run (`read_only: true`). The broker (T23) must do that for every Read. The server then catches most mistakes here. The label alone does not make a run read-only. Statements go one at a time through the extended protocol, so one string can never smuggle in a second statement. `set` and `commit` are High because they could end the read-only transaction.
+The caller asks for a read-only run (`read_only: true`). The broker must do that for every Read. The server then catches most mistakes here. The label alone does not make a run read-only. Statements go one at a time through the extended protocol, so one string can never smuggle in a second statement. `set` and `commit` are High because they could end the read-only transaction.
 
 What a label cannot tell:
 
@@ -252,8 +243,6 @@ A MongoDB script runs in its own program, `datawicket-script`, and the app treat
 - **Known limit: the pause is not sealed.** Someone who can edit the file can end it. The other settings are not sealed either. One holds what the app knows about updates, so someone could hide a new version. The agents, their connections and the levels stay sealed, so that gives nobody more than they had before the pause.
 
 ### Notifications
-
-Checked in T08 on macOS 27.3 with a minimal app bundle and `cx.show_system_notification`:
 
 - An ad hoc signature is enough. No Developer ID is needed.
 - The bundle must have a bundle id and sit outside the temp folders. In a temp folder macOS refuses without asking. A bare binary from `cargo run` sends nothing, and GPUI only logs it.

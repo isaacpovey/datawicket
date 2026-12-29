@@ -7,5 +7,3 @@
 *.p12
 *.p8
 .claude/settings.local.json
-# The plan's own small workspaces. The app's lock file is committed.
-/docs/**/Cargo.lock

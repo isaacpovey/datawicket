@@ -2,7 +2,7 @@
 
 A database type is one crate that implements two traits, `Engine` and `Session`, from [`crates/core/src/engine.rs`](../crates/core/src/engine.rs). The app, the approvals and the agents work through these and do not know which engine they talk to. Exceptions are [listed below](#what-is-written-for-postgres-or-mongodb).
 
-Open an issue before you start, so that we can agree on the scope. Read the [architecture](plan/01-architecture.md) and the part of [02-security.md](plan/02-security.md) about labels and fixed commands.
+Open a [GitHub issue](https://github.com/isaacpovey/datawicket/issues) before you start, so that we can agree on the scope. Read the [architecture](architecture.md) and the part of [the security design](security-design.md) about labels and fixed commands.
 
 ## Steps
 
@@ -11,7 +11,7 @@ Open an issue before you start, so that we can agree on the scope. Read the [arc
 3. Label every operation, with a table of tests.
 4. Add the logo: a file in `crates/ui/assets/logos`, a colour, and a variant of `Logo` in [`crates/ui/src/icon.rs`](../crates/ui/src/icon.rs).
 5. Add the crate to `Cargo.toml` and `crates/app/Cargo.toml`, and the engine to `engines()` in [`crates/app/src/connections.rs`](../crates/app/src/connections.rs). A test there fails if the logo is missing.
-6. Add the crate to the table in [01-architecture.md](plan/01-architecture.md#crates) and to the integration tests in [`ci.yml`](../.github/workflows/ci.yml).
+6. Add the crate to the table in [architecture.md](architecture.md#crates) and to the integration tests in [`ci.yml`](../.github/workflows/ci.yml).
 7. Run `packaging/licences.sh`, because the list of dependencies has changed.
 
 ## `Engine`
@@ -42,7 +42,7 @@ One session belongs to one owner: you, or one agent. Runs in the same tab share 
 
 ### Rules for `run`
 
-- Call `gate.admit(&operation)` right before you send each operation. If it refuses, send nothing more. Only [fixed commands](plan/02-security.md#fixed-commands) may skip this.
+- Call `gate.admit(&operation)` right before you send each operation. If it refuses, send nothing more. Only [fixed commands](security-design.md#fixed-commands) may skip this.
 - Send `RunEvent::Started` after an operation is admitted and before you ask about the next. `RunEvent::Finished` is always the last event, also after an error.
 - When `read_only` is set, let the server enforce it if it can. If it cannot, refuse everything above `Risk::Read` yourself.
 - Stop at the limits for rows, bytes and time, and when `cancel` fires. Stop the work on the server too, not only the waiting.

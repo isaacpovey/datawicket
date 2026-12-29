@@ -14,7 +14,7 @@ This skill reports. Do not edit code, post comments or approve unless the user a
 ## 1. Set up
 
 1. Fix the commit. Work must be committed, so every reviewer sees the same code. For a PR, use `gh pr view <n> --json title,body,headRefOid,files,commits,statusCheckRollup`.
-2. Read `AGENTS.md`, the linked issue and its task file in `docs/plan/tasks/`. If there is no issue, judge scope from the branch name and commits, and say so in the report.
+2. Read `AGENTS.md`, the linked GitHub issue and its acceptance criteria. If there is no issue, judge scope from the branch name and commits, and say so in the report.
 3. Run the gates once, so reviewers need not.
    - Local branch: from the workspace root, run `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`, and tests for the changed crates.
    - PR: read the CI results. Do not check out or run code from someone you do not know.
@@ -46,7 +46,7 @@ With two main reviewers, one takes Security and Correctness, the other Performan
 
 Light checks only answer questions with a checkable answer:
 
-- Is each "Done when" line and requirement met, and where?
+- Is each acceptance criterion on the issue met, and where?
 - Does any new function, type or constant already exist in the repo or a dependency?
 - Which comments, names or unused items break the No slop rules?
 - Which changed behaviours have no test that would fail?
@@ -59,7 +59,7 @@ Start all agents at once, each in its own copy: `git worktree add --detach <temp
 
 ```
 You are a reviewer. Follow .claude/skills/datawicket-review/reviewer.md.
-Commit <sha>, base <sha>. Issue: <link or none>. Task file: <path or none>.
+Commit <sha>, base <sha>. Issue: <link or none>.
 Your passes: <passes, or the light questions>.
 Gate results: <what ran and how it ended>.
 ```

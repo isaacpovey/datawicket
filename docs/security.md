@@ -1,6 +1,6 @@
 # Security
 
-What DataWicket protects you from, how, and where that ends. This is about version 1 on macOS. The design, with every rule and exception, is in [02-security.md](plan/02-security.md).
+This guide describes what DataWicket protects on macOS and where that protection ends. For implementation details, see the [security design](security-design.md).
 
 To report a hole, see [SECURITY.md](../SECURITY.md).
 
