@@ -26,6 +26,8 @@ pub(crate) struct Program {
     /// Absolute, so that what runs is what was shown.
     path: PathBuf,
     home: PathBuf,
+    /// The folder it uses instead of the one in `home`, and the variable that says so.
+    folder: Option<(&'static str, PathBuf)>,
 }
 
 struct Ended {
@@ -46,17 +48,32 @@ impl Program {
         Ok(Self {
             path: path.ok_or_else(|| InstallError::NotFound(program.to_owned()))?,
             home: install.home.clone(),
+            folder: None,
         })
+    }
+
+    pub(crate) fn with(self, (variable, folder): (&'static str, &Path)) -> Self {
+        Self {
+            folder: Some((variable, folder.to_owned())),
+            ..self
+        }
     }
 
     /// As it would be typed.
     pub(crate) fn typed(&self, arguments: &[String]) -> Result<String, InstallError> {
-        let not_text = || InstallError::Path(self.path.clone());
-        let path = self.path.to_str().ok_or_else(not_text)?;
-        let words = [path]
-            .into_iter()
-            .chain(arguments.iter().map(String::as_str));
-        shlex::try_join(words).or(Err(not_text()))
+        let as_text = |path: &Path| {
+            let text = path.to_str().map(str::to_owned);
+            text.ok_or_else(|| InstallError::Path(path.to_owned()))
+        };
+        let folder = match &self.folder {
+            Some((variable, folder)) => {
+                vec!["env".to_owned(), format!("{variable}={}", as_text(folder)?)]
+            }
+            None => vec![],
+        };
+        let words = [folder, vec![as_text(&self.path)?], arguments.to_vec()].concat();
+        shlex::try_join(words.iter().map(String::as_str))
+            .or(Err(InstallError::Path(self.path.clone())))
     }
 
     /// Installed with npm, these programs are scripts that look for the `node` next to them. An
@@ -88,6 +105,11 @@ impl Program {
         let mut child = command
             .args(arguments)
             .env("HOME", &self.home)
+            .envs(
+                self.folder
+                    .iter()
+                    .map(|(variable, folder)| (variable, folder)),
+            )
             .env("PATH", self.folders()?)
             .stdin(Stdio::null())
             .stdout(Stdio::null())

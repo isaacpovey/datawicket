@@ -126,7 +126,7 @@ impl Earlier {
         let agent = access.and_then(|access| access.agent(self.approval.agent));
         match agent {
             Some(agent) => name_of((&agent.identity, &agent.name)),
-            None => "An agent that is not connected any more".into(),
+            None => "An unknown agent".into(),
         }
     }
 

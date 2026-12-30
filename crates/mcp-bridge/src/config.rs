@@ -2,6 +2,7 @@
 
 use std::{fs, io, path::Path};
 
+use datawicket_link::BRIDGE_NAME;
 use jsonc_parser::{
     ParseOptions,
     cst::{CstNode, CstObject, CstObjectProp, CstRootNode},
@@ -11,6 +12,22 @@ use jsonc_parser::{
 use crate::{InstallError, SERVER_NAME, file_error};
 
 pub(crate) const SERVERS: &str = "mcpServers";
+
+/// Claude Code keeps its history in the same file.
+const LARGEST_FILE: u64 = 256 * 1024 * 1024;
+
+const STRICT: ParseOptions = ParseOptions {
+    allow_comments: false,
+    allow_loose_object_property_names: false,
+    allow_trailing_commas: false,
+    allow_missing_commas: false,
+    allow_single_quoted_strings: false,
+    allow_hexadecimal_numbers: false,
+    allow_unary_plus_numbers: false,
+    allow_bare_decimal_point_numbers: false,
+    allow_non_finite_numbers: false,
+    allow_extended_string_escapes: false,
+};
 
 #[derive(Debug)]
 pub(crate) enum ConfigError {
@@ -43,7 +60,14 @@ impl ConfigError {
 
 /// `None` when there is no file.
 pub(crate) fn read_file(file: &Path) -> Result<Option<String>, InstallError> {
-    match fs::read_to_string(file) {
+    let read = file.metadata().and_then(|found| {
+        // Opening a pipe can wait forever.
+        match found.is_file() && found.len() <= LARGEST_FILE {
+            true => fs::read_to_string(file),
+            false => Err(io::ErrorKind::InvalidData.into()),
+        }
+    });
+    match read {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         read => read.map(Some).map_err(file_error(file)),
     }
@@ -99,22 +123,28 @@ pub(crate) fn means_the_same((one, other): (&str, &str)) -> bool {
     value(one).is_some_and(|one| Some(one) == value(other))
 }
 
-/// Whether it gives its server something that can be a secret.
-pub(crate) fn can_hold_keys(entry: &str) -> bool {
-    let entry = read(entry).ok().and_then(|entry| entry.object_value());
-    entry.is_none_or(|entry| {
-        entry.properties().iter().any(|member| {
-            let name = member.decoded_name();
-            let is_empty = member
-                .object_value()
-                .is_some_and(|it| it.properties().is_empty());
-            matches!(name.as_deref(), Some("env" | "headers")) && !is_empty
-        })
+/// Whether it starts another copy of this program and says nothing else, so that it holds no key.
+pub(crate) fn is_another_copy(entry: &str) -> bool {
+    // A comment can hold one too.
+    if parse_to_value(entry, &STRICT).is_err() {
+        return false;
+    }
+    let Some(entry) = read(entry).ok().and_then(|entry| entry.object_value()) else {
+        return false;
+    };
+    let command = member((&entry, "command")).ok().flatten();
+    let command = command.and_then(|it| it.value()?.as_string_lit()?.decoded_value().ok());
+    command.is_some_and(|command| {
+        let path = Path::new(&command);
+        path.is_absolute()
+            && path.is_file()
+            && path.file_name() == Some(BRIDGE_NAME.as_ref())
+            && is_only((&entry, &command))
     })
 }
 
-/// Claude Code writes down more than it is told to, without a meaning.
-fn is_only((entry, bridge): (&CstObject, &str)) -> bool {
+/// Claude Code and T3 Code write down more than they are told to, without a meaning.
+pub(crate) fn is_only((entry, bridge): (&CstObject, &str)) -> bool {
     let has_no_meaning = |member: &CstObjectProp| {
         let Some(value) = member.value() else {
             return false;
@@ -122,10 +152,9 @@ fn is_only((entry, bridge): (&CstObject, &str)) -> bool {
         match member.decoded_name().as_deref() {
             Some("command") => is_text((&value, bridge)),
             Some("type") => is_text((&value, "stdio")),
-            Some("args") => value.as_array().is_some_and(|it| it.elements().is_empty()),
-            Some("env") => value
-                .as_object()
-                .is_some_and(|it| it.properties().is_empty()),
+            Some("args") => is_empty_list(&value),
+            // A list in T3 Code.
+            Some("env") => is_empty(&value),
             Some(_) | None => false,
         }
     };
@@ -134,6 +163,16 @@ fn is_only((entry, bridge): (&CstObject, &str)) -> bool {
         && members
             .iter()
             .any(|member| member.decoded_name().as_deref() == Some("command"))
+}
+
+fn is_empty(value: &CstNode) -> bool {
+    let object = value.as_object();
+    object.is_some_and(|it| it.properties().is_empty()) || is_empty_list(value)
+}
+
+fn is_empty_list(value: &CstNode) -> bool {
+    let list = value.as_array();
+    list.is_some_and(|it| it.elements().is_empty())
 }
 
 fn is_text((value, expected): (&CstNode, &str)) -> bool {

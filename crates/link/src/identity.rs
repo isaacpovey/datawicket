@@ -20,9 +20,10 @@ pub const BRIDGE_NAME: &str = "datawicket-mcp";
 const MOST_SHELLS: usize = 8;
 const MOST_ANCESTORS: usize = 32;
 
-const FRIENDLY_NAMES: [(&str, &str, &str); 2] = [
+const FRIENDLY_NAMES: [(&str, &str, &str); 3] = [
     ("Q6L2SF6YDW", "com.anthropic.claude-code", "Claude Code"),
     ("2DC432GLL2", "codex", "Codex"),
+    ("ARK85ZXQ4Z", "com.t3tools.t3code", "T3 Code"),
 ];
 
 /// How to tell our own bridge from any other program that connects.
@@ -229,6 +230,10 @@ mod tests {
                 Some("Claude Code"),
             ),
             (verified("2DC432GLL2", "codex"), Some("Codex")),
+            (
+                verified("ARK85ZXQ4Z", "com.t3tools.t3code"),
+                Some("T3 Code"),
+            ),
             (verified("2DC432GLL2", "com.anthropic.claude-code"), None),
             (verified("AAAAAAAAAA", "codex"), None),
             (verified("Q6L2SF6YDW", "codex"), None),

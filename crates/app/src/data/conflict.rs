@@ -110,7 +110,7 @@ fn find<'a>(fields: &'a Named, name: &str) -> Option<&'a Value> {
     field.map(|(_, value)| value)
 }
 
-fn is_same_field(one: Option<&Value>, other: Option<&Value>) -> bool {
+pub fn is_same_field(one: Option<&Value>, other: Option<&Value>) -> bool {
     match (one, other) {
         (Some(one), Some(other)) => is_same(one, other),
         (None, None) => true,

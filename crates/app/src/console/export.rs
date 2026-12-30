@@ -36,6 +36,8 @@ pub enum ExportError {
     /// A row has one place for each name.
     #[error("a document has two fields of the same name. Export as JSON to keep both")]
     RepeatedField,
+    #[error("the statement returned rows more than once. Export each part on its own")]
+    SeveralResults,
     /// Without a last event nobody knows whether every row came.
     #[error("the database stopped before the last row")]
     Incomplete,
@@ -215,6 +217,14 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    #[test]
+    fn a_file_holds_one_result() {
+        let events = vec![columns(), rows(0..1), columns(), rows(0..1), finished()];
+        let (written, content, files) = exported(events);
+        assert!(matches!(written, Err(ExportError::SeveralResults)));
+        assert_eq!((content.as_str(), files), ("before", 1));
     }
 
     /// The name of the file that is not complete yet.

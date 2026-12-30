@@ -26,10 +26,10 @@ impl AgentsPage {
             // Whatever is saved, agents can be stopped.
             Ok(AgentAccess::On) | Err(_) => Some(pause),
         };
-        let connect = Button::new("Connect an agent")
+        let add = Button::new("Add an agent")
             .icon(IconName::Plus)
             .kind(ButtonKind::Primary)
-            .debug_selector(|| "Connect an agent".to_owned())
+            .debug_selector(|| "Add an agent".to_owned())
             .on_click(cx.listener(|page, _, window, cx| {
                 guide::show(&page.services.guide, (window, cx));
             }));
@@ -41,7 +41,7 @@ impl AgentsPage {
             .gap(px(8.))
             .child(title("Agents").flex_1())
             .children(pause)
-            .child(connect)
+            .child(add)
     }
 
     fn bars(&self, cx: &Context<Self>) -> impl Iterator<Item = Div> + use<> {

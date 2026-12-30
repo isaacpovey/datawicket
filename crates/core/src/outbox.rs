@@ -1,6 +1,8 @@
+//! How a run passes on its events without filling memory when its reader is slow.
+
 use std::collections::VecDeque;
 
-use datawicket_core::{engine::RunEvent, value::Value};
+use crate::{engine::RunEvent, value::Value};
 use tokio::sync::mpsc::{self, error::SendError};
 
 /// Events that may wait for the reader before the server is made to wait.
@@ -9,23 +11,23 @@ const MAX_EVENTS: usize = 64;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 
 /// A run's side of its event channel.
-pub(crate) struct Outbox {
+pub struct Outbox {
     pub events: mpsc::Sender<RunEvent>,
     /// Of the newest events, which are the ones that may still be waiting.
     sizes: VecDeque<usize>,
 }
 
 /// `Finished` has its own place, so it arrives however full the channel is.
-pub(crate) type FinishedPlace = mpsc::OwnedPermit<RunEvent>;
+pub type FinishedPlace = mpsc::OwnedPermit<RunEvent>;
 
-pub(crate) struct Channel {
+pub struct Channel {
     pub outbox: Outbox,
     pub finished: FinishedPlace,
     pub events: mpsc::Receiver<RunEvent>,
 }
 
 impl Channel {
-    pub(crate) async fn open() -> Result<Self, SendError<()>> {
+    pub async fn open() -> Result<Self, SendError<()>> {
         let (sender, events) = mpsc::channel(MAX_EVENTS + 1);
         Ok(Self {
             finished: sender.clone().reserve_owned().await?,
@@ -40,7 +42,7 @@ impl Channel {
 
 impl Outbox {
     /// Waits until the reader has taken enough. Fails when the reader is gone.
-    pub(crate) async fn send(&mut self, event: RunEvent) -> Result<(), SendError<()>> {
+    pub async fn send(&mut self, event: RunEvent) -> Result<(), SendError<()>> {
         let bytes = event_bytes(&event);
         let places = MAX_EVENTS - self.events_that_may_wait_with(bytes);
         let mut permits = self.events.reserve_many(places).await?;
@@ -81,7 +83,7 @@ fn event_bytes(event: &RunEvent) -> usize {
 }
 
 /// In memory, where a null costs as much as a number.
-pub(crate) fn row_bytes(row: &[Value]) -> usize {
+pub fn row_bytes(row: &[Value]) -> usize {
     size_of::<Vec<Value>>() + row.iter().map(value_bytes).sum::<usize>()
 }
 

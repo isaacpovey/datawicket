@@ -1,14 +1,14 @@
 //! What becomes of adding DataWicket to an agent program.
 
-use std::{mem, path::PathBuf, sync::Arc, time::Instant};
+use std::{path::PathBuf, sync::Arc};
 
 use datawicket_core::text::escape_controls;
-use datawicket_mcp::{AgentProgram, Change, Install, InstallError};
-use gpui::{App, Pixels, ScrollHandle, point, px};
+use datawicket_mcp::{AgentProgram, Change, ClaudeProfile, Install, InstallError, Plan, T3Code};
+use gpui::{App, SharedString};
 
 use super::{
     guard::Guard,
-    recipes::{Program, Recipe},
+    recipes::{Program, recipe},
 };
 use crate::console::{sentence, with_capital};
 
@@ -23,31 +23,28 @@ pub struct Setup {
 }
 
 pub struct Installer {
-    pub recipe: Recipe,
+    pub program: Program,
+    /// To do it by hand.
+    pub recipe: SharedString,
     pub step: Step,
-    /// How far the person has read what the step says.
-    pub read: ScrollHandle,
-}
-
-impl Installer {
-    pub fn read_on(&self, by: Pixels) {
-        let end = -self.read.max_offset().y;
-        let to = (self.read.offset().y - by).clamp(end, px(0.));
-        self.read.set_offset(point(px(0.), to));
-    }
 }
 
 /// Never log one, because what the settings said before can hold keys.
 pub enum Step {
     Ready,
     Looking,
-    Asks { change: Change, guard: Guard },
     Installing,
-    AlreadyInstalled,
+    Connected,
+    /// Just now, so a copy of the program that is running does not know yet.
     Installed,
     NotFound,
+    /// Its settings could not be read, so nobody knows whether it is added.
+    Unclear(SharedString),
     Failed(String),
-    NotPutBack { words: String, entry: String },
+    NotPutBack {
+        words: String,
+        entry: String,
+    },
 }
 
 impl Step {
@@ -56,46 +53,75 @@ impl Step {
         match self {
             Self::Looking | Self::Installing | Self::NotPutBack { .. } => true,
             Self::Ready
-            | Self::Asks { .. }
-            | Self::AlreadyInstalled
+            | Self::Connected
             | Self::Installed
             | Self::NotFound
+            | Self::Unclear(_)
             | Self::Failed(_) => false,
         }
     }
 
-    /// Whether the person has something to read and decide.
-    pub fn is_question(&self) -> bool {
+    /// Whether the person has something to read before going on.
+    pub fn has_text(&self) -> bool {
         match self {
-            Self::Asks { .. } | Self::Failed(_) | Self::NotPutBack { .. } => true,
+            Self::Failed(_) | Self::NotPutBack { .. } => true,
             Self::Ready
             | Self::Looking
             | Self::Installing
-            | Self::AlreadyInstalled
+            | Self::Connected
             | Self::Installed
-            | Self::NotFound => false,
+            | Self::NotFound
+            | Self::Unclear(_) => false,
         }
     }
+}
 
-    /// The change that the person saw, once they had the time to look at it.
-    pub fn agree(&mut self, now: Instant) -> Option<Change> {
-        let Self::Asks { guard, .. } = self else {
-            return None;
-        };
-        if !guard.lets_through(now) {
-            return None;
-        }
-        let Self::Asks { change, .. } = mem::replace(self, Self::Installing) else {
-            return None;
-        };
-        Some(change)
+/// Everything that one press of a button would change.
+pub struct Question {
+    pub changes: Vec<(Program, Box<Change>)>,
+    /// All of them, for the person to read.
+    pub text: SharedString,
+    pub guard: Guard,
+}
+
+pub type Planned = (Program, Result<Plan, InstallError>);
+
+/// The agent programs on this Mac.
+pub struct Found {
+    pub installers: Vec<Installer>,
+    /// Or why its settings could not be read.
+    pub t3_code: Result<T3Code, SharedString>,
+}
+
+impl Found {
+    /// macOS cannot tell them apart, so they share what the person allows.
+    pub fn has_several_profiles(&self) -> bool {
+        let mut programs = self.installers.iter().map(|it| &it.program);
+        programs.any(Program::is_other_profile)
     }
+}
+
+impl Question {
+    pub fn new((changes, guard): (Vec<(Program, Box<Change>)>, Guard)) -> Self {
+        let all = changes.iter();
+        let all = all.map(|(program, it)| format!("{}\n{}", program.label(), it.description));
+        let text = all.collect::<Vec<_>>().join("\n\n").into();
+        Self {
+            changes,
+            text,
+            guard,
+        }
+    }
+}
+
+fn in_words(error: &InstallError) -> String {
+    // It can hold what another program printed.
+    escape_controls(&error.to_string()).into_owned()
 }
 
 impl From<InstallError> for Step {
     fn from(error: InstallError) -> Self {
-        // It can hold what another program printed.
-        let words = escape_controls(&error.to_string()).into_owned();
+        let words = in_words(&error);
         match error {
             InstallError::NotFound(_) => Self::NotFound,
             InstallError::NotPutBack { entry, .. } => Self::NotPutBack {
@@ -106,6 +132,7 @@ impl From<InstallError> for Step {
             InstallError::NotStarted { .. }
             | InstallError::TookTooLong(_)
             | InstallError::Refused(_)
+            | InstallError::NotAdded(_)
             | InstallError::File { .. }
             | InstallError::NotUnderstood(_)
             | InstallError::Twice { .. }
@@ -116,11 +143,12 @@ impl From<InstallError> for Step {
 }
 
 impl Setup {
-    pub fn install(&self, program: Program) -> Install {
+    pub fn install(&self, program: &Program) -> Install {
         Install {
             agent: match program {
-                Program::Claude => AgentProgram::Claude {
+                Program::Claude(profile) => AgentProgram::Claude {
                     program: (self.find)("claude"),
+                    profile: profile.clone(),
                 },
                 Program::Codex => AgentProgram::Codex {
                     program: (self.find)("codex"),
@@ -129,6 +157,57 @@ impl Setup {
             },
             bridge: self.bridge.clone(),
             home: self.home.clone(),
+        }
+    }
+
+    /// Blocks while it looks at files. `None` without `datawicket-mcp`.
+    pub fn plans(&self, programs: Vec<Program>) -> Option<Vec<Planned>> {
+        if !self.bridge.is_file() {
+            return None;
+        }
+        let plans = programs.into_iter().map(|program| {
+            let plan = self.install(&program).plan();
+            (program, plan)
+        });
+        Some(plans.collect())
+    }
+
+    /// Blocks while it looks at files. `None` without `datawicket-mcp`.
+    pub fn discover(&self) -> Result<Option<Found>, InstallError> {
+        if !self.bridge.is_file() {
+            return Ok(None);
+        }
+        let profiles = ClaudeProfile::all(&self.home)?;
+        let programs = profiles
+            .into_iter()
+            .map(Program::Claude)
+            .chain([Program::Codex, Program::Cursor]);
+        let found = programs.map(|program| {
+            let recipe = recipe((&program, &self.bridge));
+            Ok(Installer {
+                step: self.first_step(&program),
+                recipe: recipe.ok_or_else(|| InstallError::Path(self.bridge.clone()))?,
+                program,
+            })
+        });
+        let mut installers: Vec<_> = found.collect::<Result<_, InstallError>>()?;
+        // Without the program its other profiles say nothing more.
+        installers
+            .retain(|it| !it.program.is_other_profile() || !matches!(it.step, Step::NotFound));
+        let t3_code = T3Code::look((&self.home, &self.bridge));
+        Ok(Some(Found {
+            installers,
+            t3_code: t3_code.map_err(|error| sentence(&in_words(&error)).into()),
+        }))
+    }
+
+    fn first_step(&self, program: &Program) -> Step {
+        let install = self.install(program);
+        match install.find_agent().and_then(|()| install.plan()) {
+            Ok(Plan::AlreadyInstalled) => Step::Connected,
+            Ok(Plan::Change(_)) => Step::Ready,
+            Err(InstallError::NotFound(_)) => Step::NotFound,
+            Err(error) => Step::Unclear(sentence(&in_words(&error)).into()),
         }
     }
 }

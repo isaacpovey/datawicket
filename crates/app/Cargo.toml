@@ -17,6 +17,7 @@ datawicket-mongo.workspace = true
 datawicket-postgres.workspace = true
 datawicket-runtime.workspace = true
 datawicket-secrets.workspace = true
+datawicket-sqlserver.workspace = true
 datawicket-store.workspace = true
 datawicket-tunnel.workspace = true
 datawicket-ui.workspace = true
@@ -47,6 +48,7 @@ tray-icon.workspace = true
 tree-sitter.workspace = true
 tree-sitter-javascript.workspace = true
 unicode-properties.workspace = true
+url.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true

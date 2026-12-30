@@ -160,6 +160,37 @@ What a label cannot tell:
 - What another session changes between the label and the run. For a Read, the read-only transaction still stops writes. For a Change, nothing does. In a repeatable read or serializable transaction the label is about how things were when it began, while a function that was replaced since then runs as it is now.
 - What a read-only transaction does not stop: ending sessions, reading or writing files on the server, other connections, advisory locks, and `nextval` on a temporary sequence. Those that come with the server are High for that reason.
 
+**SQL Server** (split into tokens as the server does, and compared with lists of words that are allowed)
+
+There is no parser for T-SQL that we could use: the server has none to embed, and Microsoft's own is for .NET. So the label does not look for dangerous words. It works the other way round. A statement is a Read only if every keyword in it is on a list of those that a query can have, every function that comes with the server is on a list of those that only read, also those in the schema `sys`, and everything else that it names was looked up. The words that change something are reserved in T-SQL, so none of them can be a name without quotes. A word that nobody knows makes the label High. When a table or a view has the same name as one of those functions, or as a query that `with` makes, and the text does not settle which one is meant, the label counts it as the table or view.
+
+| Source | Risk |
+|---|---|
+| `select`, `print`, and `declare`, `set` and `insert` when they only fill variables | Read |
+| `insert`, `update` or `delete` with a filter, `merge`, `select … with (updlock)` and the other hints that keep others waiting until the transaction ends, also inside a view, `next value for` | Change |
+| `update` or `delete` without `where`, or with a condition that names no columns. `merge` that changes every row | High, `NoFilter` |
+| `create`, `alter`, `drop`, `truncate`, `select … into` | High, `ChangesSchema` |
+| `drop database`, `restore database` | High, `DropsDatabase` |
+| `begin transaction`, `commit`, `set` for a setting, `use`, `grant`, `revoke`, `deny`, `execute as` | High |
+| `exec`, a call without `exec`, `dbcc`, `kill`, `backup`, `waitfor` and other commands | High, `HiddenEffects` |
+| `openquery`, `openrowset`, `opendatasource`, functions that read files or that nobody here knows, and a function that is not written in T-SQL or whose text we may not see | High, `HiddenEffects` |
+| A view whose text we may not see, a table on a linked server, and what looks like a method of a value | Read, `HiddenEffects` |
+| Change to a view, whose own label counts too, to what the statement itself makes by `with` or a query in its `from`, or to a table with triggers or, except for `insert`, foreign keys that change other tables. The table after `output … into` counts too | Same as without, plus `HiddenEffects` |
+| Several statements that cannot be told apart and do more than read, and anything with a character or word that we do not know | High, `NotUnderstood` |
+
+Views, functions and synonyms are followed to what they use, also in other databases. The server lets a T-SQL function change nothing but its own variables. The exception is an extended procedure, so a function with `exec` in it is High.
+
+What a label cannot tell:
+
+- What another session changes between the label and the run. Nothing on the server stops a write then, unlike for Postgres. The transaction around a read-only run is rolled back, but that does not undo everything, such as what a program outside the server did.
+- What a trigger does.
+- What an assembly does for a type of its own, as in `cast(note as dbo.shape)` or `place.Area`. Its functions and what follows a `::` are High.
+- What a function does that a computed column or a security policy of a table calls.
+- Whether a filter limits anything. `where id = id` names a column, so it is not `NoFilter`.
+- That a table is an external one, which reads from somewhere else.
+
+For a connection that must never write, use a login that only has the role `db_datareader`.
+
 **MongoDB** (labelled from the command that is sent, whatever method of the script built it)
 
 | Operation | Risk |
@@ -230,6 +261,7 @@ A MongoDB script runs in its own program, `datawicket-script`, and the app treat
 - **Known limit: counts can be old.** Changes made outside the app are not noticed. The screen shows when each count was made.
 - A count is exact only when the filter cannot answer differently later. The count runs in a read-only transaction and the statement does not, so `where id = 5 or current_setting('transaction_read_only') = 'off'` is counted as one row and changes all. The time counts too, because an agent can wait. Such a count is `WhenCounted`: the screen says that the filter can match other rows when it runs, and the title has no number. That is common and mostly harmless, as with `now()`, so it is not a warning. The planner asks for the same things, so its estimate is `Unknown` when they are anywhere in the statement.
   - **Postgres:** a function that is not marked `immutable`, one that did not come with the server, `current_timestamp`, `current_user` and the like, a table or view of the server itself, `tablesample`, and a text with the word `now`, `today`, `tomorrow` or `yesterday`, except as the pattern of `like`. In a sub-select, a join, a `with` part, a view or a policy as well. All functions of a name count, so `length(…)` does too, because one of them is `stable`. `o.date` counts as a function only when no table in the statement has such a column, and `(…).date` after an expression and `o.sizes[1].date` always do.
+  - **SQL Server:** a function that is not on the list of those that only read, one that gives another answer each time or that tells about the session, `current_user` and the other keywords for the user, any function that did not come with the server, a view anywhere in the statement, what is in the schemas `sys` and `information_schema`, and `tablesample`. Once a tab has set something that decides which rows a filter finds, such as `ansi_nulls`, a count is an estimate, because the preview runs on another connection.
   - **MongoDB:** `$sampleRate`, and in `$expr` also `$$NOW`, `$$CLUSTER_TIME`, `$$USER_ROLES` and any variable of the server that we do not know, `$rand`, `$createObjectId` and `$createUUID`. Outside of `$expr` and in a `$literal`, `"$$NOW"` is only a text. With JavaScript nothing is counted.
 - **Known limit: some filters that can match others are called exact.**
   - An operator, a cast or `row.name` that calls a `stable` or `immutable` function of someone else, for the reason given under "What a label cannot tell". One that is `volatile` is never counted.

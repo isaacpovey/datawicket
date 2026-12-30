@@ -6,7 +6,22 @@ The agent's configuration holds only the path of that program: no password, toke
 
 ## Add DataWicket to an agent
 
-In the app, open **Agents** at the bottom of the sidebar and press **Connect an agent**. Next to each agent, **Install** shows the change and makes it after you confirm. **Copy** gives you the command or text to do it yourself.
+In the app, open **Agents** at the bottom of the sidebar and press **Add an agent**. It lists the agents on this Mac and whether each one is added, which means that it knows how to start DataWicket. It has no access to your databases before you [allow it](#the-first-time). **Add** shows the change and makes it after you confirm. **Add all** does that with one question for all of them, except T3 Code. **Copy** gives you the command or text to do it yourself.
+
+DataWicket finds them by looking at files each time you open the list. It runs nothing and writes nothing for that:
+
+If the settings of an agent cannot be read, the list says so and why, and **Add all** leaves that agent out.
+
+| Agent | Found when | Added when |
+|---|---|---|
+| Claude Code, Codex | `claude` or `codex` is in your `PATH`, `/opt/homebrew/bin`, `/usr/local/bin` or `~/.local/bin` | Its settings start this copy of `datawicket-mcp` |
+| Another Claude Code profile | A folder in your home folder has a name that begins with `.claude-` and has only the letters a to z, digits, spaces, `.`, `_` and `-`. It holds a `.claude.json` | The settings in that folder do |
+| Cursor | `~/.cursor` is there | `~/.cursor/mcp.json` does |
+| T3 Code | `~/.t3` is there | `~/.t3/userdata/settings.json` does, for all projects |
+
+When `claude` itself is not found, its other profiles are left out too. A Claude Code profile in any other folder is not found. For one, run the command from the table below with `env CLAUDE_CONFIG_DIR=<folder>` in front of it.
+
+All Claude Code profiles run the same program, so to DataWicket they are one agent. Once you allow one, the others have the same access and you are not asked again.
 
 Or do it in a terminal:
 
@@ -28,10 +43,12 @@ Each of these shows what it will do and asks `Go on? [y/N]`. Nothing is run or w
 { "mcpServers": { "datawicket": { "command": "/Applications/DataWicket.app/Contents/MacOS/datawicket-mcp" } } }
 ```
 
+T3 Code has no command to add a server, so it is only in the app. **Open T3 Code** starts a new thread with a request to its agent, and you press Send. The agent then adds DataWicket for all projects, which works only in a thread with full access. To keep it to one project, say so in the request before you send it. Every agent in T3 Code can use it then, whichever model it runs.
+
 - `<path>` is where `datawicket-mcp` really is, also when you started it through a link.
 - If the entry is there already, nothing changes. If there is another one called `datawicket`, you see the old one before it is replaced.
-- `claude` and `codex` must be in your `PATH`.
-- `CLAUDE_CONFIG_DIR` and `CODEX_HOME` are ignored: the entry always goes into the file in your home folder. If you use either variable, run the command from the table yourself.
+- In a terminal, `claude` and `codex` must be in your `PATH`.
+- In a terminal, `CLAUDE_CONFIG_DIR` and `CODEX_HOME` are ignored: the entry always goes into the file in your home folder. If you use either variable, run the command from the table yourself, or add the Claude Code profile in the app.
 
 Any other agent works too, if it can start an MCP server as a command: give it the path and no arguments.
 
@@ -48,6 +65,8 @@ The first time an agent uses one of the tools, DataWicket asks **Let Claude Code
 **Allow** saves this, and you are not asked again. **Block** refuses it until you unblock it on the Agents page. **Not now** only closes the question. As long as the agent waits, ten minutes at most, **Answer** on the Agents page opens it again. After that you are not asked about the same program for ten minutes.
 
 After three questions in ten minutes that ended without an Allow or a Block, new ones no longer open by themselves. They wait on the Agents page too.
+
+T3 Code starts `datawicket-mcp` itself. You are asked about T3 Code once, and all its threads share that access.
 
 Access covers every program that the agent starts. It lapses when it is not used for 90 days, or 30 days for an unverified agent.
 
@@ -122,7 +141,7 @@ claude mcp remove --scope user datawicket
 codex mcp remove datawicket
 ```
 
-For Cursor, delete `datawicket` from `~/.cursor/mcp.json`.
+For Cursor, delete `datawicket` from `~/.cursor/mcp.json`. For T3 Code, ask an agent in it to remove the server.
 
 ## When something goes wrong
 
@@ -140,7 +159,7 @@ What else can happen:
 | You see | Why, and what to do |
 |---|---|
 | The server fails or closes at once, without a message | The app could not tell who is asking, and hung up. Common reasons: the agent's own signature is missing or broken, it is a script given as text (`python -c`, `node -e`), it was started by a macOS tool such as `xargs`, or it uses another copy of `datawicket-mcp` than the one in the app. A blocked agent sees the same |
-| "Agents cannot connect" on the Agents page | The page gives the reason, such as another copy of the app that is still open |
+| "Agents cannot reach DataWicket" on the Agents page | The page gives the reason, such as another copy of the app that is still open |
 | An agent you allowed is asked about again | It was not used for a while, or it is unverified and was updated |
 | "This access was changed outside DataWicket" | The saved access does not match its seal, so it does not count. Remove the agent and allow it again. [Why](security.md#on-disk) |
 | The agent says that you did not allow it, but you see no question | You chose **Not now** or did not answer a short while ago. Look for **Answer** on the Agents page, or let the agent try again after ten minutes |

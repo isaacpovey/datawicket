@@ -41,13 +41,16 @@ impl Home {
         path
     }
 
-    pub fn plan(&self, agent: AgentProgram) -> Result<Plan, InstallError> {
-        let install = Install {
+    pub fn install(&self, agent: AgentProgram) -> Install {
+        Install {
             agent,
             bridge: BRIDGE.into(),
             home: self.0.path().to_owned(),
-        };
-        install.plan()
+        }
+    }
+
+    pub fn plan(&self, agent: AgentProgram) -> Result<Plan, InstallError> {
+        self.install(agent).plan()
     }
 
     /// What the user is asked to agree to.

@@ -137,7 +137,7 @@ The code says what. Comment only to say why, when the reason would surprise a go
 - Test behaviour through the crate's public API. A bug fix starts with a failing test.
 - Assert on values and error variants, never message text.
 - Pure logic gets table tests. Statement labelling is one table: source in, risk and traits out. Every labelling bug adds a row.
-- Database tests use real servers through `testcontainers`, behind the `integration` feature, with a memory limit on each container. Postgres 14 and 18, MongoDB 6 and 8.
+- Database tests use real servers through `testcontainers`, behind the `integration` feature, with a memory limit on each container. Postgres 14 and 18, MongoDB 6 and 8, SQL Server 2017 and 2025.
 - UI decisions sit in plain structs with unit tests. Check visible changes in light and dark modes.
 - Run the tests for what you changed. CI runs everything.
 

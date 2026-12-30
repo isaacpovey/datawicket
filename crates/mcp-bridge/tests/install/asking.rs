@@ -6,7 +6,7 @@ use std::{
     process::{Command, ExitStatus, Stdio},
 };
 
-use super::{cursor::CURSOR, home::Home};
+use super::{commands::CLAUDE_WRITES, cursor::CURSOR, home::Home};
 
 const BRIDGE: &str = env!("CARGO_BIN_EXE_datawicket-mcp");
 
@@ -101,7 +101,9 @@ fn only_whole_folders_of_the_path_are_searched_and_nothing_runs_unasked() {
     let calls = || home.path("calls").exists();
     assert!(!calls());
 
-    let found = home.program("echo \"[$CLAUDE_CONFIG_DIR]\" >> \"$HOME/calls\"");
+    let found = home.program(&format!(
+        r#"echo "[$CLAUDE_CONFIG_DIR]" >> "$HOME/calls"; {CLAUDE_WRITES}"#
+    ));
     fs::copy(found, bin.join("claude")).unwrap();
     let (status, shown) = answers("n\n");
     assert!(status.success());

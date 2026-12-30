@@ -22,6 +22,7 @@ mod serving;
 mod sheet;
 mod sheet_view;
 mod small_window;
+mod t3_code;
 #[cfg(test)]
 mod tests;
 mod ticks;
@@ -130,7 +131,7 @@ fn change_access_or<W>(
 /// For the sidebar.
 pub fn in_short(services: &Services, cx: &App) -> String {
     if services.reachable.is_err() {
-        return "cannot connect".to_owned();
+        return "unavailable".to_owned();
     }
     if services.asking.read(cx).waiting().is_some() {
         return "1 waiting for you".to_owned();
@@ -139,8 +140,8 @@ pub fn in_short(services: &Services, cx: &App) -> String {
         Err(_) => "could not be read".to_owned(),
         Ok(saved) => match (saved.access, saved.connected(OffsetDateTime::now_utc())) {
             (AgentAccess::Paused, _) => "all paused".to_owned(),
-            (AgentAccess::On, 0) => "none connected".to_owned(),
-            (AgentAccess::On, connected) => format!("{connected} connected"),
+            (AgentAccess::On, 0) => "none allowed yet".to_owned(),
+            (AgentAccess::On, allowed) => format!("{allowed} allowed"),
         },
     }
 }

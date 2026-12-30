@@ -40,9 +40,9 @@ const MOST_REMEMBERED: usize = 10;
 const SUGGESTS_WITHIN: Duration = Duration::from_secs(5);
 const MOST_TABLES_SEARCHED: usize = 5;
 
-/// What Postgres says about a name that it does not know.
-const UNKNOWN_TABLE: &str = "42P01";
-const UNKNOWN_COLUMN: &str = "42703";
+/// What Postgres and SQL Server say about a name that they do not know.
+const UNKNOWN_TABLE: [&str; 2] = ["42P01", "208"];
+const UNKNOWN_COLUMN: [&str; 2] = ["42703", "207"];
 
 /// One agent, for as long as it is connected.
 pub(super) struct ConnectedAgent {
@@ -262,12 +262,14 @@ impl ConnectedAgent {
         let asking = asking.for_at_most(SUGGESTS_WITHIN);
         let mut name = name_at((&query.source, *position));
         match code.as_str() {
-            UNKNOWN_TABLE => {
+            code if UNKNOWN_TABLE.contains(&code) => {
                 let objects = self.objects((asking, &query.connection)).await.ok()?;
                 let closest = move || closest((labels(&objects), &name.join(".")));
                 asking.works_out(closest).await.ok()?
             }
-            UNKNOWN_COLUMN => self.nearest_column((asking, query, name.pop()?)).await,
+            code if UNKNOWN_COLUMN.contains(&code) => {
+                self.nearest_column((asking, query, name.pop()?)).await
+            }
             _ => None,
         }
     }

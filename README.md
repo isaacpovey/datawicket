@@ -2,7 +2,7 @@
 
 # DataWicket
 
-A macOS client for Postgres and MongoDB. AI agents such as Claude Code, Codex and Cursor can use your databases through it, and you decide what they may run. Written in Rust with [GPUI](https://www.gpui.rs).
+A macOS client for Postgres, SQL Server and MongoDB. AI agents such as Claude Code, Codex and Cursor can use your databases through it, and you decide what they may run. Written in Rust with [GPUI](https://www.gpui.rs).
 
 [Download for macOS](https://github.com/isaacpovey/datawicket/releases/latest) · [Build from source](#build-it)
 
@@ -35,7 +35,7 @@ DataWicket does not update itself. It asks GitHub at most once a day whether the
 
 ## Start
 
-1. Press Command-N and paste a Postgres or MongoDB URL, or fill in the fields. Give the connection a name.
+1. Press Command-N and paste a Postgres, SQL Server or MongoDB URL, or fill in the fields. Give the connection a name.
 2. Choose Development, Staging or Production. Production starts table views read only and gives agents fewer rights. Choose **Read only** on the connection to block writes in every tab and for agents.
 3. Press **Test**, then **Save and open**. If the test fails, it names the step that did.
 4. Click a table in the sidebar to browse it, or press Command-T for a query. Command-Return runs the statement under the cursor, or the whole script in MongoDB.
@@ -58,10 +58,11 @@ Replicas can lag. After a grid edit, DataWicket checks conflicts and reloads sav
 ## What it does
 
 **Connect**
-- Postgres and MongoDB, sorted into folders.
+- Postgres, SQL Server and MongoDB, sorted into folders.
 - Sign in with a password, kept in the Keychain, or with AWS IAM: RDS and Aurora for Postgres, `MONGODB-AWS` for Atlas. It uses the profiles in `~/.aws` and can start `aws sso login` for you.
 - An RDS Proxy works, with two limits of its own: a query cannot be cancelled, and a connection with a `search_path` is refused.
-- Reach Postgres directly, over SSH or through AWS SSM. Reach MongoDB directly, or over SSH when it is a single host without TLS.
+- SQL Server 2017 and later, and Azure SQL, with a SQL Server login and its password. Windows and Microsoft Entra sign-in do not work yet.
+- Reach Postgres and SQL Server directly, over SSH or through AWS SSM. Reach MongoDB directly, or over SSH when it is a single host without TLS.
 - AWS IAM needs TLS with a checked certificate, and does not work over SSH.
 
 **Query**
@@ -102,7 +103,7 @@ The first build takes several minutes. The first command builds three programs: 
 
 `DATAWICKET_DEV_SECRETS=1` keeps passwords in memory instead of in your Keychain, and uses a data file of its own. You type the passwords again after each start. This is a build for development. It lacks some of the protection of a signed release, see [Security](docs/security.md#builds-from-source).
 
-Two sample databases to try it with, if you have Docker:
+Sample databases to try it with, if you have Docker:
 
 ```sh
 docker compose -f docker/compose.yaml up --wait postgres-18 mongo-8
@@ -112,8 +113,9 @@ docker compose -f docker/compose.yaml up --wait postgres-18 mongo-8
 |---|---|
 | Postgres 18 | `postgres://shop:shop@localhost:54318/shop` |
 | MongoDB 8 | `mongodb://localhost:27608/activity?directConnection=true` |
+| SQL Server 2025, which only starts when you name `sqlserver-2025` | `sqlserver://shop:shop@localhost:14325/shop` |
 
-`docker compose -f docker/compose.yaml down --volumes` removes them.
+`docker compose -f docker/compose.yaml --profile sqlserver down --volumes` removes them.
 
 ## More
 

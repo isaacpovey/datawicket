@@ -1,7 +1,8 @@
 use datawicket_core::engine::RunEvent;
 use tokio_util::sync::CancellationToken;
 
-use crate::{error::PostgresError, outbox::Outbox};
+use crate::error::PostgresError;
+use datawicket_core::outbox::Outbox;
 
 /// Whoever started a run and reads its events.
 pub(crate) struct Reader {

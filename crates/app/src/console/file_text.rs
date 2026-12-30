@@ -67,6 +67,9 @@ impl FileText {
     /// Gives the summary once the last row is in.
     pub async fn take(&mut self, event: RunEvent) -> Result<Option<RunSummary>, ExportError> {
         match event {
+            RunEvent::Columns(_) if self.labels.is_some() => {
+                return Err(ExportError::SeveralResults);
+            }
             RunEvent::Columns(columns) => self.start(&columns),
             RunEvent::Rows(rows) => {
                 for row in rows {

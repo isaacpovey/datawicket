@@ -5,6 +5,7 @@ pub mod connection;
 pub mod edit;
 pub mod engine;
 pub mod operation;
+pub mod outbox;
 pub mod seal;
 pub mod text;
 pub mod value;

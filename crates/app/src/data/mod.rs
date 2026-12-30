@@ -55,6 +55,7 @@ use self::{
     sheet::{Sheet, row_marks},
 };
 pub use self::{
+    conflict::is_same_field,
     keys::{
         AddRow, CopyRow, DeleteRows, EditAsText, FilterByValue, LeaveOutValue, OpenLinkedRow,
         SetNull, shortcuts,

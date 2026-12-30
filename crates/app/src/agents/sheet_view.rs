@@ -69,7 +69,7 @@ impl ConnectSheet {
                     .pb(px(12.))
                     .flex()
                     .gap(px(12.))
-                    .child(agent_tile(cx.tokens()))
+                    .child(agent_tile(&caller.identity, cx.tokens()))
                     .child(name_and_identity(caller, cx.tokens())),
             )
             .child(div().px(px(8.)).child(facts))

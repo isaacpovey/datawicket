@@ -340,9 +340,19 @@ impl Draft {
     pub fn sign_in(&self) -> SignInKind {
         let followed = match filled(&self.texts.user) {
             Some(_) => SignInKind::Password,
-            None => SignInKind::None,
+            None => self.plain_sign_in(),
         };
         self.picked.sign_in.unwrap_or(followed)
+    }
+
+    /// `None`, or the first way there is when the engine cannot go without one.
+    pub fn plain_sign_in(&self) -> SignInKind {
+        let offered = self.picked.engine.descriptor().sign_ins;
+        let first = offered.first().copied().unwrap_or(SignInKind::None);
+        match offered.contains(&SignInKind::None) {
+            true => SignInKind::None,
+            false => first,
+        }
     }
 
     /// The one that signs in, unless another is picked.

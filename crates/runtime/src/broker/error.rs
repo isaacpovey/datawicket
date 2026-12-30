@@ -6,9 +6,9 @@ use datawicket_store::StoreError;
 use super::outcome::DenyReason;
 use crate::connections::ConnectionError;
 
-/// What Postgres and MongoDB call an object that does not exist. Nothing about connecting has
+/// What Postgres, MongoDB and SQL Server call an object that does not exist. Nothing about connecting has
 /// these codes, unlike the one for a missing permission.
-const MISSING_OBJECT: [&str; 2] = ["42P01", "NamespaceNotFound"];
+const MISSING_OBJECT: [&str; 3] = ["42P01", "NamespaceNotFound", "208"];
 
 /// Why a request ended without a result. Only for the person, because it can name hosts, files
 /// and AWS profiles. Agents get an [`AgentFailure`].

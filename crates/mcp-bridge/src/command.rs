@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::{
-    Change, Install, InstallError, Plan, SERVER_NAME, Step, as_shown,
-    config::{Entry, LookUp, can_hold_keys, json_entry, means_the_same, read_file, toml_entry},
+    Change, ClaudeProfile, Install, InstallError, Plan, SERVER_NAME, Step, as_shown,
+    config::{Entry, LookUp, is_another_copy, json_entry, means_the_same, read_file, toml_entry},
     program::Program,
 };
 
@@ -33,10 +33,12 @@ struct Watched {
     bridge: String,
 }
 
-pub(crate) fn claude((path, install): (&Path, &Install)) -> Result<Plan, InstallError> {
+pub(crate) fn claude(
+    (path, profile, install): (&Path, &ClaudeProfile, &Install),
+) -> Result<Plan, InstallError> {
     let bridge = install.bridge()?;
     let watched = Watched {
-        file: install.home.join(".claude.json"),
+        file: profile.file(&install.home),
         look_up: json_entry,
         bridge: bridge.to_owned(),
     };
@@ -49,13 +51,17 @@ pub(crate) fn claude((path, install): (&Path, &Install)) -> Result<Plan, Install
             // `add` does not replace one.
             let remove = arguments(&[&["mcp", "remove"], &IN_CLAUDE]);
             // Every program on this Mac can see what others are started with.
-            let put_back = (!can_hold_keys(old))
+            let put_back = is_another_copy(old)
                 .then(|| arguments(&[&["mcp", "add-json"], &IN_CLAUDE, &[old]]));
             (vec![remove, add], put_back)
         }
     };
+    let program = Program::find((path, install))?;
     change(Commands {
-        program: Program::find((path, install))?,
+        program: match profile {
+            ClaudeProfile::Usual => program,
+            ClaudeProfile::Folder(folder) => program.with(("CLAUDE_CONFIG_DIR", folder)),
+        },
         all,
         put_back,
         watched,
@@ -91,21 +97,24 @@ fn arguments(parts: &[&[&str]]) -> Arguments {
 fn change(commands: Commands) -> Result<Plan, InstallError> {
     let typed = |arguments: &Arguments| commands.program.typed(arguments);
     let all: Vec<_> = commands.all.iter().map(typed).collect::<Result<_, _>>()?;
-    let mut description = vec![format!("Run this:\n{}", all.join("\n"))];
-    if let Some(Entry::Other(old)) = &commands.before {
-        let file = commands.watched.file.display();
-        description.push(format!(
-            "It replaces everything that {file} says about \"{SERVER_NAME}\" now:\n{old}"
-        ));
-    }
+    let file = commands.watched.file.display();
+    let mut description = vec![
+        format!("Run this:\n{}", all.join("\n")),
+        match &commands.before {
+            Some(Entry::Other(old)) => format!(
+                "It replaces everything that {file} says about \"{SERVER_NAME}\" now:\n{old}"
+            ),
+            Some(Entry::Ours) | None => format!("It adds \"{SERVER_NAME}\" to {file}."),
+        },
+    ];
     if let Some(put_back) = &commands.put_back {
         let put_back = typed(put_back)?;
         description.push(format!("If it fails, this puts that back:\n{put_back}"));
     }
-    Ok(Plan::Change(Change {
+    Ok(Plan::Change(Box::new(Change {
         description: as_shown(&description.join("\n\n")),
         step: Step::Run(commands),
-    }))
+    })))
 }
 
 impl Commands {
@@ -114,7 +123,8 @@ impl Commands {
             return Err(InstallError::Changed(self.watched.file));
         }
         let ran = self.all.iter().try_for_each(|one| self.program.run(one));
-        ran.map_err(|error| self.after_failing(error))
+        ran.and_then(|()| self.watched.has_ours())
+            .map_err(|error| self.after_failing(error))
     }
 
     /// The old entry is there again after this, or the error has it.
@@ -142,6 +152,14 @@ impl Commands {
 }
 
 impl Watched {
+    /// A program can end well and still have written to another file, or nothing.
+    fn has_ours(&self) -> Result<(), InstallError> {
+        match self.entry()? {
+            Some(Entry::Ours) => Ok(()),
+            Some(Entry::Other(_)) | None => Err(InstallError::NotAdded(self.file.clone())),
+        }
+    }
+
     fn entry(&self) -> Result<Option<Entry>, InstallError> {
         let config = read_file(&self.file)?.unwrap_or_default();
         let entry = (self.look_up)((&config, &self.bridge));

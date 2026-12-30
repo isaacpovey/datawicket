@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::answer::{Answer, Kind};
 use crate::broker::MOST_ROWS;
 
-pub(super) const INSTRUCTIONS: &str = "DataWicket gives access to the user's Postgres and MongoDB databases. Start with list_connections. The user decides what you may do on each connection. An operation can need their approval, or be refused.";
+pub(super) const INSTRUCTIONS: &str = "DataWicket gives access to the user's Postgres, SQL Server and MongoDB databases. Start with list_connections. The user decides what you may do on each connection. An operation can need their approval, or be refused.";
 
 const NO_SUCH_TOOL: &str = "There is no such tool. There are list_connections, list_objects, describe_object, run_query and get_result.";
 
@@ -157,12 +157,12 @@ pub(super) fn all() -> Vec<Tool> {
 fn run_query() -> Tool {
     let description = format!(
         "Runs a query on a connection and gives its result. When the user has to approve it first, or it takes long, you get a request_id for get_result instead.\n\
-        For Postgres, write SQL. For MongoDB, write JavaScript as in mongosh, such as db.orders.find({{ status: \"open\" }}).limit(20). It starts in the database of the connection, or in \"test\" when that has none. Use db.getSiblingDB(\"name\") for another one.\n\
+        For Postgres, write SQL. For SQL Server, write T-SQL. For MongoDB, write JavaScript as in mongosh, such as db.orders.find({{ status: \"open\" }}).limit(20). It starts in the database of the connection, or in \"test\" when that has none. Use db.getSiblingDB(\"name\") for another one.\n\
         Always filter and limit: you get {MOST_ROWS} rows and 100 KB at most. Each query runs in a session of its own, so a transaction has to end in the query that began it, or it is rolled back."
     );
     let properties = json!({
         "connection": connection(),
-        "query": text("SQL for Postgres, JavaScript for MongoDB"),
+        "query": text("SQL for Postgres and SQL Server, JavaScript for MongoDB"),
         "reason": text("Why you need this, in one sentence. The user reads it when they decide whether to allow the query"),
         "max_rows": {
             "type": "integer",

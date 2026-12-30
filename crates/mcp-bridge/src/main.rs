@@ -11,7 +11,7 @@ use std::{
 };
 
 use datawicket_link::connect_to_app;
-use datawicket_mcp::{AgentProgram, Install, InstallError, Plan};
+use datawicket_mcp::{AgentProgram, ClaudeProfile, Install, InstallError, Plan};
 
 /// Must match `packaging/app.toml`, or `open` cannot find the app.
 const BUNDLE_ID: &str = "io.github.isaacpovey.datawicket";
@@ -58,6 +58,7 @@ fn ask_and_install(agent: &OsStr) -> Result<(), BridgeError> {
     let agent = match agent.to_str() {
         Some("claude") => AgentProgram::Claude {
             program: "claude".into(),
+            profile: ClaudeProfile::Usual,
         },
         Some("codex") => AgentProgram::Codex {
             program: "codex".into(),

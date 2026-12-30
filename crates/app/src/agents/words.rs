@@ -129,7 +129,7 @@ pub fn lasts_for(identity: &AgentIdentity) -> String {
 
 pub fn stays_connected(identity: &AgentIdentity) -> String {
     let days = lasts_for(identity);
-    format!("Stays connected until you remove it or do not use it for {days}.")
+    format!("Stays allowed until you remove it or do not use it for {days}.")
 }
 
 /// The list can be scrolled out of view.
@@ -151,7 +151,7 @@ pub fn cannot_connect(error: &LinkError) -> String {
         }
     };
     let reason = sentence(&error.to_string());
-    format!("Agents cannot connect. {reason} {advice}")
+    format!("Agents cannot reach DataWicket. {reason} {advice}")
 }
 
 pub fn has_lapsed((agent, now): (&Agent, OffsetDateTime)) -> bool {

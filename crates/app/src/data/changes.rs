@@ -240,6 +240,10 @@ pub fn is_same_row(one: &Row, other: &Row) -> bool {
 pub fn is_same(one: &Value, other: &Value) -> bool {
     match (one, other) {
         (Value::Double(one), Value::Double(other)) => one.to_bits() == other.to_bits(),
+        // `==` compares the moments, but the server keeps the offset too.
+        (Value::TimestampTz(one), Value::TimestampTz(other)) => {
+            one == other && one.offset() == other.offset()
+        }
         (Value::Array(one), Value::Array(other)) => {
             one.len() == other.len() && one.iter().zip(other).all(|(a, b)| is_same(a, b))
         }
@@ -256,6 +260,8 @@ pub fn is_same(one: &Value, other: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use time::macros::datetime;
+
     use super::*;
 
     fn row(values: &[i32]) -> Row {
@@ -277,6 +283,11 @@ mod tests {
             (Value::Double(0.0), Value::Double(-0.0), false),
             (list(Value::Double(0.0)), list(Value::Double(-0.0)), false),
             (Value::Int32(1), Value::Int64(1), false),
+            (
+                Value::TimestampTz(datetime!(2026-01-02 10:00 +10)),
+                Value::TimestampTz(datetime!(2026-01-02 00:00 UTC)),
+                false,
+            ),
             (document("a"), document("a"), true),
             (document("a"), document("b"), false),
             (list(Value::Null), Value::Array(vec![]), false),

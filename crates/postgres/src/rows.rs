@@ -4,7 +4,8 @@ use datawicket_core::{engine::Limits, value::Value};
 use futures_util::TryStreamExt;
 use tokio_postgres::{SimpleQueryMessage, SimpleQueryRow, SimpleQueryStream, types::Type};
 
-use crate::{decode::decode, outbox::row_bytes};
+use crate::decode::decode;
+use datawicket_core::outbox::row_bytes;
 
 const FETCH_ROWS: u64 = 500;
 /// Wide rows are passed on before a batch is full, to bound what waits in the event channel.

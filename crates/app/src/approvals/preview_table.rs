@@ -14,6 +14,7 @@ use super::titles::several_changes;
 use crate::{
     agents::{in_order, quoted_in_full, visible},
     console::grouped,
+    data::is_same_field,
     grid::{Alignment, alignment, cell_text, is_no_value},
 };
 
@@ -68,7 +69,7 @@ fn choose((kind, preview): (Kind, &Preview)) -> Chosen {
     let fate = |column: usize| {
         let differs = |row: &PreviewRow| {
             let after = row.after.as_ref().and_then(|after| after.get(column));
-            after != row.before.get(column)
+            !is_same_field(row.before.get(column), after)
         };
         match kind {
             Kind::Changes if rows(preview).iter().any(differs) => Fate::Changes,
@@ -345,7 +346,7 @@ fn cells(
     match fate {
         Fate::Stays => vec![value(None, before.or(after))],
         Fate::Changes => {
-            let turn = match before == after {
+            let turn = match is_same_field(before, after) {
                 true => Turn::Same,
                 false => Turn::Changed,
             };

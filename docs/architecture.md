@@ -37,6 +37,7 @@
 | `datawicket-js` | Runs a script in QuickJS, and the program `datawicket-script` that holds it. Knows nothing about MongoDB | core |
 | `datawicket-postgres` | Postgres engine | core |
 | `datawicket-mongo` | MongoDB engine | core, js |
+| `datawicket-sqlserver` | SQL Server engine | core |
 | `datawicket-link` | Socket protocol, peer identity | core |
 | `datawicket-runtime` | Connection manager, broker, MCP tools | everything above |
 | `datawicket-ui` | Theme, icons and reusable components | core, access, gpui, gpui-component |
@@ -72,7 +73,7 @@ They live in [`crates/core`](../crates/core) and [`crates/access`](../crates/acc
 1. `session.prepare(request)` returns the operations it can see. The request has the source and, for a person, the tab it would run in.
 2. For agents, the broker decides on those before running anything.
 3. `session.run` calls `gate.admit(&operation)` immediately before each operation reaches the server. Only the fixed commands in [the security design](security-design.md#fixed-commands) skip it.
-4. Events go through a bounded channel (64 events, and 8 MiB of decoded rows for Postgres), so a slow reader slows the server cursor instead of filling memory.
+4. Events go through a bounded channel (64 events, and 8 MiB of decoded rows for Postgres and SQL Server), so a slow reader slows the server cursor instead of filling memory.
 5. The last event is always `Finished`. A run that was stopped does not wait for its reader, so rows can be missing. Which operations started still arrives before `Finished`, because it says whether the run may have changed data.
 
 People and agents take the same path with different gates:
@@ -119,6 +120,19 @@ People and agents take the same path with different gates:
 - `Session::browse` and `Session::count` are given no gate, and both can run functions that a read-only transaction does not stop, such as `pg_terminate_backend`. So each is labelled in the transaction it runs in, and only a `Read` is sent. Views that call a function which may change data, and tables with a column whose type does, cannot be opened. The error says why, and that a query in a tab still can.
 - SQL that we write is built as a tree, turned into text by `pg_query`, and must parse back to the same tree.
 
+### SQL Server
+
+- The driver is `mssql-tds`, Microsoft's own, in Rust. It is asynchronous, reads one row at a time and has every type of the server.
+- A session has the same connections as for Postgres: one for each tab that ran something, and five others at most, for the same purposes. Each call has the same limits of time, and each query in it 64 MiB. All definitions that one lookup reads have 64 MiB together, and names beyond that make the label High.
+- The server has no read-only transaction, so nothing stands behind the label. A read-only run therefore sends only what is a `Read`, begins a transaction before each statement and rolls it back afterwards. It is refused while the tab has a transaction open, because the rollback would end that one. The option `ApplicationIntent=ReadOnly` is passed on, but only changes something on an availability group.
+- T-SQL has no separator between statements, and no parser of the server that we could use. The splitter sends each piece as a batch of its own. It ends a piece at `;`, at a line that says `GO`, and before a keyword that can only start a statement. What shares variables or labels stays together, and so do the body of a procedure and a batch that asks about the statement before, as `scope_identity()` and `@@rowcount` do. The statement under the cursor still runs without the others. Such a batch is `High` when any part of it does more than read. When it returns rows more than once, each result gets a tab of its own. A run stops at the first piece that fails. Inside a piece of several statements the server decides, and goes on after most errors.
+- Messages from `print` and `raiserror` arrive when their statement ends, because the driver keeps them until then.
+- The labels of a tab are looked up on its own connection, as for Postgres. A lookup never causes an error, because one could roll back the open transaction. One that takes too long ends the connection of that tab only, and the run says that an open transaction is gone. What an unusual setting, such as `set rowcount 1`, does to the answer makes the label High.
+- A connection has one database for good. `use` works in a tab until the tab closes.
+- A server can send the driver to another address, as Azure SQL does with the connection policy `Redirect`. The driver goes there itself, past a tunnel. **Known limit:** through a tunnel, set the policy to `Proxy`.
+- The driver takes no certificate authority. The certificate in the settings of a connection has to be the server's own.
+- Edits run in one transaction. An update compares the key and the old values of the changed columns, byte for byte, and a delete those of the whole row. Each must change exactly one row, and the table must be the same after it as before. A table with an `instead of` trigger cannot be edited, because the server counts the rows that the trigger was given and not what it did with them.
+
 ### MongoDB
 
 - Each catalog call has 30 seconds, with the time it waits for others, and keeps at most 64 MiB of answers, a page 16 MiB. The server gets the time left as `maxTimeMS`, and stops by itself when a call is dropped. Pages take turns, and so do exact counts, so slow ones cannot use up the driver's connections.
@@ -141,7 +155,7 @@ People and agents take the same path with different gates:
 2. Label each operation with a `Risk` and `Trait`s. The access table, approvals, defaults and temporary grants then work with no changes.
 3. Add its logo to the icon set and one line to the registry.
 
-That is enough to connect, browse, edit and run. Some of what surrounds the editor is written for Postgres or MongoDB: completion of SQL quotes names as Postgres does, completion of JavaScript is for `mongosh`, and agents are told about the two by name. [new-database.md](new-database.md) lists those places.
+That is enough to connect, browse, edit and run. Some of what surrounds the editor is written for Postgres or MongoDB: completion of SQL quotes names as Postgres does, which SQL Server understands too, completion of JavaScript is for `mongosh`, and agents are told about the two by name. [new-database.md](new-database.md) lists those places.
 
 Add a new `AccessRule` only for behaviour that cuts across databases. Never add a setting for one database.
 

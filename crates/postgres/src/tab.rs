@@ -9,10 +9,10 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::{
     connection::{Connection, Connector, Link},
-    outbox::{FinishedPlace, Outbox},
     reader::Reader,
     run::Run,
 };
+use datawicket_core::outbox::{FinishedPlace, Outbox};
 
 /// Owns one server connection, made for the first turn. Runs and questions take turns.
 pub(crate) struct Tab {

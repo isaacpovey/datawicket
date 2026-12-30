@@ -44,7 +44,7 @@ pub(crate) fn plan(install: &Install) -> Result<Plan, InstallError> {
         "Change {} so that \"{SERVERS}\" has this:\n{new}",
         file.display()
     );
-    Ok(Plan::Change(Change {
+    Ok(Plan::Change(Box::new(Change {
         description: as_shown(&match old {
             Some(old) => format!("{shown}\n\nIt replaces all of this:\n{old}"),
             None => shown,
@@ -54,7 +54,7 @@ pub(crate) fn plan(install: &Install) -> Result<Plan, InstallError> {
             before,
             after: config,
         }),
-    }))
+    })))
 }
 
 /// `None` when our entry is there already.

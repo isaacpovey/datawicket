@@ -5,6 +5,7 @@ use std::{
 };
 
 use datawicket_link::BRIDGE_NAME;
+use datawicket_mcp::ClaudeProfile;
 use gpui::{Pixels, size};
 
 use super::{
@@ -15,24 +16,32 @@ use crate::{
     actions::Quit,
     agents::{
         guide,
+        guide::Agents,
         installing::Step,
-        recipes::Program::{self, Claude, Codex, Cursor},
+        recipes::Program::{self, Codex, Cursor},
     },
     main_window,
     test_world::{press_and_release, wait_until},
 };
 
+const CLAUDE: Program = Program::Claude(ClaudeProfile::Usual);
 const CURSOR_FILE: &str = ".cursor/mcp.json";
 const CLAUDE_FILE: &str = ".claude.json";
 /// Can hold a key, so no program gets it to put it back.
 const OLD_ENTRY: &str =
     r#"{"mcpServers":{"datawicket":{"command":"old","env":{"KEY":"from before"}}}}"#;
 
+/// What each of them does to add an entry.
+const CLAUDE_WRITES: &str = r#"echo "$@" >> "$HOME/calls"; printf '{"mcpServers":{"datawicket":{"type":"stdio","command":"%s","args":[],"env":{}}}}' "$7" > "${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json""#;
+const CODEX_WRITES: &str = r#"echo "$@" >> "$HOME/calls"; mkdir -p "$HOME/.codex"; printf '[mcp_servers.datawicket]\ncommand = "%s"\n' "$5" > "$HOME/.codex/config.toml""#;
+
 impl World {
     /// One where the app has its bridge next to it.
     fn with_bridge() -> Self {
         let world = Self::new(&[]);
         world.write((BRIDGE_NAME, ""));
+        fs::create_dir(world.folder.path().join(".cursor")).unwrap();
+        fs::create_dir(world.folder.path().join(".t3")).unwrap();
         world
     }
 
@@ -48,6 +57,19 @@ impl World {
         self.write((name, &format!("#!/bin/sh\n{script}\n")));
         let path = self.folder.path().join(name);
         fs::set_permissions(path, Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// Adds what it is told to, once it has done this.
+    pub(crate) fn add_codex(&self, first: &str) {
+        self.add_program(("codex", &format!("{first}\n{CODEX_WRITES}")));
+    }
+
+    /// Another folder of Claude Code, with these settings.
+    fn add_profile(&self, (name, settings): (&str, &str)) -> Program {
+        let folder = self.folder.path().join(name);
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join(CLAUDE_FILE), settings).unwrap();
+        Program::Claude(ClaudeProfile::Folder(folder))
     }
 
     /// Its settings are gone once it was asked to change them.
@@ -71,7 +93,11 @@ fn open_guide<'a>(
 
 fn show(services: &Services, cx: &mut VisualTestContext) {
     cx.update(|window, cx| guide::show(&services.guide, (window, cx)));
-    cx.run_until_parked();
+    wait_until(cx, |cx| {
+        services
+            .guide
+            .read_with(cx, |guide, _| !matches!(guide.agents, Agents::Looking))
+    });
 }
 
 /// The dialog takes its place in the frame after the one that it changed its height in.
@@ -87,23 +113,27 @@ fn is_at(
     cx: &TestAppContext,
 ) -> bool {
     services.guide.read_with(cx, |guide, _| {
-        let mut installers = guide.installers.iter().flatten();
-        let installer = installers.find(|it| it.recipe.program == program);
-        is_it(&installer.unwrap().step)
+        let mut installers = guide.installers().iter();
+        is_it(&installers.find(|it| it.program == program).unwrap().step)
     })
 }
 
-fn asks_about(at: (&Services, Program), cx: &mut VisualTestContext) {
-    wait_until(cx, |cx| {
-        is_at(at, |step| matches!(step, Step::Asks { .. }), cx)
-    });
+fn asks_about((services, program): (&Services, Program), cx: &mut VisualTestContext) {
+    wait_until(cx, |cx| asked_about(services, cx).contains(&program));
+}
+
+fn asked_about(services: &Services, cx: &TestAppContext) -> Vec<Program> {
+    services.guide.read_with(cx, |guide, _| {
+        let changes = guide.question.iter().flat_map(|it| &it.changes);
+        changes.map(|(program, _)| program.clone()).collect()
+    })
 }
 
 #[gpui::test]
 fn nothing_is_written_before_the_person_agrees(cx: &mut TestAppContext) {
     let world = World::with_bridge();
     let (services, cx) = open_guide(&world, cx);
-    click("Install Cursor", cx);
+    click("Add Cursor", cx);
     asks_about((&services, Cursor), cx);
     // Meant for what was there before.
     click("Make this change", cx);
@@ -120,19 +150,18 @@ fn nothing_is_written_before_the_person_agrees(cx: &mut TestAppContext) {
     });
     assert!(world.read(CURSOR_FILE).unwrap().contains(BRIDGE_NAME));
 
-    click("Install Cursor", cx);
-    wait_until(cx, |cx| {
-        let is_it = |step: &Step| matches!(step, Step::AlreadyInstalled);
-        is_at((&services, Cursor), is_it, cx)
-    });
+    // The next time it is known.
+    show(&services, cx);
+    let is_connected = |step: &Step| matches!(step, Step::Connected);
+    assert!(is_at((&services, Cursor), is_connected, cx));
 }
 
 #[gpui::test]
 fn the_keyboard_installs_and_escape_closes(cx: &mut TestAppContext) {
     let world = World::with_bridge();
     let (services, cx) = open_guide(&world, cx);
-    // Two buttons for each program.
-    cx.simulate_keystrokes("tab tab tab tab tab tab");
+    // One button for each program that is not found, and two for Cursor.
+    cx.simulate_keystrokes("tab tab tab tab");
     press_and_release(cx, "enter");
     asks_about((&services, Cursor), cx);
     look_at_it(cx);
@@ -154,7 +183,7 @@ fn the_keyboard_installs_and_escape_closes(cx: &mut TestAppContext) {
 fn saying_no_changes_nothing(cx: &mut TestAppContext) {
     let world = World::with_bridge();
     let (services, cx) = open_guide(&world, cx);
-    click("Install Cursor", cx);
+    click("Add Cursor", cx);
     asks_about((&services, Cursor), cx);
     look_at_it(cx);
     click("Cancel", cx);
@@ -171,19 +200,11 @@ fn saying_no_changes_nothing(cx: &mut TestAppContext) {
 fn a_program_that_is_not_found_can_still_be_copied(cx: &mut TestAppContext) {
     let world = World::with_bridge();
     let (services, cx) = open_guide(&world, cx);
-    for (button, program) in [("Install Claude Code", Claude), ("Install Codex", Codex)] {
-        click(button, cx);
-        wait_until(cx, |cx| {
-            is_at(
-                (&services, program),
-                |step| matches!(step, Step::NotFound),
-                cx,
-            )
-        });
+    for program in [CLAUDE, Codex] {
+        let is_missing = |step: &Step| matches!(step, Step::NotFound);
+        assert!(is_at((&services, program), is_missing, cx));
     }
     // The first tab goes to the first of these.
-    cx.simulate_keystrokes("escape");
-    show(&services, cx);
     cx.simulate_keystrokes("tab");
     press_and_release(cx, "enter");
     let copied = cx.read_from_clipboard().unwrap().text().unwrap();
@@ -191,11 +212,187 @@ fn a_program_that_is_not_found_can_still_be_copied(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn one_question_adds_every_agent(cx: &mut TestAppContext) {
+    let world = World::with_bridge();
+    world.add_program(("claude", CLAUDE_WRITES));
+    world.add_codex("");
+    let work = world.add_profile((".claude-work", "{}"));
+    let all = [CLAUDE, work, Codex, Cursor];
+
+    let (services, cx) = open_guide(&world, cx);
+    for answer in ["Cancel", "Make this change"] {
+        click("Add all", cx);
+        asks_about((&services, Cursor), cx);
+        assert_eq!(asked_about(&services, cx), all);
+        let shown = services.guide.read_with(cx, |guide, _| {
+            guide.question.as_ref().unwrap().text.to_string()
+        });
+        for file in [
+            CLAUDE_FILE,
+            ".claude-work/.claude.json",
+            ".codex/config.toml",
+            CURSOR_FILE,
+        ] {
+            let file = world.folder.path().join(file);
+            assert!(shown.contains(file.to_str().unwrap()), "{shown}");
+        }
+        look_at_it(cx);
+        assert_eq!((world.read("calls"), world.read(CURSOR_FILE)), (None, None));
+        click(answer, cx);
+    }
+    for program in all {
+        wait_until(cx, |cx| {
+            let is_done = |step: &Step| matches!(step, Step::Installed);
+            is_at((&services, program.clone()), is_done, cx)
+        });
+    }
+    assert_eq!(world.read("calls").unwrap().lines().count(), 3);
+    show(&services, cx);
+    assert!(cx.debug_bounds("Add all").is_none());
+}
+
+#[gpui::test]
+fn an_old_entry_that_is_lost_later_waits_its_turn(cx: &mut TestAppContext) {
+    let world = World::with_bridge();
+    let work = world.add_profile((".claude-work", &OLD_ENTRY.replace("before", "work")));
+    world.write((CLAUDE_FILE, OLD_ENTRY));
+    world.add_program((
+        "claude",
+        r#"echo '{}' > "${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"; [ "$2" = remove ]"#,
+    ));
+    let (services, cx) = open_guide(&world, cx);
+    click("Add all", cx);
+    asks_about((&services, work.clone()), cx);
+    look_at_it(cx);
+    click("Make this change", cx);
+    let is_lost = |step: &Step| matches!(step, Step::NotPutBack { .. });
+    wait_until(cx, |cx| is_at((&services, work.clone()), is_lost, cx));
+
+    look_at_it(cx);
+    click("I have it, close", cx);
+    // The second of a double click.
+    click("I have it, close", cx);
+    assert!(is_at((&services, work.clone()), is_lost, cx));
+    look_at_it(cx);
+    click("Copy the old entry", cx);
+    let copied = cx.read_from_clipboard().unwrap().text().unwrap();
+    assert!(copied.contains("from work"));
+}
+
+#[gpui::test]
+fn a_closed_window_stays_closed_while_nothing_is_lost(cx: &mut TestAppContext) {
+    let world = World::with_bridge();
+    world.add_program(("claude", CLAUDE_WRITES));
+    world.add_codex(r#"while [ ! -e "$HOME/go on" ]; do sleep 0.01; done"#);
+    let (services, _) = install("Add all", (&world, cx));
+    let first = cx.windows()[0];
+    cx.update_window(first, |_, window, _| window.remove_window())
+        .unwrap();
+    let is_done = |step: &Step| matches!(step, Step::Installed);
+    let windows_after = |cx: &mut TestAppContext, program: Program| {
+        for _ in 0..400 {
+            cx.run_until_parked();
+            if is_at((&services, program.clone()), is_done, cx) {
+                return cx.windows().len();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("it was not added");
+    };
+    assert_eq!(windows_after(cx, CLAUDE), 0);
+    world.write(("go on", ""));
+    assert_eq!(windows_after(cx, Codex), 0);
+}
+
+#[gpui::test]
+fn settings_that_cannot_be_read_are_not_guessed_at(cx: &mut TestAppContext) {
+    let world = World::with_bridge();
+    world.add_program(("claude", ""));
+    world.add_program(("codex", ""));
+    world.write((CLAUDE_FILE, "{"));
+    fs::create_dir(world.folder.path().join(".t3/userdata")).unwrap();
+    world.write((".t3/userdata/settings.json", "{"));
+    let (services, cx) = open_guide(&world, cx);
+    let is_unclear = |step: &Step| matches!(step, Step::Unclear(_));
+    assert!(is_at((&services, CLAUDE), is_unclear, cx));
+    assert!(cx.debug_bounds("Open T3 Code").is_none());
+    click("Add all", cx);
+    asks_about((&services, Cursor), cx);
+    assert_eq!(asked_about(&services, cx), [Codex, Cursor]);
+}
+
+#[gpui::test]
+fn a_program_that_is_gone_is_not_added(cx: &mut TestAppContext) {
+    let world = World::with_bridge();
+    let bridge = world.folder.path().join(BRIDGE_NAME);
+    let entry = serde_json::json!({ "mcpServers": { "datawicket": { "command": bridge } } });
+    world.write((CLAUDE_FILE, &entry.to_string()));
+    let (services, cx) = open_guide(&world, cx);
+    let is_missing = |step: &Step| matches!(step, Step::NotFound);
+    assert!(is_at((&services, CLAUDE), is_missing, cx));
+}
+
+#[gpui::test]
+fn t3_code_that_is_connected_has_nothing_to_press(cx: &mut TestAppContext) {
+    let world = World::with_bridge();
+    let bridge = world.folder.path().join(BRIDGE_NAME);
+    fs::create_dir(world.folder.path().join(".t3/userdata")).unwrap();
+    let transport =
+        serde_json::json!({ "type": "stdio", "command": bridge, "args": [], "env": [] });
+    let server = serde_json::json!({ "enabled": true, "transport": transport });
+    let settings = serde_json::json!({ "mcpServers": { "datawicket": server } });
+    world.write((".t3/userdata/settings.json", &settings.to_string()));
+    let (_services, cx) = open_guide(&world, cx);
+    assert!(cx.debug_bounds("Add Cursor").is_some());
+    assert!(cx.debug_bounds("Open T3 Code").is_none());
+}
+
+#[gpui::test]
+fn t3_code_opens_with_the_request_that_is_shown(cx: &mut TestAppContext) {
+    let world = World::with_bridge();
+    let (services, cx) = open_guide(&world, cx);
+    let shown = services
+        .guide
+        .read_with(cx, |guide, _| guide.t3_code.clone());
+    click("Open T3 Code", cx);
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        shown.map(|it| it.link).as_deref()
+    );
+
+    click("Add Cursor", cx);
+    asks_about((&services, Cursor), cx);
+    look_at_it(cx);
+    assert!(cx.debug_bounds("Open T3 Code").is_none());
+}
+
+#[gpui::test]
+fn the_smallest_window_shows_every_agent_with_the_arrows(cx: &mut TestAppContext) {
+    let world = World::with_bridge();
+    world.add_program(("claude", ""));
+    for number in 0..10 {
+        world.add_profile((&format!(".claude-{number}"), "{}"));
+    }
+    let (_services, cx) = open_guide(&world, cx);
+    let smallest = size(px(880.), px(520.));
+    cx.simulate_resize(smallest);
+    let last = cx.debug_bounds("Open T3 Code").unwrap();
+    assert!(last.top() > smallest.height);
+    for _ in 0..20 {
+        cx.simulate_keystrokes("down");
+    }
+    let last = cx.debug_bounds("Open T3 Code").unwrap();
+    assert!(last.bottom() < smallest.height);
+    click("Open T3 Code", cx);
+    assert!(cx.opened_url().is_some());
+}
+
+#[gpui::test]
 fn a_program_that_fails_leaves_the_settings_and_says_so(cx: &mut TestAppContext) {
     let world = World::with_bridge();
     world.add_program(("codex", "echo no >&2; exit 1"));
     let (services, cx) = open_guide(&world, cx);
-    click("Install Codex", cx);
+    click("Add Codex", cx);
     asks_about((&services, Codex), cx);
     look_at_it(cx);
     click("Make this change", cx);
@@ -213,7 +410,7 @@ fn a_program_that_fails_leaves_the_settings_and_says_so(cx: &mut TestAppContext)
 
 fn has_lost(services: &Services, cx: &TestAppContext) -> bool {
     let has_lost = |step: &Step| matches!(step, Step::NotPutBack { .. });
-    is_at((services, Claude), has_lost, cx)
+    is_at((services, CLAUDE), has_lost, cx)
 }
 
 #[gpui::test]
@@ -221,15 +418,14 @@ fn an_old_entry_stays_until_the_person_closes_it(cx: &mut TestAppContext) {
     let world = World::with_bridge();
     world.add_careless_claude();
     let (services, cx) = open_guide(&world, cx);
-    click("Install Claude Code", cx);
-    asks_about((&services, Claude), cx);
+    click("Add Claude Code", cx);
+    asks_about((&services, CLAUDE), cx);
     look_at_it(cx);
     click("Make this change", cx);
     wait_until(cx, |cx| has_lost(&services, cx));
 
     look_at_it(cx);
     cx.simulate_keystrokes("escape");
-    click("Install Claude Code", cx);
     look_at_it(cx);
     assert!(has_sheet(cx) && has_lost(&services, cx));
 
@@ -265,11 +461,8 @@ fn install<'a>(
 fn quitting_waits_for_an_install_and_then_goes_on(cx: &mut TestAppContext) {
     let world = World::with_bridge();
     // Until the test lets it.
-    world.add_program((
-        "codex",
-        r#"while [ ! -e "$HOME/go on" ]; do sleep 0.01; done"#,
-    ));
-    let (services, cx) = install("Install Codex", (&world, cx));
+    world.add_codex(r#"while [ ! -e "$HOME/go on" ]; do sleep 0.01; done"#);
+    let (services, cx) = install("Add Codex", (&world, cx));
     cx.deactivate_window();
     cx.dispatch_action(Quit);
     assert_eq!(quits(&world), 0);
@@ -290,7 +483,7 @@ fn quitting_waits_for_an_install_and_then_goes_on(cx: &mut TestAppContext) {
 fn quitting_waits_until_the_person_has_an_old_entry(cx: &mut TestAppContext) {
     let world = World::with_bridge();
     world.add_careless_claude();
-    let (services, cx) = install("Install Claude Code", (&world, cx));
+    let (services, cx) = install("Add Claude Code", (&world, cx));
     wait_until(cx, |cx| has_lost(&services, cx));
     cx.dispatch_action(Quit);
     look_at_it(cx);
@@ -304,7 +497,7 @@ fn quitting_waits_until_the_person_has_an_old_entry(cx: &mut TestAppContext) {
 fn an_old_entry_stays_when_the_bridge_is_gone(cx: &mut TestAppContext) {
     let world = World::with_bridge();
     world.add_careless_claude();
-    let (services, cx) = install("Install Claude Code", (&world, cx));
+    let (services, cx) = install("Add Claude Code", (&world, cx));
     wait_until(cx, |cx| has_lost(&services, cx));
     fs::remove_file(world.folder.path().join(BRIDGE_NAME)).unwrap();
     show(&services, cx);
@@ -314,10 +507,13 @@ fn an_old_entry_stays_when_the_bridge_is_gone(cx: &mut TestAppContext) {
 #[gpui::test]
 fn only_one_program_is_looked_at_at_a_time(cx: &mut TestAppContext) {
     let world = World::with_bridge();
+    world.add_program(("codex", ""));
     let (services, cx) = open_guide(&world, cx);
-    services.guide.update(cx, |guide, cx| {
-        guide.look(Cursor, cx);
-        guide.look(Codex, cx);
+    cx.update(|window, cx| {
+        services.guide.update(cx, |guide, cx| {
+            guide.look(vec![Cursor], (window, cx));
+            guide.look(vec![Codex], (window, cx));
+        });
     });
     let is_ready = |step: &Step| matches!(step, Step::Ready);
     assert!(is_at((&services, Codex), is_ready, cx));
@@ -329,9 +525,8 @@ fn left_to_read(services: &Services, cx: &mut VisualTestContext) -> (Pixels, Pix
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
     services.guide.read_with(cx, |guide, _| {
-        let mut installers = guide.installers.iter().flatten();
-        let asking = installers.find(|it| it.step.is_question()).unwrap();
-        (asking.read.max_offset().y, -asking.read.offset().y)
+        assert!(guide.question.is_some());
+        (guide.read.max_offset().y, -guide.read.offset().y)
     })
 }
 
@@ -339,10 +534,12 @@ fn left_to_read(services: &Services, cx: &mut VisualTestContext) -> (Pixels, Pix
 fn a_change_is_shown_whole_or_can_be_read_with_the_arrows(cx: &mut TestAppContext) {
     let world = World::with_bridge();
     world.add_careless_claude();
+    let long = OLD_ENTRY.replace("before", &"before ".repeat(100));
+    world.write((CLAUDE_FILE, &long));
     let (services, cx) = open_guide(&world, cx);
     cx.simulate_resize(size(px(1440.), px(900.)));
-    click("Install Claude Code", cx);
-    asks_about((&services, Claude), cx);
+    click("Add Claude Code", cx);
+    asks_about((&services, CLAUDE), cx);
     assert_eq!(left_to_read(&services, cx).0, px(0.));
 
     let smallest = size(px(880.), px(520.));
@@ -367,8 +564,8 @@ fn an_old_entry_comes_back_when_its_window_was_closed(cx: &mut TestAppContext) {
     let first = cx.windows()[0];
     let window = VisualTestContext::from_window(first, cx).into_mut();
     show(&services, window);
-    click("Install Claude Code", window);
-    asks_about((&services, Claude), window);
+    click("Add Claude Code", window);
+    asks_about((&services, CLAUDE), window);
     look_at_it(window);
     click("Make this change", window);
     cx.update_window(first, |_, window, _| window.remove_window())

@@ -19,6 +19,7 @@ datawicket-mongo = { path = "crates/mongo" }
 datawicket-postgres = { path = "crates/postgres" }
 datawicket-runtime = { path = "crates/runtime" }
 datawicket-secrets = { path = "crates/secrets" }
+datawicket-sqlserver = { path = "crates/sqlserver" }
 datawicket-store = { path = "crates/store" }
 datawicket-tunnel = { path = "crates/tunnel" }
 datawicket-ui = { path = "crates/ui" }
@@ -48,6 +49,7 @@ jsonc-parser = { version = "0.34.2", features = ["cst"] }
 libc = "0.2.192"
 mach2 = "0.6.0"
 mongodb = { version = "3.11.0", default-features = false, features = ["aws-auth", "bson-3", "compat-3-3-0", "dns-resolver", "rustls-tls"] }
+mssql-tds = { version = "0.5.0", default-features = false }
 nix = { version = "0.31.4", default-features = false }
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false }
@@ -88,6 +90,7 @@ tree-sitter = "0.27.2"
 # Stays on the version gpui-component uses: two copies would define the same C symbols
 tree-sitter-javascript = "0.23.1"
 unicode-properties = "0.1.3"
+url = "2"
 uuid = { version = "1", features = ["v7", "serde"] }
 
 [workspace.lints.cargo]

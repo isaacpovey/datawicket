@@ -11,6 +11,7 @@ use datawicket_runtime::{
     Broker, BrokerSetup, ConnectionSetup, Connections, EngineRegistry, SystemClock,
 };
 use datawicket_secrets::{KeychainSealer, Secrets};
+use datawicket_sqlserver::SqlServerEngine;
 use datawicket_store::{OpenStore, Store};
 use datawicket_tunnel::{AwsTools, TunnelSettings, Tunnels};
 
@@ -87,6 +88,7 @@ pub fn engines() -> EngineRegistry {
     EngineRegistry::new(vec![
         Arc::new(PostgresEngine::default()),
         Arc::new(MongoEngine::default()),
+        Arc::new(SqlServerEngine::default()),
     ])
 }
 
