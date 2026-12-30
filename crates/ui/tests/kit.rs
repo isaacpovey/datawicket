@@ -175,7 +175,7 @@ fn gpui_component_widgets_use_our_colours(cx: &mut TestAppContext) {
 #[test]
 fn every_icon_and_logo_is_bundled() {
     let files = Assets.list("").unwrap();
-    assert_eq!(files.len(), IconName::ALL.len() + 2);
+    assert_eq!(files.len(), IconName::ALL.len() + 3);
     for file in files {
         assert!(Assets.load(&file).unwrap().is_some());
     }
@@ -186,6 +186,7 @@ fn every_icon_and_logo_is_bundled() {
 fn an_engine_names_its_logo() {
     assert_eq!(Logo::try_from("postgres"), Ok(Logo::PostgreSql));
     assert_eq!(Logo::try_from("mongo"), Ok(Logo::MongoDb));
+    assert_eq!(Logo::try_from("sqlserver"), Ok(Logo::SqlServer));
     assert!(Logo::try_from("oracle").is_err());
 }
 

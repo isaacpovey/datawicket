@@ -17,6 +17,7 @@ datawicket-mongo.workspace = true
 datawicket-postgres.workspace = true
 datawicket-runtime.workspace = true
 datawicket-secrets.workspace = true
+datawicket-sqlserver.workspace = true
 datawicket-store.workspace = true
 datawicket-tunnel.workspace = true
 datawicket-ui.workspace = true

@@ -176,7 +176,7 @@ impl Draft {
     fn basic(&self, choice: Choice) -> Self {
         let plain = Self {
             picked: Picked {
-                sign_in: Some(SignInKind::None),
+                sign_in: Some(self.plain_sign_in()),
                 route: RouteKind::Direct,
                 tls: TlsKind::Verified,
                 discover_hosts: false,

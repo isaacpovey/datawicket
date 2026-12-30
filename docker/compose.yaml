@@ -7,6 +7,13 @@
 #   Postgres 18   postgres://shop:shop@localhost:54318/shop
 #   MongoDB 6     mongodb://localhost:27606/activity?directConnection=true
 #   MongoDB 8     mongodb://localhost:27608/activity?directConnection=true
+#   SQL Server    sqlserver://shop:shop@localhost:14325/shop
+#
+# SQL Server only starts when it is named, because it needs 2 GB and an x86 machine or Rosetta:
+#
+#   docker compose -f docker/compose.yaml up --wait sqlserver-2025
+#
+# By starting it you accept Microsoft's licence for the Developer edition: https://go.microsoft.com/fwlink/?linkid=857698
 
 name: datawicket
 
@@ -59,3 +66,24 @@ services:
     <<: *mongo
     image: mongo:8
     ports: ["127.0.0.1:27608:27017"]
+
+  sqlserver-2025:
+    image: mcr.microsoft.com/mssql/server:2025-latest
+    platform: linux/amd64
+    profiles: [sqlserver]
+    ports: ["127.0.0.1:14325:1433"]
+    entrypoint: [/bin/bash, /seed/start.sh]
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: Developer
+      MSSQL_SA_PASSWORD: Only-for-samples-1
+      MSSQL_MEMORY_LIMIT_MB: "1536"
+    volumes:
+      - ./sqlserver.sh:/seed/start.sh:ro
+      - ./seed/shop-sqlserver.sql:/seed/shop.sql:ro
+    mem_limit: 2g
+    healthcheck:
+      test: [CMD, test, -e, /tmp/seeded]
+      interval: 10s
+      start_period: 180s
+      start_interval: 1s

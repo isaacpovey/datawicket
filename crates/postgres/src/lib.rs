@@ -8,7 +8,6 @@ mod encode;
 mod engine;
 mod error;
 mod json;
-mod outbox;
 mod preview;
 mod reader;
 mod rows;

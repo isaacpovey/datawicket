@@ -33,11 +33,11 @@ use crate::{
     connection::{CONNECT_TIMEOUT, Connection, Connector},
     edits,
     error::during_own_query,
-    outbox::{Channel, Outbox},
     preview,
     shared::Shared,
     tab::{Purpose, Tab},
 };
+use datawicket_core::outbox::{Channel, Outbox};
 
 /// For looking up the names in a source.
 const LABEL_TIMEOUT: Duration = Duration::from_secs(10);

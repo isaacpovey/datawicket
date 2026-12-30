@@ -37,7 +37,11 @@ pub(super) fn name_at((source, offset): (&str, usize)) -> Vec<String> {
 
 fn part((text, characters): (&str, &mut Peekable<CharIndices<'_>>)) -> Option<String> {
     if characters.next_if(|(_, next)| *next == '"').is_some() {
-        return quoted(characters);
+        return quoted((characters, '"'));
+    }
+    // As in SQL Server. No name in Postgres starts with it.
+    if characters.next_if(|(_, next)| *next == '[').is_some() {
+        return quoted((characters, ']'));
     }
     let (start, _) = *characters.peek()?;
     let in_name = |(_, next): &(usize, char)| next.is_alphanumeric() || matches!(next, '_' | '$');
@@ -47,11 +51,11 @@ fn part((text, characters): (&str, &mut Peekable<CharIndices<'_>>)) -> Option<St
     (start < end).then(|| text[start..end].to_lowercase())
 }
 
-/// Two quotes stand for one. `None` when it never ends.
-fn quoted(characters: &mut Peekable<CharIndices<'_>>) -> Option<String> {
+/// Two of what ends it stand for one. `None` when it never ends.
+fn quoted((characters, end): (&mut Peekable<CharIndices<'_>>, char)) -> Option<String> {
     let mut name = String::new();
     while let Some((_, next)) = characters.next() {
-        if next == '"' && characters.next_if(|(_, after)| *after == '"').is_none() {
+        if next == end && characters.next_if(|(_, after)| *after == end).is_none() {
             return Some(name);
         }
         name.push(next);

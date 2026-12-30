@@ -52,9 +52,9 @@ Limits:
 
 Every operation gets a label: Read, Change or High risk, with notes such as "has no filter". The label and the [level of the connection](connecting-agents.md#what-an-agent-may-do) decide. If a query holds several operations, the strictest answer counts for all.
 
-Postgres queries are read with Postgres's own parser, on the connection where they will run, so that names mean the same. MongoDB operations are labelled from the command that is about to be sent, not from the text of the script. What is not understood is High risk.
+Postgres queries are read with Postgres's own parser, on the connection where they will run, so that names mean the same. SQL Server queries are compared with lists of what is known to only read, because its parser cannot be used outside the server. MongoDB operations are labelled from the command that is about to be sent, not from the text of the script. What is not understood is High risk.
 
-A Postgres query from an agent that is labelled as Read runs in a read-only transaction, so the server is a second check behind the label. MongoDB has nothing like it. There the label is the only check.
+A Postgres query from an agent that is labelled as Read runs in a read-only transaction, so the server is a second check behind the label. MongoDB and SQL Server have nothing like it. There the label is the only check. On SQL Server the query runs in a transaction that is always rolled back.
 
 ### What the labels cannot know
 

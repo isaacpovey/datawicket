@@ -1,0 +1,30 @@
+[package]
+name = "datawicket-sqlserver"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+integration = []
+
+[dependencies]
+async-trait.workspace = true
+datawicket-core.workspace = true
+mssql-tds.workspace = true
+percent-encoding.workspace = true
+secrecy.workspace = true
+thiserror.workspace = true
+time = { workspace = true, features = ["formatting", "macros", "parsing"] }
+tokio = { workspace = true, features = ["macros", "rt", "time"] }
+tokio-util.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+rcgen.workspace = true
+testcontainers.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true

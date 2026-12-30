@@ -61,10 +61,13 @@ impl Results {
     pub fn take(&mut self, event: RunEvent) -> Option<NewRows> {
         match event {
             RunEvent::Started { operation, .. } => {
-                self.start(operation.source);
+                self.start(Arc::new(operation.source));
                 None
             }
-            RunEvent::Columns(columns) => self.add(Some(columns), vec![]),
+            RunEvent::Columns(columns) => {
+                self.start_another_result();
+                self.add(Some(columns), vec![])
+            }
             RunEvent::Rows(rows) => self.add(None, rows),
             // Only scripts have them, and those are shown by `Script`.
             RunEvent::Result { .. } | RunEvent::MoreItems(_) => None,
@@ -78,8 +81,11 @@ impl Results {
                 None
             }
             RunEvent::OperationDone { affected, took, .. } => {
+                // All that this one returned.
+                let open = self.statements.iter_mut();
+                open.filter(|statement| statement.took.is_none())
+                    .for_each(|statement| statement.took = Some(took));
                 let statement = self.last()?;
-                statement.took = Some(took);
                 if let (Some(changed), Returned::Nothing) = (affected, statement.returned) {
                     statement.returned = Returned::Changed(changed);
                 }
@@ -128,11 +134,21 @@ impl Results {
         self.hidden_rows + shown.sum::<u64>()
     }
 
-    fn start(&mut self, source: String) {
+    /// A batch that the engine cannot split can return rows more than once.
+    fn start_another_result(&mut self) {
+        let last = self
+            .last()
+            .filter(|last| matches!(last.returned, Returned::Rows(_)));
+        if let Some(source) = last.map(|last| Arc::clone(&last.source)) {
+            self.start(source);
+        }
+    }
+
+    fn start(&mut self, source: Arc<String>) {
         self.is_past_last_tab = self.statements.len() == MOST_TABS;
         if !self.is_past_last_tab {
             self.statements.push(Statement {
-                source: Arc::new(source),
+                source,
                 returned: Returned::Nothing,
                 took: None,
             });
@@ -265,6 +281,21 @@ mod tests {
             ]
         );
         assert_eq!(results.rows(), 5);
+    }
+
+    #[test]
+    fn one_statement_can_return_rows_more_than_once() {
+        let results = after([
+            started("batch"),
+            RunEvent::Columns(columns()),
+            RunEvent::Rows(rows(2)),
+            RunEvent::Columns(columns()),
+            RunEvent::Rows(rows(3)),
+            done(None),
+        ]);
+        let returned: Vec<_> = results.statements.iter().map(|one| one.returned).collect();
+        assert_eq!(returned, [Returned::Rows(2), Returned::Rows(3)]);
+        assert!(results.statements.iter().all(|one| one.took.is_some()));
     }
 
     #[test]

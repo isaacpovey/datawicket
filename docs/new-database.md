@@ -75,7 +75,7 @@ Return the variant of `EngineError` that says what happened, because the app off
 | `crates/app/src/complete/mongo` | JavaScript means `mongosh`, with `db` and MongoDB's operators |
 | `crates/app/src/data/typed.rs` | JSON typed into a cell is checked by Postgres's rules, and documents are typed as in `mongosh` |
 | `crates/app/src/structure`, `tree`, `playground` | Documents are shown and copied as `mongosh` text or as MongoDB's extended JSON |
-| `crates/runtime/src/mcp` | Agents get documents as extended JSON. The descriptions of the tools name Postgres and MongoDB, and the hint about an unknown name reads it as Postgres does |
+| `crates/runtime/src/mcp` | Agents get documents as extended JSON. The descriptions of the tools name each database, and the hint about an unknown name reads it as Postgres or SQL Server does |
 
 A new language needs a new value of `Language`. The compiler then shows every place that has to decide about it.
 

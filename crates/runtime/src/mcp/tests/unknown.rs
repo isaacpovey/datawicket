@@ -23,6 +23,8 @@ fn the_unknown_name_is_read_from_the_source() {
         ("orders where", vec!["orders"]),
         ("Public.Orders)", vec!["public", "orders"]),
         (r#""Order ""lines""".id"#, vec![r#"Order "lines""#, "id"]),
+        ("[Order [lines]]].id", vec!["Order [lines]", "id"]),
+        ("[never closed", vec![]),
         ("prénom, x", vec!["prénom"]),
         ("o.", vec!["o"]),
         (r#""never closed"#, vec![]),

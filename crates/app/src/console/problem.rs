@@ -205,6 +205,7 @@ impl Problem {
             | ExportError::NoRows
             | ExportError::NoColumn
             | ExportError::RepeatedField
+            | ExportError::SeveralResults
             | ExportError::Incomplete => sentence(&error.to_string()),
         };
         Self::failed("Export failed", message)

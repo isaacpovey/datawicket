@@ -11,6 +11,7 @@ use datawicket_core::{
 use datawicket_mongo::MongoEngine;
 use datawicket_postgres::PostgresEngine;
 use datawicket_runtime::EngineRegistry;
+use datawicket_sqlserver::SqlServerEngine;
 
 use super::{
     address::{self, Spec},
@@ -26,6 +27,7 @@ fn engines() -> EngineRegistry {
     let engines: Vec<Arc<dyn Engine>> = vec![
         Arc::new(PostgresEngine::default()),
         Arc::new(MongoEngine::default()),
+        Arc::new(SqlServerEngine::default()),
     ];
     EngineRegistry::new(engines)
 }
@@ -132,6 +134,37 @@ fn mongodb_choices_that_do_not_work_together_say_why() {
             None,
         ),
     ]);
+}
+
+/// Its only way to sign in is picked from the start, so nothing else is ruled out by "None".
+#[test]
+fn an_engine_that_needs_a_password_asks_for_one_from_the_start() {
+    let sql_server = Arc::clone(&engines().engines()[2]);
+    let drafts = [
+        ("new", empty(2)),
+        (
+            "after Postgres",
+            empty(0).with_engine(Arc::clone(&sql_server)),
+        ),
+        (
+            "after None in Postgres",
+            empty(0)
+                .with(Choice::SignIn(SignInKind::None))
+                .with_engine(sql_server),
+        ),
+    ];
+    for (name, draft) in drafts {
+        assert_eq!(draft.sign_in(), SignInKind::Password, "{name}");
+        assert!(draft.fields(None).contains(&Field::Password), "{name}");
+        for tls in [TlsKind::Verified, TlsKind::Unverified, TlsKind::Off] {
+            assert_eq!(draft.why_not(Choice::Tls(tls)), None, "{name}: {tls:?}");
+        }
+        assert_eq!(
+            draft.routes(),
+            [RouteKind::Direct, RouteKind::Ssh, RouteKind::AwsSsm],
+            "{name}"
+        );
+    }
 }
 
 #[test]

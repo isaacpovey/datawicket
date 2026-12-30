@@ -1,0 +1,258 @@
+# Risk and traits | objects | statement
+# An object is a table in the database `shop` unless it says otherwise.
+
+# Reads
+read | | select 1
+read | dbo.orders | select * from orders
+read | dbo.orders | SELECT * FROM dbo.Orders WHERE id = 1
+read | dbo.orders | select * from [dbo].[orders] as [o]
+read | dbo.orders | select * from "orders"
+read | dbo.orders | select * from shop..orders
+read | dbo.customers dbo.orders | select o.id, c.name from orders o join customers c on c.id = o.customer_id
+read | dbo.customers dbo.orders | select * from orders o, customers c
+read | dbo.customers dbo.orders | select * from orders o join (select * from customers) c on c.id = o.id
+read | dbo.customers dbo.orders | select id from orders union all select id from customers
+read | dbo.customers dbo.orders | select * from orders where exists (select 1 from customers)
+read | dbo.orders | select status, count(*), sum(total) from orders group by status having count(*) > 1
+read | dbo.orders | select rank() over (partition by status order by total) from orders
+read | dbo.orders | with a as (select * from orders), b (id) as (select id from a) select * from b
+read | dbo.orders | with a as (select * from orders), b as (select a.* from a) select b.*, 1 c from b
+read | dbo.orders | select top (10) * from orders with (nolock) order by id desc
+read | dbo.customers dbo.orders | select o.*, c.name from orders o join customers c on c.id = o.customer_id
+read | dbo.orders | select dbo.orders.*, [orders].* from dbo.orders
+read | dbo.orders | select * from orders (nolock)
+read | dbo.orders | select * from orders order by id offset 10 rows fetch next 10 rows only
+read | dbo.orders | select * from orders for json path, root('orders')
+read | dbo.customers dbo.orders | select * from orders o inner merge join customers c on c.id = o.id option (merge join, use hint('A'))
+read | dbo.orders | select * from (values (1), (2)) v (id) join orders o on o.id = v.id
+read | dbo.orders | select [delete], "update" from orders
+read | | select 'delete from orders'
+read | | select 1 /* delete from orders */
+read | | select 1 -- delete from orders
+read | | select getdate(), newid(), @@version, current_timestamp, system_user
+read | | select coalesce(1, 2), left('a', 1), convert(varchar(10), 1), cast(1 as decimal(9, 2)), try_convert(int, 'a')
+read | | select trim('a' from 'aba')
+read | | select * from openjson('[1]') with (a int '$')
+read | | select * from string_split('a,b', ',') s
+read | | select geography::Point(1, 2, 4326)
+read | | select * from sys.objects o join sys.dm_exec_sessions s on 1 = 1
+read | | select * from sys.dm_exec_sql_text(0x01) t
+read | | select * from information_schema.tables
+read | | select * from #work
+read | | declare @a int = 1; set @a = 2; select @a
+read | dbo.orders | declare @a table (id int); insert into @a select id from orders; select * from @a
+read | | print 'a'
+read | dbo.orders | select * from bills
+read | view:dbo.open_orders | select * from open_orders
+read | dbo.nowhere | select * from nowhere
+read | view:dbo.latest | select * from latest
+read | | select * from dbo.ranked(1) r
+read | | with nested as (select 1 a) select n.* from nested n
+read | | with Work as (select 1 a) select n.* from work n
+read | dbo.customers dbo.orders | select * from orders for system_time all, customers
+read | dbo.output | select * from output
+read | dbo.apply dbo.using | select * from apply, using
+read | dbo.customers dbo.orders | select * from orders output, customers
+read | dbo.customers dbo.orders | select * from orders as output join customers on 1 = 1
+read | dbo.orders | select cast(id as character(10)) from orders
+read | | select * from sys.dm_db_index_physical_stats(1, null, null, null, null)
+
+# A name that `with` makes stands for something else before that
+high hidden_effects | view:dbo.nested | with a as (select * from nested), nested as (select 1 b) select * from a
+high hidden_effects | view:dbo.nested | declare @a int; with nested as (select 1 b) select * from nested select * from nested
+high hidden_effects | view:dbo.nested | with NESTED as (select 1 b) select * from nested
+high hidden_effects | view:dbo.nested | with nested as (select 1 b) select * from .nested
+high hidden_effects | view:dbo.nested | with nested as (select 1 b) select * from ..nested
+high hidden_effects | view:dbo.nested | with nested as (select 1 b) select * from nested where 1 = 1 (select * from nested)
+high hidden_effects | view:dbo.nested | with nested as (select 1 b) select 1 year ((select * from nested))
+high hidden_effects | view:dbo.nested | declare @a int; with nested as (select 1 b) (select b from nested) select * from nested
+change | dbo.orders | with nested as (select 1 b) insert orders (id) values (1)
+high hidden_effects | dbo.orders view:dbo.nested | with nested as (select 1 b) insert orders default values (select * from nested)
+high no_filter hidden_effects | dbo.orders view:dbo.nested | with nested as (select 1 b) delete orders output deleted.* (select * from nested)
+read | | with nested as (select 1 b) (select b from nested)
+read | | with nested as (select 1 b) select * from nested where b in (select b from nested)
+read | dbo.orders | with orders as (select 1 id) select isnull((select 1), 2), (select id from orders)
+
+# What nobody can look into
+read | dbo.orders | select dbo.tax(total) from orders
+read | | select * from dbo.lines(1) l
+read hidden_effects | view:dbo.hidden_view | select * from hidden_view
+read hidden_effects | far/shop/dbo/orders | select * from far.shop.dbo.orders
+read hidden_effects | dbo.orders | select o.details.value('(/a)[1]', 'int') from orders o
+read hidden_effects | dbo.orders | select o.place.STAsText() from orders o
+high hidden_effects | | select dbo.evil()
+high hidden_effects | | select made_up_by_the_server(1)
+high hidden_effects | | select * from made_up_by_the_server(1)
+high hidden_effects | view:dbo.newer | select * from newer
+high hidden_effects | | select dbo.hidden_function()
+high hidden_effects | | select dbo.compiled()
+high hidden_effects | | select dbo.traps()
+high hidden_effects | view:dbo.nested | select * from nested
+high hidden_effects | view:dbo.reaching | select * from reaching
+high hidden_effects | | select * from openrowset(bulk 'a', single_clob) a
+read | dbo.orders | select * from containstable(orders, note, 'a') o
+high hidden_effects | | select * from openquery(far, 'delete from orders') a
+high hidden_effects | | select * from sys.dm_os_file_exists('\\a\b')
+high hidden_effects | | select * from sys.fn_trace_gettable('\\a\b.trc', default)
+high hidden_effects | | select * from sys.fn_dump_dblog(null, null, 'DISK', 1, '\\a\b.bak')
+high hidden_effects | | select * from files('\\a\b')
+high hidden_effects | | select * from fn_trace_gettable('\\a\b.trc', default)
+high hidden_effects | | select dbo.query()
+high hidden_effects | | select .dbo.evil()
+high hidden_effects | | select top (1) .dbo.evil()
+high hidden_effects | view:dbo.product | select * from product (nolock)
+high hidden_effects | | select * from label(1)
+high hidden_effects | | select dbo.evil::Danger
+read | | select geography::[Null]
+read | dbo.orders | select json_object('id': id, 'note': isnull(note, '')) from orders
+high hidden_effects | dbo.orders view:dbo.nested | select * from orders for path as a, nested
+high not_understood | | select * from containstable(.orders, note, 'a') o
+high hidden_effects | dbo.orders view:dbo.nested | select * from orders for system_time all, nested
+high hidden_effects | dbo.orders view:dbo.nested | select * from orders output, nested
+high hidden_effects | | select top (1) made_up_by_the_server(1)
+high hidden_effects | | declare @a table (id int, b as made_up_by_the_server(1)); insert @a (id) values (1)
+high hidden_effects | | select dbo.geography::Evil(1)
+read hidden_effects | far/master/sys/objects | select * from far.master.sys.objects
+read | dbo.orders | select * from changetable(changes orders, 0) a
+
+# Reads that others wait for
+change | dbo.orders | select * from orders with (updlock)
+change | dbo.orders | select * from orders with (tablockx, holdlock)
+change | dbo.orders | select * from orders (xlock)
+change | dbo.orders | select * from orders with (index = 1 updlock)
+change | dbo.orders | select * from orders with (repeatableread)
+change | view:dbo.locking | select * from locking
+change | | select next value for order_ids
+
+# Changes
+change | dbo.orders | insert into orders (id) values (1)
+change | dbo.orders | insert orders default values
+change | dbo.customers dbo.orders | insert into orders select * from customers
+change | dbo.orders | insert into orders (id) output inserted.id values (1)
+change | dbo.orders | update orders set total = 0 where id = 1
+change | dbo.orders | update top (10) orders set total = 0 where id = 1
+change | dbo.customers dbo.orders | update o set total = 0 from orders o join customers c on c.id = o.id where c.name = 'a'
+change | dbo.orders | with a as (select * from orders) update orders set total = 0 where id in (select id from a)
+change | dbo.orders | delete from orders where id = 1
+change | dbo.orders | delete orders where [id] = 1
+change | dbo.orders | delete o from orders as o where o.id = 1
+change | dbo.customers dbo.orders | merge into orders o using customers c on c.id = o.id when matched then update set total = 0 when not matched then insert (id) values (c.id);
+change | | delete from #work where id = 1
+change hidden_effects | dbo.watched | update watched set id = 2 where id = 1
+change hidden_effects | dbo.watched | insert watched values (1)
+change hidden_effects | dbo.accounts | delete accounts where id = 1
+change | dbo.accounts | insert accounts values (1)
+change | dbo.customers dbo.orders | delete orders output deleted.id into customers where id = 1
+change | dbo.customers dbo.orders | delete orders output deleted.id into customers (id) where id = 1
+change hidden_effects | dbo.orders dbo.watched | delete orders output deleted.id into watched where id = 1
+change hidden_effects | dbo.orders dbo.watched | update watched set id = 2 where id = 1 and exists (select 1 from orders watched)
+change hidden_effects | dbo.watched | with customers as (select * from watched) update customers set id = 2 where id = 1
+change hidden_effects | dbo.watched | with customers as (select * from watched) update c set id = 2 from customers c where id = 1
+change hidden_effects | dbo.watched | update customers set id = 2 from (select * from watched) customers where id = 1
+change hidden_effects | dbo.watched | update customers set id = 2 from (select * from watched) as customers (id) where id = 1
+change hidden_effects | dbo.orders dbo.watched | insert into watched select * from orders watched
+change | dbo.customers dbo.orders | insert into customers (id) select customers.id from orders customers
+change hidden_effects | dbo.orders dbo.watched | merge watched as t using orders as watched on t.id = watched.id when matched then delete;
+change hidden_effects | dbo.orders dbo.watched | merge watched as t using (select id from orders) as watched on t.id = watched.id when matched then delete;
+change hidden_effects | dbo.watched | with a as (select * from watched) insert into a (id) select 1
+change hidden_effects | dbo.nowhere | delete from nowhere output deleted.nowhere where id = 1
+change | dbo.orders | delete from orders output deleted.id where id = 1
+change | dbo.orders | insert top (5) into orders values (1)
+change | dbo.customers dbo.orders | insert top (5) into orders select * from customers
+change | dbo.customers dbo.orders | merge top (5) into orders o using customers c on c.id = o.id when matched then delete;
+high hidden_effects | view:dbo.nested | delete nested where a = 1
+high hidden_effects | view:dbo.reaching | delete reaching where id = 1
+high hidden_effects | view:dbo.product | update p set a = 1 from product (nolock) p where a = 1
+change | dbo.orders | update o set total = 1 from orders (nolock) o where id = 1
+high hidden_effects | dbo.orders | insert into orders (id) select top (1) .dbo.evil()
+high not_understood | | delete orders output deleted.id into .customers where id = 1
+high not_understood | | delete orders output deleted.id into ..customers where id = 1
+change hidden_effects | activity/dbo/orders | update orders set total = 0 from activity.dbo.orders where id = 1
+change | dbo.orders | update O set total = 0 from orders o where o.id = 1
+change hidden_effects | dbo.customers dbo.orders | update Orders set id = 2 from customers orders where id = 1
+change hidden_effects | view:dbo.open_orders | update open_orders set total = 0 where id = 1
+change hidden_effects | far/shop/dbo/orders | delete far.shop.dbo.orders where id = 1
+high no_filter | dbo.orders | update orders set total = 0
+high no_filter | dbo.orders | update orders set total = 0 where 1 = 1
+high no_filter | dbo.orders | delete from orders
+high no_filter | dbo.orders | delete orders where @a = 1
+high no_filter | dbo.orders | delete orders where cast(1 as int) = 1
+high no_filter | dbo.orders | delete orders where convert(int, '1') = 1
+high no_filter | dbo.orders | delete orders where datediff(day, '2020-01-01', '2021-01-01') > 0
+high no_filter | dbo.orders | delete orders where 'a' = 'a' collate Latin1_General_CI_AS
+high no_filter | dbo.orders | delete orders where getdate() > '2020-01-01'
+high no_filter | dbo.customers dbo.orders | delete orders where 1 = 1 (select id from customers)
+high no_filter | dbo.customers dbo.orders | update orders set total = 1 where (1 = 1) ((select id from customers))
+change | dbo.customers dbo.orders | delete orders where id in (select id from customers)
+change | dbo.customers dbo.orders | delete orders where isnull((select max(id) from customers), 0) = id
+high no_filter | dbo.accounts dbo.customers dbo.orders | merge orders using customers c join accounts a on a.id = case when 1 = 1 then c.id end on 1 = 1 when matched then delete;
+change | dbo.customers dbo.orders | merge orders o using customers c on case when c.id = o.id then 1 end = 1 when matched then delete;
+high no_filter | dbo.orders | delete orders where sysdatetimeoffset() at time zone 'UTC' > '2020-01-01'
+high no_filter | dbo.orders | delete orders where trim(leading 'a' from 'ab') = 'b'
+high no_filter | dbo.orders | delete orders where geography::Point(1, 2, 4326).Lat = 1
+high no_filter | dbo.orders | delete orders where user = user
+high no_filter | dbo.orders | delete orders where case when 1 = 1 then 1 end = 1
+high no_filter | dbo.orders | delete orders where current_user = system_user
+high no_filter | dbo.orders | delete orders where cast(1 as sys.int) = 1
+high no_filter | dbo.orders | delete orders where cast(1 as double precision) = 1
+high no_filter | dbo.orders | delete orders where cast(1 as national text) is null
+high no_filter | dbo.accounts dbo.customers dbo.orders | merge orders using customers c join accounts a on a.id = c.id on 1 = 1 when matched then delete;
+high no_filter | | delete #work
+high no_filter | dbo.customers dbo.orders | merge orders using customers c on 1 = 0 when matched then delete;
+high no_filter | dbo.customers dbo.orders | merge orders o using customers c on c.id = o.id when not matched by source then delete;
+high no_filter | dbo.customers dbo.orders | merge orders o using customers c on c.id = o.id when not matched by source and 1 = 1 then delete;
+change | dbo.customers dbo.orders | merge orders o using customers c on c.id = o.id when not matched by source and o.id > 5 then delete;
+high hidden_effects | dbo.orders | update orders set total = dbo.evil() where id = 1
+high not_understood | | delete openquery(far, 'select * from orders')
+high hidden_effects not_understood | | insert into orders exec archive
+
+# The schema
+high changes_schema | dbo.notes | create table notes (id int)
+high changes_schema | | create table #work (id int)
+high changes_schema | dbo.notes dbo.orders | select * into notes from orders
+high changes_schema | dbo.orders | select * into #work from orders
+high changes_schema | dbo.customers dbo.orders | drop table if exists orders, customers
+high changes_schema | dbo.orders | truncate table orders
+high changes_schema | dbo.orders | alter table orders add note text
+high changes_schema | dbo.orders | create index a on orders (id)
+high changes_schema | view:dbo.open_orders | drop view open_orders
+high changes_schema hidden_effects | dbo.orders | create procedure a as delete from orders
+high changes_schema drops_database | | drop database activity
+high changes_schema drops_database | | drop /* a */ database if exists activity
+high drops_database hidden_effects | | restore database activity from disk = 'a' with replace
+
+# Everything else
+high | | begin tran
+high | | commit
+high | | rollback transaction
+high | | set identity_insert orders on
+high | | set nocount on
+high | | use activity
+high | | grant select on orders to reader
+high | | execute as user = 'a'
+high hidden_effects | | exec archive
+high hidden_effects | | exec('delete from orders')
+high hidden_effects | | dbo.archive 1
+high hidden_effects | | waitfor delay '0:00:01'
+high hidden_effects | | dbcc freeproccache
+high hidden_effects | | kill 50
+high hidden_effects | | enable trigger a on orders
+high hidden_effects | dbo.work | receive * from work
+high not_understood | | declare @a int; throw 50000, 'a', 1
+high not_understood | | declare @a int; archive
+high not_understood | | declare @a uniqueidentifier end conversation @a with cleanup
+high not_understood | | select 1 end conversation 'a' with cleanup
+high not_understood | dbo.orders | select * from orders end conversation 'a' with cleanup
+high not_understood | | declare @a int use hint select 1
+high not_understood | dbo.orders | insert into orders (id) values (1); select scope_identity()
+high not_understood | dbo.customers dbo.orders | insert into orders (id) values (1); insert into customers (id) values (1); declare @a int
+high not_understood | | update orders set total = 0 where id = 1; update customers set name = 'a'; select @@rowcount
+high not_understood | dbo.orders | select * into notes from orders; select @@rowcount
+read | dbo.orders | select * from orders; select @@rowcount
+high not_understood | dbo.orders | declare @a int = 1; delete from orders where id = @a
+high changes_schema drops_database not_understood | | if 1 = 1 drop database activity
+high hidden_effects not_understood | | begin try exec archive end try begin catch end catch
+high not_understood | | select £1
+high not_understood | | {call archive}
+high not_understood | | select 'a
+high not_understood | | select 1 /* /* */

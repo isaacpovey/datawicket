@@ -37,6 +37,8 @@ The PostgreSQL and MongoDB logos come from Simple Icons
 (https://simpleicons.org), released under CC0 1.0. CC0 does not cover
 trademarks. Postgres, PostgreSQL and the Slonik Logo are trademarks or
 registered trademarks of the PostgreSQL Community Association of Canada.
-MongoDB and its leaf logo are trademarks of MongoDB, Inc. They are used only to
-show which kind of database a connection reaches. DataWicket is not affiliated
-with or endorsed by either.
+MongoDB and its leaf logo are trademarks of MongoDB, Inc. SQL Server is a
+trademark of the Microsoft group of companies, and its symbol here is a drawing
+of our own, not Microsoft's logo. They are used only to show which kind of
+database a connection reaches. DataWicket is not affiliated with or endorsed by
+any of them.

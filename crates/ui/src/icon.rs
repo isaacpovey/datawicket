@@ -60,18 +60,24 @@ icons! {
 
 const POSTGRESQL_PATH: &str = "logos/postgresql.svg";
 const MONGODB_PATH: &str = "logos/mongodb.svg";
+const SQL_SERVER_PATH: &str = "logos/sqlserver.svg";
 const LOGO_FILES: &[(&str, &[u8])] = &[
     (
         POSTGRESQL_PATH,
         include_bytes!("../assets/logos/postgresql.svg"),
     ),
     (MONGODB_PATH, include_bytes!("../assets/logos/mongodb.svg")),
+    (
+        SQL_SERVER_PATH,
+        include_bytes!("../assets/logos/sqlserver.svg"),
+    ),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Logo {
     PostgreSql,
     MongoDb,
+    SqlServer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -86,6 +92,7 @@ impl TryFrom<&str> for Logo {
         match key {
             "postgres" => Ok(Self::PostgreSql),
             "mongo" => Ok(Self::MongoDb),
+            "sqlserver" => Ok(Self::SqlServer),
             _ => Err(UnknownLogo(key.to_owned())),
         }
     }
@@ -96,6 +103,7 @@ impl Logo {
         match self {
             Self::PostgreSql => "PostgreSQL",
             Self::MongoDb => "MongoDB",
+            Self::SqlServer => "SQL Server",
         }
     }
 
@@ -103,6 +111,7 @@ impl Logo {
         match self {
             Self::PostgreSql => POSTGRESQL_PATH,
             Self::MongoDb => MONGODB_PATH,
+            Self::SqlServer => SQL_SERVER_PATH,
         }
     }
 
@@ -110,6 +119,7 @@ impl Logo {
         match self {
             Self::PostgreSql => tokens.postgresql,
             Self::MongoDb => tokens.mongodb,
+            Self::SqlServer => tokens.sql_server,
         }
     }
 }
