@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use datawicket_aws::AwsError;
 use datawicket_core::{
-    connection::EngineId,
+    connection::{ConnectionId, EngineId},
     engine::{EngineError, SpecError},
 };
 use datawicket_secrets::SecretsError;
@@ -21,8 +21,9 @@ pub enum ConnectionError {
     UnknownEngine(EngineId),
     #[error(transparent)]
     Settings(#[from] SpecError),
+    /// Of a pair, this can be the reader.
     #[error("no password is saved for this connection")]
-    NoPassword,
+    NoPassword(ConnectionId),
     #[error(transparent)]
     Secrets(Arc<SecretsError>),
     #[error(transparent)]
@@ -48,7 +49,7 @@ impl ConnectionError {
             | Self::Settings(_)
             | Self::ClosedWhileOpening => None,
             Self::Aws(AwsError::MissingRegion | AwsError::Signing)
-            | Self::NoPassword
+            | Self::NoPassword(_)
             | Self::Secrets(_) => Some(Step::SignIn),
             Self::Aws(
                 AwsError::SessionExpired { .. }
@@ -75,7 +76,7 @@ impl ConnectionError {
             Self::Store(_)
             | Self::UnknownEngine(_)
             | Self::Settings(_)
-            | Self::NoPassword
+            | Self::NoPassword(_)
             | Self::Secrets(_)
             | Self::Aws(_)
             | Self::Tunnel(_)

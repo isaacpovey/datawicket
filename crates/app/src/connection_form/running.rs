@@ -355,7 +355,7 @@ impl ConnectionForm {
         match saved {
             Ok(()) => {
                 self.boxes.forget_secrets((window, cx));
-                cx.emit(Saved(id));
+                cx.emit(Saved(self.missing.map_or(id, |missing| missing.opens)));
             }
             Err(error) => self.show_trouble(Trouble::not_saved(&error), (window, cx)),
         }

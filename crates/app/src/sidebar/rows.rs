@@ -60,6 +60,7 @@ pub enum Note {
     Empty,
     NeedsAwsSignIn,
     WaitingForBrowser,
+    NeedsPassword,
     Failed(SharedString),
 }
 
@@ -70,6 +71,7 @@ impl Note {
             Self::Empty => "Nothing in it yet",
             Self::NeedsAwsSignIn => "Sign in to AWS",
             Self::WaitingForBrowser => "Finish in browser",
+            Self::NeedsPassword => "Enter the password",
             Self::Failed(_) => "Not listed. Try again",
         }
     }
@@ -258,6 +260,7 @@ impl<'a, F: Fn(ConnectionId) -> Option<&'a Contents>> Listing<'_, F> {
             Contents::Loading => Note::Loading,
             Contents::NeedsAwsSignIn => Note::NeedsAwsSignIn,
             Contents::WaitingForBrowser => Note::WaitingForBrowser,
+            Contents::NeedsPassword => Note::NeedsPassword,
             Contents::Failed(reason) => Note::Failed(reason.clone()),
         };
         // It says nothing that a filter could match, so it must not keep its connection on screen.

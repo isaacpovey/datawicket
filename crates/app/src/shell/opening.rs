@@ -25,7 +25,7 @@ use crate::{
         ShowSavedQueries, ShowSettings, ToggleDetails, ToggleSidebar, Zoom,
     },
     alert::{self, Afterwards},
-    connection_form::Subject,
+    connection_form::{ConnectionForm, Subject},
     console::only_connection,
     data::{ObjectTab, TabEvent},
     error::AppError,
@@ -33,7 +33,7 @@ use crate::{
         Detail, Item, Kind, Label, LookFor, OpenAs, OpenFound, Palette, PaletteEvent, Target,
     },
     services::KnownConnection,
-    sidebar::{SidebarEvent, holds_rows},
+    sidebar::{MissingPassword, SidebarEvent, holds_rows},
     structure::has_details,
 };
 
@@ -145,7 +145,10 @@ impl Shell {
         (window, cx): (&mut Window, &mut Context<Self>),
     ) {
         match event {
-            SidebarEvent::OpenForm(subject) => self.open_form(*subject, (window, cx)),
+            SidebarEvent::OpenForm(subject) => {
+                self.open_form(*subject, (window, cx));
+            }
+            SidebarEvent::AskPassword(missing) => self.ask_password(*missing, (window, cx)),
             SidebarEvent::OpenObject(connection, object, open_as) => {
                 let found = OpenFound {
                     target: Target::Object(*connection, object.clone()),
@@ -165,19 +168,53 @@ impl Shell {
     }
 
     fn open_form(&mut self, subject: Subject, (window, cx): (&mut Window, &mut Context<Self>)) {
-        let purpose = Purpose::Form(subject);
-        let open = self.tabs.iter().position(|tab| tab.purpose == purpose);
-        match (subject, open) {
-            (Subject::Saved(_), Some(position)) => self.tabs.activate(position),
+        if self.bring_form(subject, (window, cx)).is_some() {
+            self.show_active_tab(window, cx);
+        }
+    }
+
+    /// The tab in front has the form now. `None` when the connection is gone.
+    fn bring_form(
+        &mut self,
+        subject: Subject,
+        (window, cx): (&mut Window, &mut Context<Self>),
+    ) -> Option<Entity<ConnectionForm>> {
+        let open = self.tabs.iter().enumerate().find_map(|(position, tab)| {
+            let Purpose::Form(form) = &tab.purpose else {
+                return None;
+            };
+            (form.read(cx).subject() == subject).then(|| (position, form.clone()))
+        });
+        Some(match (subject, open) {
+            (Subject::Saved(_), Some((position, form))) => {
+                self.tabs.activate(position);
+                form
+            }
             (Subject::New(_), _) | (Subject::Saved(_), None) => {
                 let id = TabId::generate();
-                let Some(form) = open_form((subject, id), &self.services, (window, cx)) else {
-                    return;
-                };
-                let tab = OpenTab::showing(form, (id, purpose), (window, cx));
+                let (form, view) = open_form((subject, id), &self.services, (window, cx))?;
+                let tab = OpenTab::showing(view, (id, Purpose::Form(form.clone())), (window, cx));
                 self.tabs.open(tab);
+                form
             }
+        })
+    }
+
+    fn ask_password(
+        &mut self,
+        missing: MissingPassword,
+        (window, cx): (&mut Window, &mut Context<Self>),
+    ) {
+        let sidebar = self.connections.read(cx);
+        if !sidebar.is_waited_for(missing.opened, window) {
+            return;
         }
+        let Some(form) = self.bring_form(Subject::Saved(missing.lacking), (window, cx)) else {
+            return;
+        };
+        form.update(cx, |form, cx| {
+            form.ask_password(missing.opened, (window, cx))
+        });
         self.show_active_tab(window, cx);
     }
 
@@ -187,11 +224,24 @@ impl Shell {
         (tab, connection): (TabId, ConnectionId),
         (window, cx): (&mut Window, &mut Context<Self>),
     ) {
-        let position = self.tabs.iter().position(|open| open.id == tab);
-        if let Some(position) = position {
-            self.tabs.close(position);
-        }
+        let open = self.tabs.iter().enumerate();
+        let Some((position, open)) = open.into_iter().find(|(_, open)| open.id == tab) else {
+            return;
+        };
+        let has_keyboard = matches!(
+            &open.purpose,
+            Purpose::Form(form) if form.read(cx).has_keyboard((window, cx))
+        );
+        let elsewhere = window.focused(cx).filter(|_| !has_keyboard);
+        self.tabs.close(position);
         self.show_active_tab(window, cx);
+        // Saving takes a while. Who went on meanwhile keeps typing where they are.
+        if let Some(elsewhere) = elsewhere {
+            elsewhere.focus(window, cx);
+            return self
+                .connections
+                .update(cx, |sidebar, cx| sidebar.open_behind(connection, cx));
+        }
         self.go_to_connections(window, cx);
         self.connections
             .update(cx, |sidebar, cx| sidebar.open_when_listed(connection, cx));

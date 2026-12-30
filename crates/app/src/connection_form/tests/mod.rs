@@ -11,11 +11,13 @@ use datawicket_core::{
 use datawicket_mongo::MongoEngine;
 use datawicket_postgres::PostgresEngine;
 use datawicket_runtime::EngineRegistry;
+use gpui::{App, Context, Window};
 
 use super::{
+    ConnectionForm,
     address::{self, Spec},
     choices::{Choice, Clash, Field, PasswordBox},
-    draft::{Draft, Origin, TlsKind, followed_region},
+    draft::{Draft, Origin, Picked, TlsKind, followed_region},
 };
 
 const RDS: &str = "postgres://app@shop.abc123.eu-west-1.rds.amazonaws.com/shop";
@@ -369,5 +371,23 @@ fn a_new_url_keeps_choices_that_still_work() {
         assert_eq!(draft.sign_in(), sign_in, "{url}");
         assert_eq!(draft.picked.route, route, "{url}");
         assert_eq!(draft.refusal(), None, "{url}");
+    }
+}
+
+impl ConnectionForm {
+    pub fn typed_password(&self, cx: &App) -> String {
+        self.boxes.password.read(cx).value().to_string()
+    }
+
+    pub fn typed_name(&self, cx: &App) -> String {
+        self.boxes.texts.name.read(cx).value().to_string()
+    }
+
+    pub fn sign_in_with_nothing(&mut self, place: (&mut Window, &mut Context<Self>)) {
+        let nothing = |picked| Picked {
+            sign_in: Some(SignInKind::None),
+            ..picked
+        };
+        self.pick(nothing, place);
     }
 }

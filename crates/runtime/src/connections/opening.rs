@@ -241,7 +241,7 @@ fn unavailable(error: &ConnectionError) -> bool {
         ConnectionError::Store(_)
         | ConnectionError::UnknownEngine(_)
         | ConnectionError::Settings(_)
-        | ConnectionError::NoPassword
+        | ConnectionError::NoPassword(_)
         | ConnectionError::Secrets(_)
         | ConnectionError::Aws(_)
         | ConnectionError::Engine(_)

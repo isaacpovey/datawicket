@@ -77,7 +77,7 @@ impl Trouble {
             ConnectionError::Aws(error) => Self::of_aws(error),
             ConnectionError::Tunnel(error) => Self::of_tunnel(error),
             ConnectionError::Engine(error) => of_engine(error),
-            ConnectionError::NoPassword => Self::failed(
+            ConnectionError::NoPassword(_) => Self::failed(
                 "No password is saved",
                 "Fill in the password, then test again.",
             ),

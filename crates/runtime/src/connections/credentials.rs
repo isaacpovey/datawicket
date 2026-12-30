@@ -19,16 +19,14 @@ pub(super) enum Password {
 /// What an engine signs in with. Engines pass a missing password or region on as text only, so this
 /// keeps the real reason.
 pub(super) struct CheckedCredentials {
+    connection: ConnectionId,
     source: Source,
     refused: OnceLock<ConnectionError>,
 }
 
 enum Source {
     Nothing,
-    Saved {
-        secrets: Arc<dyn Secrets>,
-        connection: ConnectionId,
-    },
+    Saved(Arc<dyn Secrets>),
     Typed(SecretString),
     Aws {
         credentials: Box<AwsCredentials>,
@@ -56,10 +54,7 @@ impl CredentialSources {
         let source = match (&connection.sign_in, password) {
             (SignIn::None, _) | (SignIn::Password, Password::Typed(None)) => Source::Nothing,
             (SignIn::Password, Password::Typed(Some(typed))) => Source::Typed(typed),
-            (SignIn::Password, Password::Saved) => Source::Saved {
-                secrets: Arc::clone(&self.secrets),
-                connection: connection.id,
-            },
+            (SignIn::Password, Password::Saved) => Source::Saved(Arc::clone(&self.secrets)),
             (SignIn::AwsIam { profile, region }, _) => {
                 let credentials = AwsCredentials {
                     profiles: self.aws.clone(),
@@ -75,6 +70,7 @@ impl CredentialSources {
             }
         };
         Ok(Arc::new(CheckedCredentials {
+            connection: connection.id,
             source,
             refused: OnceLock::new(),
         }))
@@ -115,14 +111,11 @@ impl CheckedCredentials {
 impl Credentials for CheckedCredentials {
     async fn password(&self) -> Result<SecretString, EngineError> {
         match &self.source {
-            Source::Nothing => Err(self.refuse(ConnectionError::NoPassword)),
-            Source::Saved {
-                secrets,
-                connection,
-            } => {
-                let saved = secrets.get(*connection).await;
+            Source::Nothing => Err(self.refuse(ConnectionError::NoPassword(self.connection))),
+            Source::Saved(secrets) => {
+                let saved = secrets.get(self.connection).await;
                 let saved = saved.map_err(|error| self.refuse(error))?;
-                saved.ok_or_else(|| self.refuse(ConnectionError::NoPassword))
+                saved.ok_or_else(|| self.refuse(ConnectionError::NoPassword(self.connection)))
             }
             Source::Typed(password) => Ok(password.clone()),
             Source::Aws {
@@ -139,9 +132,9 @@ impl Credentials for CheckedCredentials {
     async fn aws_keys(&self) -> Result<AwsKeys, EngineError> {
         match &self.source {
             Source::Aws { credentials, .. } => credentials.aws_keys().await,
-            Source::Nothing | Source::Saved { .. } | Source::Typed(_) => Err(
-                EngineError::Unsupported("AWS keys with password sign-in".to_owned()),
-            ),
+            Source::Nothing | Source::Saved(_) | Source::Typed(_) => Err(EngineError::Unsupported(
+                "AWS keys with password sign-in".to_owned(),
+            )),
         }
     }
 }

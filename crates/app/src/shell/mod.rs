@@ -36,7 +36,7 @@ use self::{
 use crate::{
     actions::{NewConnection, NewQuery, button_for},
     agents::MainWindowSheet,
-    connection_form::Subject,
+    connection_form::ConnectionForm,
     data::ObjectTab,
     services::Services,
     sidebar::{InFront, Sidebar},
@@ -48,7 +48,7 @@ enum Purpose {
     /// Comes back after a restart.
     Work(TabKind),
     /// Gone after a restart, because half a connection is worth little and may hold a password.
-    Form(Subject),
+    Form(Entity<ConnectionForm>),
     /// Gone after a restart too, because it only shows what is saved elsewhere.
     Page(Page),
     /// Gone after a restart too, because only the server knows what is in it.

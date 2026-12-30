@@ -25,6 +25,7 @@ impl Sidebar {
     /// Selects the first row with a name that matches, so that Return opens it.
     pub(super) fn filter_by(&mut self, filter: String, cx: &mut Context<Self>) {
         self.filter = filter;
+        self.waits_for = None;
         self.state_changed(cx);
         let wanted = self.filter.to_lowercase();
         let found = self

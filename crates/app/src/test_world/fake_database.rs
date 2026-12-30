@@ -128,7 +128,7 @@ impl FakeDatabase {
         }
     }
 
-    async fn while_slow(&self) {
+    pub async fn while_slow(&self) {
         let mut is_slow = self.is_slow.subscribe();
         is_slow.wait_for(|is_slow| !is_slow).await.unwrap();
     }

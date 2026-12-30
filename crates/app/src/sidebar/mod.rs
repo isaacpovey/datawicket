@@ -21,6 +21,7 @@ mod view;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    mem,
     time::Instant,
 };
 
@@ -78,6 +79,10 @@ pub struct Sidebar {
     just_made: Option<Item>,
     /// Opened as soon as it is in the list.
     just_saved: Option<ConnectionId>,
+    /// The same, while the person is busy elsewhere.
+    saved_behind: BTreeSet<ConnectionId>,
+    /// What the person opened last, until they type something else here.
+    waits_for: Option<ConnectionId>,
     /// What the tab in front shows, whose row stands out.
     in_front: Option<InFront>,
     /// How often a row's menu was asked for.
@@ -98,9 +103,17 @@ pub enum InFront {
 pub enum SidebarEvent {
     NewQuery(ConnectionId),
     OpenForm(Subject),
+    AskPassword(MissingPassword),
     OpenObject(ConnectionId, ObjectRef, OpenAs),
     /// Other folders are collapsed now.
     Folded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MissingPassword {
+    pub opened: ConnectionId,
+    /// Has none saved. Of a pair, this can be the reader.
+    pub lacking: ConnectionId,
 }
 
 impl EventEmitter<SidebarEvent> for Sidebar {}
@@ -114,6 +127,7 @@ impl Sidebar {
         let known = cx.observe_in(&services.known, window, |sidebar, _, window, cx| {
             sidebar.follow_known(cx);
             sidebar.open_just_saved(cx);
+            sidebar.open_saved_behind(cx);
             sidebar.rename_just_made(window, cx);
         });
         let changes = [
@@ -139,6 +153,8 @@ impl Sidebar {
             renaming: None,
             just_made: None,
             just_saved: None,
+            saved_behind: BTreeSet::new(),
+            waits_for: None,
             in_front: None,
             menus: 0,
             drop_at: None,
@@ -191,6 +207,22 @@ impl Sidebar {
         self.open_just_saved(cx);
     }
 
+    /// Leaves the filter, the folders and the selected row as they are.
+    pub fn open_behind(&mut self, id: ConnectionId, cx: &mut Context<Self>) {
+        self.saved_behind.insert(id);
+        self.open_saved_behind(cx);
+    }
+
+    fn open_saved_behind(&mut self, cx: &mut Context<Self>) {
+        let (listed, unlisted): (BTreeSet<_>, _) = mem::take(&mut self.saved_behind)
+            .into_iter()
+            .partition(|id| self.links.contains_key(id));
+        self.saved_behind = unlisted;
+        for id in listed {
+            self.open(id, cx);
+        }
+    }
+
     pub fn mark(&mut self, in_front: Option<InFront>, cx: &mut Context<Self>) {
         self.in_front = in_front;
         cx.notify();
@@ -210,6 +242,7 @@ impl Sidebar {
         }
         self.collapsed.retain(|id| !above.contains(id));
         cx.emit(SidebarEvent::Folded);
+        self.waits_for = Some(id);
         self.open(id, cx);
         self.select(RowKey::Item(Item::Connection(id)), cx);
     }
@@ -330,6 +363,15 @@ impl Sidebar {
             && !self.list.contains_focused(window, cx)
     }
 
+    /// Opening takes a while. Who went on to something else meanwhile must not find the keyboard in
+    /// the password field of this connection.
+    pub fn is_waited_for(&self, id: ConnectionId, window: &Window) -> bool {
+        // Not when the keyboard is in the name that a row is given.
+        self.list.is_focused(window)
+            && self.waits_for == Some(id)
+            && self.selected_item() == Some(Item::Connection(id))
+    }
+
     /// What a click or Return does.
     fn activate(&mut self, cx: &mut Context<Self>) {
         match self.row() {
@@ -343,7 +385,10 @@ impl Sidebar {
                     Note::Loading | Note::Empty => return,
                     Note::NeedsAwsSignIn => self.activate_connection(connection, cx),
                     Note::WaitingForBrowser => self.close_up(connection, cx),
-                    Note::Failed(_) => self.open(connection, cx),
+                    Note::NeedsPassword | Note::Failed(_) => {
+                        self.waits_for = Some(connection);
+                        self.open(connection, cx);
+                    }
                 }
                 // The note is gone.
                 self.select(RowKey::Item(Item::Connection(connection)), cx);
@@ -368,12 +413,15 @@ impl Sidebar {
     }
 
     fn activate_connection(&mut self, id: ConnectionId, cx: &mut Context<Self>) {
+        self.waits_for = Some(id);
         let Some(link) = self.links.get(&id) else {
             return;
         };
         match (link.status(), &link.contents) {
             (Status::NeedsAwsSignIn { profile }, _) => self.sign_in_to_aws((id, profile), cx),
-            (Status::Failed(_), _) | (Status::Closed | Status::Open, None) => self.open(id, cx),
+            // One can be saved since then. When there is still none, it asks.
+            (Status::NeedsPassword(_) | Status::Failed(_), _)
+            | (Status::Closed | Status::Open, None) => self.open(id, cx),
             (Status::Closed | Status::Open | Status::Opening(_), Some(_)) => self.close_up(id, cx),
             (Status::Opening(_), None) | (Status::WaitingForBrowser, _) => {}
         }

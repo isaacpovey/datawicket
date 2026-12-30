@@ -147,7 +147,7 @@ async fn a_reader_missing_its_password_never_falls_back_to_the_writer() {
     let key = world.save(writer).await;
     assert!(matches!(
         world.open(key).await,
-        Err(ConnectionError::NoPassword)
+        Err(ConnectionError::NoPassword(missing)) if missing == reader.id
     ));
     assert_eq!(world.server.open_sessions(), 0);
 }

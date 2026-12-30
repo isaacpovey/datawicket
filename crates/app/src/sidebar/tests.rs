@@ -32,6 +32,10 @@ impl Sidebar {
         self.in_front.as_ref()
     }
 
+    pub fn is_working(&self) -> bool {
+        self.links.values().any(|link| link.work.is_some())
+    }
+
     /// What each connection row adds to its name, in the order of the list.
     pub fn statuses(&self) -> Vec<Status> {
         self.rows

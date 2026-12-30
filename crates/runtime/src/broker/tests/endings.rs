@@ -588,7 +588,10 @@ fn a_connection_that_does_not_open_is_reduced_to_its_kind() {
         ),
         (expired().into(), AgentFailure::AwsSessionExpired),
         (tunnel.into(), AgentFailure::AwsSessionExpired),
-        (ConnectionError::NoPassword, AgentFailure::CannotSignIn),
+        (
+            ConnectionError::NoPassword(datawicket_core::connection::ConnectionId::generate()),
+            AgentFailure::CannotSignIn,
+        ),
     ] {
         assert_eq!(AgentFailure::from(Failure::Opening(error)), expected);
     }

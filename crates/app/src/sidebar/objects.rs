@@ -11,6 +11,7 @@ pub enum Contents {
     Loading,
     NeedsAwsSignIn,
     WaitingForBrowser,
+    NeedsPassword,
     Listed(Vec<Object>),
     /// From before a change, because listing it again failed.
     Outdated(Vec<Object>, SharedString),

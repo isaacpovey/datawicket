@@ -43,12 +43,20 @@ impl Boxes {
                 InputEvent::Focus => {}
             },
         );
-        let password = cx.subscribe_in(&self.password, window, |form, _, event, _, cx| {
-            if matches!(event, InputEvent::Change) {
-                form.gap = None;
-                form.forget_test(cx);
-            }
-        });
+        let password =
+            cx.subscribe_in(
+                &self.password,
+                window,
+                |form, _, event, window, cx| match event {
+                    InputEvent::Change => {
+                        form.gap = None;
+                        form.forget_test(cx);
+                    }
+                    // It is all that the form was opened for.
+                    InputEvent::PressEnter { .. } if form.return_saves() => form.save(window, cx),
+                    InputEvent::PressEnter { .. } | InputEvent::Focus | InputEvent::Blur => {}
+                },
+            );
         let passphrase = cx.subscribe_in(&self.passphrase, window, |form, _, event, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 form.unlock_key(window, cx);

@@ -172,6 +172,7 @@ impl Sidebar {
                 | Status::Opening(_)
                 | Status::NeedsAwsSignIn { .. }
                 | Status::WaitingForBrowser
+                | Status::NeedsPassword(_)
                 | Status::Failed(_),
                 _,
             ) => tokens.muted,
@@ -187,7 +188,8 @@ impl Sidebar {
             | Status::Open
             | Status::Opening(_)
             | Status::NeedsAwsSignIn { .. }
-            | Status::WaitingForBrowser => label,
+            | Status::WaitingForBrowser
+            | Status::NeedsPassword(_) => label,
         };
         let label = div().id("connection").flex_1().min_w_0().child(label);
         line.text_color(color)
@@ -260,7 +262,9 @@ fn note_line(line: Div, (depth, note): (usize, &Note), tokens: &Tokens) -> Div {
         .text_color(tokens.dim);
     match note {
         Note::Loading | Note::Empty => line.child(note.text()),
-        Note::NeedsAwsSignIn => line.text_color(tokens.amber).child(note.text()),
+        Note::NeedsAwsSignIn | Note::NeedsPassword => {
+            line.text_color(tokens.amber).child(note.text())
+        }
         Note::WaitingForBrowser => line
             .child(
                 with_hint(note.text().into(), FINISH_IN_BROWSER.into())
@@ -308,6 +312,11 @@ fn status_mark(status: &Status, tokens: &Tokens) -> Option<Stateful<Div>> {
             format!("AWS session expired for {profile}. Sign in.").into(),
         ),
         Status::WaitingForBrowser => (IconName::Clock, tokens.amber, FINISH_IN_BROWSER.into()),
+        Status::NeedsPassword(_) => (
+            IconName::Key,
+            tokens.amber,
+            "No password is saved. Click to enter it.".into(),
+        ),
         Status::Failed(reason) => (IconName::Close, tokens.red, reason.clone()),
     };
     let mark = div()

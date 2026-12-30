@@ -6,8 +6,8 @@ use secrecy::ExposeSecret;
 
 use super::{
     ConnectionForm, UrlBox, address,
-    boxes::{forget, secret, write},
-    choices::{Choice, Field, Gap, PasswordBox},
+    boxes::{forget, write},
+    choices::{Choice, Field, Gap},
     draft::{Draft, Picked, followed_region},
 };
 use crate::sidebar::has_same_destination;
@@ -175,12 +175,8 @@ impl ConnectionForm {
             url.update(cx, |input, cx| input.focus(window, cx));
             return None;
         }
-        let password = match secret(&self.boxes.password, cx) {
-            Some(_) => PasswordBox::Filled,
-            None if self.has_saved_password() => PasswordBox::Saved,
-            None => PasswordBox::Empty,
-        };
-        self.gap = self.draft.gap(password).or_else(|| self.invalid_pair(cx));
+        let gap = self.draft.gap(self.password_box(cx));
+        self.gap = gap.or_else(|| self.invalid_pair(cx));
         cx.notify();
         let Some(gap) = &self.gap else {
             return Some(self.draft.connection());

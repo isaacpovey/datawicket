@@ -126,7 +126,7 @@ async fn a_test_uses_the_typed_password_and_never_the_saved_one() {
     };
     world.secrets.set(saved).await.unwrap();
     let (_, outcome) = test(&world, connection.clone(), None).await;
-    assert!(matches!(outcome, Err(ConnectionError::NoPassword)));
+    assert!(matches!(outcome, Err(ConnectionError::NoPassword(_))));
     test(&world, connection, Some("typed")).await.1.unwrap();
 }
 
@@ -197,7 +197,7 @@ async fn a_missing_password_region_or_profile_has_its_own_error() {
     let no_profile = world.save(with_iam("missing")).await;
     assert!(matches!(
         world.open(no_password).await,
-        Err(ConnectionError::NoPassword)
+        Err(ConnectionError::NoPassword(_))
     ));
     assert!(matches!(
         world.open(no_region).await,

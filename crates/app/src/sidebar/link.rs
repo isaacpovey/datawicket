@@ -1,7 +1,9 @@
 use std::time::Instant;
 
 use datawicket_core::connection::ConnectionId;
-use datawicket_runtime::{ConnectionSettings, ConnectionState, Owner, SessionKey, Step};
+use datawicket_runtime::{
+    ConnectionError, ConnectionSettings, ConnectionState, Owner, SessionKey, Step,
+};
 use gpui::{Context, SharedString, Task};
 use tokio::sync::watch;
 
@@ -51,8 +53,12 @@ pub enum Status {
     Closed,
     Opening(&'static str),
     Open,
-    NeedsAwsSignIn { profile: String },
+    NeedsAwsSignIn {
+        profile: String,
+    },
     WaitingForBrowser,
+    /// Of a pair, this can be the reader.
+    NeedsPassword(ConnectionId),
     Failed(SharedString),
 }
 
@@ -106,6 +112,7 @@ impl Link {
         match self.status() {
             Status::NeedsAwsSignIn { .. } => return Some(&Contents::NeedsAwsSignIn),
             Status::WaitingForBrowser => return Some(&Contents::WaitingForBrowser),
+            Status::NeedsPassword(_) => return Some(&Contents::NeedsPassword),
             Status::Closed | Status::Opening(_) | Status::Open | Status::Failed(_) => {}
         }
         let contents = self.contents.as_ref()?;
@@ -147,6 +154,7 @@ fn status(state: &ConnectionState, progress: Progress) -> Status {
         (ConnectionState::NeedsAwsSignIn { profile }, _) => Status::NeedsAwsSignIn {
             profile: profile.clone(),
         },
+        (ConnectionState::Failed(ConnectionError::NoPassword(id)), _) => Status::NeedsPassword(*id),
         (ConnectionState::Failed(error), _) => Status::Failed(sentence(&error.to_string()).into()),
     }
 }

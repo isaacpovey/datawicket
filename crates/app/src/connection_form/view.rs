@@ -1,6 +1,6 @@
 use std::iter;
 
-use datawicket_core::connection::{Environment, FolderId};
+use datawicket_core::connection::{Environment, FolderId, SignInKind};
 use datawicket_ui::{
     ActiveTokens, Availability, Button, ButtonKind, ErrorState, Icon, IconName, Logo, PickerChip,
     SegmentedControl, StatusRow, title,
@@ -49,6 +49,7 @@ impl Render for ConnectionForm {
             .child(self.actions(cx));
         div()
             .id("connection form")
+            .track_focus(&self.focus)
             .key_context(CONTEXT)
             .on_action(cx.listener(|form, _: &Save, window, cx| form.save(window, cx)))
             .size_full()
@@ -369,9 +370,14 @@ impl View for Entity<ConnectionForm> {
 
     fn focus(&self, window: &mut Window, cx: &mut App) {
         let form = self.read(cx);
-        let input = match form.subject {
-            Subject::New(_) => form.boxes.url.clone(),
-            Subject::Saved(_) => form.boxes.texts.name.clone(),
+        let input = match (form.subject, form.missing, form.draft.sign_in()) {
+            (Subject::New(_), ..) => form.boxes.url.clone(),
+            (Subject::Saved(_), None, _) => form.boxes.texts.name.clone(),
+            (Subject::Saved(_), Some(_), SignInKind::Password) => form.boxes.password.clone(),
+            // The person may type a password blindly, so not in a field that shows it.
+            (Subject::Saved(_), Some(_), SignInKind::None | SignInKind::AwsIam) => {
+                return form.test_focus.clone().focus(window, cx);
+            }
         };
         input.update(cx, |input, cx| input.focus(window, cx));
     }

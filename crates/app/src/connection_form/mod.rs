@@ -17,15 +17,14 @@ use std::sync::Arc;
 use datawicket_aws::{AwsProfile, ProfileFault};
 use datawicket_core::connection::{Connection, ConnectionId, FolderId, SignInKind};
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, KeyBinding, ScrollHandle, SharedString,
-    Subscription, Window,
+    App, Context, EventEmitter, FocusHandle, KeyBinding, ScrollHandle, SharedString, Subscription,
+    Window,
 };
-use gpui_component::input::InputState;
 
 use self::{
     address::{Spec, Unreadable},
-    boxes::Boxes,
-    choices::Gap,
+    boxes::{Boxes, secret},
+    choices::{Gap, PasswordBox},
     draft::{Draft, Origin},
     running::{Test, Work},
     trouble::Trouble,
@@ -46,7 +45,7 @@ pub enum Subject {
     Saved(ConnectionId),
 }
 
-/// The connection is saved, and the form done.
+/// The form is done, and this is the connection to open.
 pub struct Saved(pub ConnectionId);
 
 pub struct ConnectionForm {
@@ -65,9 +64,29 @@ pub struct ConnectionForm {
     trouble: Option<Trouble>,
     work: Option<Work>,
     is_saving: bool,
+    /// No password is saved, though the connection signs in with one.
+    missing: Option<Missing>,
     scroll: ScrollHandle,
+    /// Around everything in the form.
+    focus: FocusHandle,
     services: Services,
     _events: Vec<Subscription>,
+}
+
+/// Why the form asks for a password.
+#[derive(Debug, Clone, Copy)]
+struct Missing {
+    /// To open once there is one: this connection, or the writer that reads from it.
+    opens: ConnectionId,
+    form: Edits,
+}
+
+/// What the form had when it was asked for the password.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Edits {
+    Nothing,
+    /// The password would go where the person has not saved yet, so Return does not send it.
+    Unsaved,
 }
 
 /// What was made of the text in the URL box.
@@ -115,12 +134,44 @@ impl ConnectionForm {
             trouble: None,
             work: None,
             is_saving: false,
+            missing: None,
             scroll: ScrollHandle::new(),
+            focus: cx.focus_handle(),
             services,
         };
         form.show_hints(window, cx);
         form.load_profiles(cx);
         form
+    }
+
+    pub fn subject(&self) -> Subject {
+        self.subject
+    }
+
+    pub fn has_keyboard(&self, (window, cx): (&Window, &App)) -> bool {
+        self.focus.contains_focused(window, cx)
+    }
+
+    /// `opened` could not be opened, because no password is saved for the connection of this form.
+    pub fn ask_password(
+        &mut self,
+        opened: ConnectionId,
+        (window, cx): (&mut Window, &mut Context<Self>),
+    ) {
+        let form = match self.has_other_edits(cx) {
+            true => Edits::Unsaved,
+            false => Edits::Nothing,
+        };
+        self.missing = Some(Missing {
+            opens: opened,
+            form,
+        });
+        self.gap = self.draft.gap(self.password_box(cx));
+        // What is typed now takes the place of half a password.
+        let password = &self.boxes.password;
+        password.update(cx, |input, cx| input.select_all(window, cx));
+        self.show_hints(window, cx);
+        cx.notify();
     }
 
     fn load_profiles(&self, cx: &Context<Self>) {
@@ -139,11 +190,27 @@ impl ConnectionForm {
     }
 
     fn is_changed(&self, cx: &App) -> bool {
-        let is_typed = |input: &Entity<InputState>| !input.read(cx).value().is_empty();
+        self.has_other_edits(cx) || !self.boxes.password.read(cx).value().is_empty()
+    }
+
+    /// Other than the password.
+    fn has_other_edits(&self, cx: &App) -> bool {
         self.draft.connection() != self.original
             || self.draft.missing_reader().is_some()
-            || is_typed(&self.boxes.url)
-            || is_typed(&self.boxes.password)
+            || !self.boxes.url.read(cx).value().is_empty()
+    }
+
+    fn password_box(&self, cx: &App) -> PasswordBox {
+        match secret(&self.boxes.password, cx) {
+            Some(_) => PasswordBox::Filled,
+            None if self.has_saved_password() => PasswordBox::Saved,
+            None => PasswordBox::Empty,
+        }
+    }
+
+    fn return_saves(&self) -> bool {
+        let missing = self.missing;
+        missing.is_some_and(|missing| missing.form == Edits::Nothing)
     }
 
     /// Editing a connection does not ask for its password again, unless it now leads elsewhere.
@@ -151,7 +218,8 @@ impl ConnectionForm {
         match self.subject {
             Subject::New(_) => false,
             Subject::Saved(_) => {
-                self.original.sign_in.kind() == SignInKind::Password
+                self.missing.is_none()
+                    && self.original.sign_in.kind() == SignInKind::Password
                     && has_same_destination(&self.original, &self.draft.connection())
             }
         }

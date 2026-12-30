@@ -59,6 +59,7 @@ impl<E: Engine> Engine for Pretend<E> {
     }
 
     async fn connect(&self, request: ConnectRequest) -> Result<Arc<dyn Session>, EngineError> {
+        self.database.while_slow().await;
         if matches!(request.connection.sign_in, SignIn::Password) {
             let password = request.credentials.password().await?;
             let seen = password.expose_secret().to_owned();

@@ -165,7 +165,9 @@ impl AgentFailure {
         }
         let failure = match error {
             ConnectionError::Store(_) => return Self::Internal,
-            ConnectionError::NoPassword | ConnectionError::Secrets(_) | ConnectionError::Aws(_) => {
+            ConnectionError::NoPassword(_)
+            | ConnectionError::Secrets(_)
+            | ConnectionError::Aws(_) => {
                 return Self::CannotSignIn;
             }
             ConnectionError::UnknownEngine(_)

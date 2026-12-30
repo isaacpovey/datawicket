@@ -2,10 +2,11 @@
 
 use std::{env, fs, path::Path, process::Command};
 
-use datawicket_core::connection::{Connection, EngineId};
+use datawicket_core::connection::{Connection, EngineId, Reader, ReaderSource, SignIn};
 use gpui::ClipboardItem;
 
 use super::*;
+use crate::connection_form::{ConnectionForm, Saved};
 
 const URL: &str = "postgres://app:hunter2@localhost/shop";
 const PASSWORD: &str = "hunter2";
@@ -192,10 +193,204 @@ fn a_password_is_never_printed() {
         .output()
         .unwrap();
     assert!(output.status.success());
-    assert!(holds(&output.stdout, "4 passed"));
+    assert!(holds(&output.stdout, "13 passed"));
     assert!(
         ![output.stdout, output.stderr]
             .iter()
             .any(|printed| holds(printed, PASSWORD))
     );
+}
+
+/// Signs in with a password that is not saved.
+fn without_password(name: &str) -> Connection {
+    Connection {
+        name: name.to_owned(),
+        engine: EngineId("postgres".to_owned()),
+        sign_in: SignIn::Password,
+        ..connection(Environment::Development)
+    }
+}
+
+impl Opened<'_> {
+    fn click_row(&mut self, row: usize) {
+        let row = self.sidebar(|sidebar, _| sidebar.place_in_row(row, 0.5));
+        self.cx.simulate_click(row, Modifiers::none());
+    }
+
+    fn enter_password(&mut self) {
+        self.cx.simulate_input(PASSWORD);
+        self.cx.simulate_keystrokes("enter");
+    }
+}
+
+#[gpui::test]
+fn a_click_asks_for_a_password_that_is_not_saved(cx: &mut TestAppContext) {
+    let shop = without_password("shop");
+    let id = shop.id;
+    let mut it = open_on(World::with_urls(vec![shop]), "", cx);
+    it.click_row(0);
+    it.wait_for(Opened::open_tabs, &1);
+    assert_eq!(it.rows(), ["shop*", "(NeedsPassword)"]);
+    assert_eq!(it.statuses(), [Status::NeedsPassword(id)]);
+
+    // Without one it does not go on.
+    it.cx.simulate_keystrokes("enter");
+    it.cx.run_until_parked();
+    assert_eq!(it.open_tabs(), 1);
+
+    it.enter_password();
+    it.wait_for_rows(&["shop*", "(Empty)"]);
+    assert_eq!(it.open_tabs(), 0);
+    assert_eq!(it.statuses(), [Status::Open]);
+    assert_eq!(it.used_passwords(), 1);
+}
+
+#[gpui::test]
+fn a_form_that_is_open_already_takes_the_password_in_its_field(cx: &mut TestAppContext) {
+    let mut it = open_on(World::with_urls(vec![without_password("shop")]), "", cx);
+    it.cx.simulate_keystrokes("down");
+    it.form_from("cmd-e");
+    it.click_row(0);
+    it.wait_for_rows(&["shop*", "(NeedsPassword)"]);
+    it.enter_password();
+    it.wait_for_rows(&["shop*", "(Empty)"]);
+    assert_eq!((it.open_tabs(), it.used_passwords()), (0, 1));
+}
+
+#[gpui::test]
+fn the_password_of_a_reader_opens_the_pair(cx: &mut TestAppContext) {
+    let reader = without_password("reader");
+    let mut writer = Connection {
+        sign_in: SignIn::None,
+        ..without_password("writer")
+    };
+    writer.target.reader = Some(Reader {
+        source: ReaderSource::Saved(reader.id),
+        fallback: false,
+    });
+    let lacking = reader.id;
+    let mut it = open_on(World::with_urls(vec![writer, reader]), "", cx);
+    it.click_row(0);
+    it.wait_for(Opened::open_tabs, &1);
+    assert!(it.statuses().contains(&Status::NeedsPassword(lacking)));
+
+    it.enter_password();
+    it.wait_for_rows(&["writer*", "(Empty)"]);
+    assert_eq!(it.open_tabs(), 0);
+}
+
+impl Opened<'_> {
+    /// Clicks a connection that takes a while, and does this meanwhile.
+    fn click_and_go_on(&mut self, keys: &str) {
+        self.database.is_slow.send_replace(true);
+        self.click_row(0);
+        self.cx.simulate_keystrokes(keys);
+        self.database.is_slow.send_replace(false);
+        self.wait_for(|it| it.sidebar(|sidebar, _| sidebar.is_working()), &false);
+        self.cx.run_until_parked();
+    }
+
+    fn form(&mut self, position: usize) -> Entity<ConnectionForm> {
+        self.shell.read_with(self.cx, |shell, _| {
+            match &shell.tabs.iter().nth(position).unwrap().purpose {
+                Purpose::Form(form) => form.clone(),
+                Purpose::Work(_) | Purpose::Page(_) | Purpose::Object(_) => panic!("not a form"),
+            }
+        })
+    }
+
+    fn typed_password(&mut self, position: usize) -> String {
+        let form = self.form(position);
+        form.read_with(self.cx, |form, cx| form.typed_password(cx))
+    }
+}
+
+#[gpui::test]
+fn a_late_answer_does_not_take_the_keyboard(cx: &mut TestAppContext) {
+    // To a console, a new name, or a filter that this connection matches too.
+    for (keys, tabs) in [("cmd-t", 1), ("f2", 0), ("s", 0)] {
+        let mut it = open_on(World::with_urls(vec![without_password("shop")]), "", cx);
+        it.click_and_go_on(keys);
+        assert_eq!(it.open_tabs(), tabs, "{keys}");
+        assert!(matches!(it.statuses()[..], [Status::NeedsPassword(_)]));
+    }
+}
+
+#[gpui::test]
+fn return_does_not_send_a_password_to_what_is_not_saved_yet(cx: &mut TestAppContext) {
+    let mut it = open_on(World::with_urls(vec![without_password("shop")]), "", cx);
+    it.cx.simulate_keystrokes("down cmd-e shift-tab");
+    it.paste("postgres://app@db.example.com/shop");
+    it.click_row(0);
+    it.wait_for_rows(&["shop*", "(NeedsPassword)"]);
+    it.enter_password();
+    it.cx.run_until_parked();
+    assert_eq!(
+        (it.open_tabs(), it.typed_password(0)),
+        (1, PASSWORD.to_owned())
+    );
+    assert!(!it.password_of("shop"));
+
+    it.cx.simulate_keystrokes("cmd-enter");
+    it.wait_for_rows(&["shop*", "(Empty)"]);
+    assert_eq!(it.used_passwords(), 1);
+}
+
+#[gpui::test]
+fn a_password_is_not_typed_into_the_name_after_another_sign_in(cx: &mut TestAppContext) {
+    let mut it = open_on(World::with_urls(vec![without_password("shop")]), "", cx);
+    it.click_row(0);
+    it.wait_for(Opened::open_tabs, &1);
+    let form = it.form(0);
+    it.cx.update(|window, cx| {
+        form.update(cx, |form, cx| form.sign_in_with_nothing((window, cx)));
+    });
+    it.cx.simulate_keystrokes("cmd-t cmd-1");
+    it.cx.simulate_input(PASSWORD);
+    assert_eq!(
+        form.read_with(it.cx, |form, cx| form.typed_name(cx)),
+        "shop"
+    );
+}
+
+#[gpui::test]
+fn a_form_that_is_saved_late_leaves_the_keyboard_where_it_is(cx: &mut TestAppContext) {
+    let orders = without_password("orders");
+    let id = orders.id;
+    let world = World::with_urls(vec![orders, without_password("shop")]);
+    let mut it = open_on(world, "", cx);
+    it.click_row(0);
+    it.wait_for(Opened::open_tabs, &1);
+    it.click_row(2);
+    it.wait_for(Opened::open_tabs, &2);
+    it.cx.simulate_input("hun");
+    let saved = it.form(0);
+    saved.update(it.cx, |_, cx| cx.emit(Saved(id)));
+    it.cx.simulate_input("ter2");
+    assert_eq!(
+        (it.open_tabs(), it.typed_password(0)),
+        (1, PASSWORD.to_owned())
+    );
+}
+
+#[gpui::test]
+fn asking_again_still_takes_the_password(cx: &mut TestAppContext) {
+    let mut it = open_on(World::with_urls(vec![without_password("shop")]), "", cx);
+    it.click_row(0);
+    it.wait_for(Opened::open_tabs, &1);
+    it.cx.simulate_input("half");
+    it.click_and_go_on("");
+    it.enter_password();
+    it.wait_for_rows(&["shop*", "(Empty)"]);
+    assert_eq!((it.open_tabs(), it.used_passwords()), (0, 1));
+}
+
+#[gpui::test]
+fn a_new_connection_opens_although_the_person_went_on(cx: &mut TestAppContext) {
+    let mut it = open_on(World::with_urls(vec![]), "", cx);
+    it.form_from("cmd-n");
+    it.paste(URL);
+    it.cx.simulate_keystrokes("cmd-t cmd-1 cmd-enter cmd-2");
+    it.wait_for(|it| it.statuses(), &vec![Status::Open]);
+    assert_eq!(it.open_tabs(), 1);
 }
